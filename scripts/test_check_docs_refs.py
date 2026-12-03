@@ -88,6 +88,15 @@ def test_json_file_name_not_mistaken_for_distribution() -> None:
     print("  json file name: not mistaken for a distribution")
 
 
+def test_dot_file_name_not_mistaken_for_distribution() -> None:
+    """A `.tai42-session` dot-file name is not read as a distribution name."""
+    dist_map = _dist_map()
+    docs = [("fake/sandbox.mdx", "SESSION_MARKER_NAME = '.tai42-session'")]
+    problems = check_docs_refs.check_distribution_names(docs, set(dist_map))
+    assert problems == [], problems
+    print("  dot-file name: not mistaken for a distribution")
+
+
 def test_vendor_annotation_not_mistaken_for_distribution() -> None:
     """`x-tai42-expression` is a JSON-Schema vendor annotation, not a distribution.
 

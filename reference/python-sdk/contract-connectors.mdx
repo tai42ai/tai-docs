@@ -1,14 +1,14 @@
 ---
 title: "Connectors (tai42_contract.connectors)"
-description: "The ProviderDescriptor a connector plugin declares."
+description: "The ConnectorDescriptor a connector plugin declares."
 icon: "plug"
 ---
 
 
-Provider descriptors — declarative shape of a supported third-party.
+The connector block — the recipe a plugin item ships for making a connection.
 
-Pure pydantic models describing a provider, its sub-services, MCP server
-endpoints, OAuth endpoints, and client-supplied config fields. Descriptors are
+Pure pydantic models describing a connector, its ways to connect, its sub-services, MCP
+server endpoints, OAuth sign-in, and the fields a person fills. Descriptors are
 validated when built so a misconfigured provider fails loudly rather than at
 first user click. Every model refuses an unknown key (``extra="forbid"``), naming
 it, so a misspelled field fails loudly instead of being dropped.
@@ -19,6 +19,15 @@ it, so a misspelled field fails loudly instead of being dropped.
 
 ```python
 SLUG_RE = re.compile('^[a-z][a-z0-9_]*$')
+```
+
+
+## ConnectorCardinality
+
+`tai42_contract.connectors.providers.ConnectorCardinality`
+
+```python
+ConnectorCardinality = Literal['one', 'many']
 ```
 
 
@@ -76,7 +85,7 @@ Enforce the transport rule: ``url`` for http, ``command`` + ``args`` for stdio.
 class ConfigFieldSpec(BaseModel)
 ```
 
-One client-supplied static config value for a no-auth provider.
+One field a person fills when connecting a ``form`` way.
 
 ``target`` picks the injection channel and MUST match the server transport
 (``env`` for stdio, ``header`` for http). ``secret`` flags a value
@@ -125,11 +134,7 @@ One sub-service a provider exposes, with its scopes and a single launch path.
 class OAuthEndpoints(BaseModel)
 ```
 
-The OAuth endpoint URLs of a DECLARED provider: authorize, token exchange, and optional revoke.
-
-A provider that carries this block is in declared mode (fixed endpoints, an env client, no
-discovery); a ``kind == "oauth"`` provider without it is in discovered mode, where the engine
-reads the endpoints from the authorization server its MCP server names.
+The OAuth endpoint URLs a sign-in declares: authorize, token exchange, and optional revoke.
 
 **Attributes**
 
@@ -141,21 +146,74 @@ reads the endpoints from the authorization server its MCP server names.
 | `revoke` | `str \| None` |
 
 
-## ProviderDescriptor
+## OAuthSignIn
 
-`tai42_contract.connectors.providers.ProviderDescriptor`
+`tai42_contract.connectors.providers.OAuthSignIn`
 
 ```python
-class ProviderDescriptor(BaseModel)
+class OAuthSignIn(BaseModel)
 ```
 
-The universal connector-provider contract, registered from the manifest ``connectors`` list at boot/reload.
+The sign-in of an ``oauth`` way; it names no client — the vendor app is the deployment's.
 
-A ``kind == "oauth"`` provider is in exactly one of two modes. Declared: ``oauth`` carries the
-endpoints and ``client_id_env`` / ``client_secret_env`` name the operator's client. Discovered:
-``oauth`` is unset and the engine discovers the authorization server from the one MCP server all
-sub-services share; the client is either the env client pinned by ``issuer`` to the authorization
-server it is registered with, or (all three unset) a stored client.
+Declared: ``endpoints`` fixed and ``issuer`` the one sign-in service they belong to. Discovered:
+both unset, and the engine reads the sign-in services from the connector's one MCP server.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `endpoints` | `OAuthEndpoints \| None` |
+| `issuer` | `str \| None` |
+| `extra_authorize_params` | `dict[str, str]` |
+
+### Members
+
+#### is_discovered
+
+`tai42_contract.connectors.providers.OAuthSignIn.is_discovered`
+
+```python
+is_discovered: bool
+```
+
+Whether the sign-in is read from the connector's MCP server (no declared endpoints).
+
+
+
+## WayCredential
+
+`tai42_contract.connectors.providers.WayCredential`
+
+```python
+class WayCredential(BaseModel)
+```
+
+What a connection made one way holds, and how it is obtained.
+
+``oauth``: a grant obtained through ``oauth`` and no ``fields``. ``form``: the ``fields`` the
+person fills (a pasted token is a form of one secret field) and no ``oauth``.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `kind` | `Literal['oauth', 'form']` |
+| `oauth` | `OAuthSignIn \| None` |
+| `fields` | `list[ConfigFieldSpec]` |
+
+
+## ConnectorWay
+
+`tai42_contract.connectors.providers.ConnectorWay`
+
+```python
+class ConnectorWay(BaseModel)
+```
+
+One way to connect a connector: its ``id`` (what a connect names), its ``label``, its credential.
 
 **Attributes**
 
@@ -163,58 +221,118 @@ server it is registered with, or (all three unset) a stored client.
 |---|---|
 | `model_config` | — |
 | `id` | `str` |
-| `display_name` | `str` |
-| `description` | `str` |
-| `kind` | `Literal['oauth', 'none']` |
-| `origin` | `Literal['system', 'community']` |
+| `label` | `str` |
+| `credential` | `WayCredential` |
+
+
+## connector_ways_refusal
+
+`tai42_contract.connectors.providers.connector_ways_refusal`
+
+```python
+connector_ways_refusal(item: str, connector: ConnectorDescriptor) -> str | None
+```
+
+The refusal of a connector that declares no way or one way twice, naming ``item``; ``None`` when sound.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `item` | `str` | — | — |
+| `connector` | `ConnectorDescriptor` | — | — |
+
+
+## ConnectorDescriptor
+
+`tai42_contract.connectors.providers.ConnectorDescriptor`
+
+```python
+class ConnectorDescriptor(BaseModel)
+```
+
+The connector block an item ships: its ``id``, its ways, and its sub-services.
+
+``ways`` are offered in their order; a connection holds exactly one way's values. At most one
+way is ``oauth``: the connector's vendor app, one per connector, is that way's client.
+``sub_services`` are the remote MCP servers or entry points the connector's connections reach
+(empty for an item that hands the connection to its own client). ``category`` is the seeded
+connector category the directory groups the connector under.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `id` | `str` |
 | `category` | `str` |
-| `oauth` | `OAuthEndpoints \| None` |
-| `client_id_env` | `str \| None` |
-| `client_secret_env` | `str \| None` |
-| `issuer` | `str \| None` |
+| `ways` | `list[ConnectorWay]` |
 | `sub_services` | `dict[str, SubServiceDescriptor]` |
 | `pkg_manager` | `Literal['uvx', 'npx'] \| None` |
 | `pkg_version` | `str \| None` |
-| `config_fields` | `list[ConfigFieldSpec]` |
-| `extra_authorize_params` | `dict[str, str]` |
 
 ### Members
 
-#### icon_url
+#### way
 
-`tai42_contract.connectors.providers.ProviderDescriptor.icon_url`
+`tai42_contract.connectors.providers.ConnectorDescriptor.way`
 
 ```python
-icon_url: str | None = None
+way(self, way_id: str) -> ConnectorWay | None
 ```
 
-An ``https://`` URL to the provider's icon, or ``None`` for none; http, relative, or empty is
-rejected. The catalog serves this value verbatim as a brand mark, the same
-rule the plugin spec's ``icon`` enforces.
+The way ``way_id`` names, or ``None`` when the connector declares none of that id.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `way_id` | `str` | — | — |
+
+
+#### oauth_way
+
+`tai42_contract.connectors.providers.ConnectorDescriptor.oauth_way`
+
+```python
+oauth_way: ConnectorWay | None
+```
+
+The connector's one ``oauth`` way, or ``None`` when every way is a form.
+
+
+#### sign_in
+
+`tai42_contract.connectors.providers.ConnectorDescriptor.sign_in`
+
+```python
+sign_in: OAuthSignIn | None
+```
+
+The sign-in of the connector's ``oauth`` way, or ``None`` when it has none.
 
 
 #### is_discovered
 
-`tai42_contract.connectors.providers.ProviderDescriptor.is_discovered`
+`tai42_contract.connectors.providers.ConnectorDescriptor.is_discovered`
 
 ```python
 is_discovered: bool
 ```
 
-Whether this is an OAuth provider in discovered mode (no declared ``oauth`` endpoints).
+Whether the connector's sign-in is discovered from its MCP server.
 
 
 #### discovery_url
 
-`tai42_contract.connectors.providers.ProviderDescriptor.discovery_url`
+`tai42_contract.connectors.providers.ConnectorDescriptor.discovery_url`
 
 ```python
 discovery_url: str
 ```
 
-The one MCP server URL every sub-service of a discovered provider shares.
+The one MCP server URL every sub-service of a discovered sign-in shares.
 
-Raises ``RuntimeError`` for a declared or no-auth provider (a caller bug: only a discovered
-provider is discovered).
+Raises ``RuntimeError`` for a connector whose sign-in is not discovered (a caller bug).
 
 

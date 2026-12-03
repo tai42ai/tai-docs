@@ -42,7 +42,7 @@ PAGES: list[dict] = [
     {
         "slug": "contract-connectors",
         "title": "Connectors (tai42_contract.connectors)",
-        "description": "The ProviderDescriptor a connector plugin declares.",
+        "description": "The ConnectorDescriptor a connector plugin declares.",
         "icon": "plug",
         "modules": ["tai42_contract.connectors.providers"],
     },
@@ -355,7 +355,7 @@ REQUIRED_SYMBOLS = [
     "PresetStore",
     "MonitoringReader",
     "MonitoringWriter",
-    "ProviderDescriptor",
+    "ConnectorDescriptor",
     "ExtensionKind",
     "TaiApp",
     "Backend",

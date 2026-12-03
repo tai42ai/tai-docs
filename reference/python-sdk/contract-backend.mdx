@@ -116,6 +116,15 @@ SCHEDULE_IMPORT_TOOL: Final = 'backend_import_schedules'
 ```
 
 
+## SCHEDULE_KIND
+
+`tai42_contract.backend.scheduling.SCHEDULE_KIND`
+
+```python
+SCHEDULE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key='schedules', noun=KindNoun(one='schedule', many='schedules'))
+```
+
+
 ## SCHEDULE_LIST_TOOL
 
 `tai42_contract.backend.scheduling.SCHEDULE_LIST_TOOL`
@@ -140,6 +149,24 @@ SCHEDULE_MARKER_TOOLS: Final = (SCHEDULE_LIST_TOOL, SCHEDULE_DELETE_TOOL)
 
 ```python
 SCHEDULE_NAME_KEY: Final = 'backend_schedule_name'
+```
+
+
+## SCHEDULE_SHARE_TOOL
+
+`tai42_contract.backend.scheduling.SCHEDULE_SHARE_TOOL`
+
+```python
+SCHEDULE_SHARE_TOOL: Final = 'backend_share_schedule'
+```
+
+
+## SCHEDULE_UNSHARE_TOOL
+
+`tai42_contract.backend.scheduling.SCHEDULE_UNSHARE_TOOL`
+
+```python
+SCHEDULE_UNSHARE_TOOL: Final = 'backend_unshare_schedule'
 ```
 
 
@@ -734,6 +761,37 @@ Liveness = ProgressLiveness | HttpLiveness
 How a backend process signals it is alive: by its loop's progress, or by its HTTP server.
 
 
+## OwnedSchedule
+
+`tai42_contract.backend.scheduling.OwnedSchedule`
+
+```python
+class OwnedSchedule(OwnedRecord)
+```
+
+A schedule as the one ownership check reads it: its ownership fields and its ``runs_as`` pair.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `ownership_kind` | `OwnedKind` |
+
+### Members
+
+#### stored_ownership
+
+`tai42_contract.backend.scheduling.OwnedSchedule.stored_ownership`
+
+```python
+stored_ownership(self) -> ScheduleOwnership
+```
+
+The fields of this record its store holds: all but the ``runs_as`` pair.
+
+
+
 ## ProcessPreludeRequired
 
 `tai42_contract.backend.runtime.ProcessPreludeRequired`
@@ -813,9 +871,7 @@ recurring schedule; without it the door derives one from the tool, its arguments
 A schedule is a parkable-driving door: it carries the four `ParkableDoorMixin` jqs
 (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's
 parked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the
-fired tool's arguments with the run's parked interactions bound as ``$parked``. Any contract jq
-needs an ``execution_key`` (the api-key ``user_id`` the recurring fire runs as, so a park it
-raises can be rebound and resumed under that authority).
+fired tool's arguments with the run's parked interactions bound as ``$parked``.
 
 **Attributes**
 
@@ -826,7 +882,7 @@ raises can be rebound and resumed under that authority).
 | `tool_kwargs` | `dict[str, Any]` |
 | `cadence` | `ScheduleCadence \| None` |
 | `schedule_name` | `str \| None` |
-| `execution_key` | `str \| None` |
+| `runs_as` | `str \| None` |
 | `subject` | `StateSubject \| None` |
 | `state_binding` | `StateBinding \| None` |
 
@@ -913,6 +969,8 @@ class ScheduleListRow(BaseModel)
 
 One row of the schedule listing: no arguments, no kwargs.
 
+``paused`` is the owner's pause; ``enabled``, ``owner``, ``visibility``, ``shared_with``,
+``transferred_by`` and ``transferred_at`` are the schedule's ownership fields.
 ``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next
 run (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC
 ISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with
@@ -926,10 +984,42 @@ the timestamp is refused.
 | `name` | `str` |
 | `tool` | `str` |
 | `cadence` | `ScheduleCadence` |
+| `paused` | `bool` |
 | `enabled` | `bool` |
+| `owner` | `PrincipalId` |
+| `visibility` | `Literal['private', 'shared']` |
+| `shared_with` | `list[PrincipalId] \| Literal['*'] \| None` |
+| `transferred_by` | `PrincipalId \| None` |
+| `transferred_at` | `datetime \| None` |
 | `next_run_at_ts` | `float \| None` |
 | `next_run_at_iso` | `str \| None` |
 | `error` | `ScheduleRowError \| None` |
+
+
+## ScheduleOwnership
+
+`tai42_contract.backend.scheduling.ScheduleOwnership`
+
+```python
+class ScheduleOwnership(BaseModel)
+```
+
+The ownership fields a schedule's store holds beside its definition.
+
+The record's ``runs_as`` key and its fingerprint ride its job kwargs, where its fire reads
+them; `OwnedSchedule` is the two together.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `owner` | `PrincipalId` |
+| `visibility` | `Literal['private', 'shared']` |
+| `enabled` | `bool` |
+| `shared_with` | `Annotated[list[PrincipalId], Field(min_length=1)] \| Literal['*'] \| None` |
+| `transferred_by` | `PrincipalId \| None` |
+| `transferred_at` | `datetime \| None` |
 
 
 ## ScheduleRecord
@@ -940,7 +1030,7 @@ the timestamp is refused.
 class ScheduleRecord(BaseModel)
 ```
 
-One exported or imported schedule: the durable definition, never runtime state.
+One exported or imported schedule: the durable definition and its ownership, never runtime state.
 
 **Attributes**
 
@@ -952,7 +1042,8 @@ One exported or imported schedule: the durable definition, never runtime state.
 | `args` | `list[Any]` |
 | `kwargs` | `dict[str, Any]` |
 | `cadence` | `ScheduleCadence` |
-| `enabled` | `bool` |
+| `paused` | `bool` |
+| `ownership` | `ScheduleOwnership` |
 
 
 ## ScheduleRowError
@@ -989,18 +1080,18 @@ schedule".
 
 ### Members
 
-#### holds_disabled
+#### holds_paused
 
-`tai42_contract.backend.schedule_store.ScheduleStore.holds_disabled`
+`tai42_contract.backend.schedule_store.ScheduleStore.holds_paused`
 
 ```python
-holds_disabled: bool
+holds_paused: bool
 ```
 
-Whether the store holds a disabled schedule (``enabled=False``) as such.
+Whether the store holds a paused schedule (``paused=True``) as such.
 
-A store that holds none keeps every schedule it stores enabled: `write` refuses a
-disabled record and `set_enabled` is never called on it.
+A store that holds none keeps every schedule it stores running: `write` refuses a
+paused record and `set_paused` is never called on it.
 
 
 #### exists
@@ -1045,7 +1136,7 @@ The schedule named ``name``, or ``None`` when none is stored.
 async read_all(self) -> list[StoredSchedule]
 ```
 
-Every stored schedule, enabled or disabled; one deleted while the store is read is left out.
+Every stored schedule, paused or not; one deleted while the store is read is left out.
 
 
 #### delete
@@ -1065,22 +1156,22 @@ Remove the schedule ``name``; ``False`` when none was stored.
 | `name` | `str` | — | — |
 
 
-#### set_enabled
+#### set_paused
 
-`tai42_contract.backend.schedule_store.ScheduleStore.set_enabled`
+`tai42_contract.backend.schedule_store.ScheduleStore.set_paused`
 
 ```python
-async set_enabled(self, name: str, enabled: bool) -> bool
+async set_paused(self, name: str, paused: bool) -> bool
 ```
 
-Enable or disable the schedule ``name``; ``False`` when none is stored.
+Pause or resume the schedule ``name``; ``False`` when none is stored.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | — | — |
-| `enabled` | `bool` | — | — |
+| `paused` | `bool` | — | — |
 
 
 #### run_now
@@ -1098,6 +1189,47 @@ Make the schedule ``name`` run at once, its recurrence kept; ``False`` when none
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | — | — |
+
+
+#### set_ownership
+
+`tai42_contract.backend.schedule_store.ScheduleStore.set_ownership`
+
+```python
+async set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool
+```
+
+Replace the schedule ``name``'s ownership fields with ``ownership``, its definition and its runs kept.
+
+``False`` when none is stored; a schedule no longer stored is not written.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+| `ownership` | `ScheduleOwnership` | — | — |
+
+
+#### set_fire_error
+
+`tai42_contract.backend.schedule_store.ScheduleStore.set_fire_error`
+
+```python
+async set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool
+```
+
+Record ``error`` as the refusal of the schedule ``name``'s last fire, or clear it with ``None``.
+
+A recorded refusal is the schedule's ``error`` on every read until a later call replaces or
+clears it. ``False`` when none is stored; a schedule no longer stored records nothing.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+| `error` | `ScheduleRowError \| None` | — | — |
 
 
 #### update
@@ -1189,8 +1321,10 @@ One schedule as its store holds it, with its runtime state.
 
 ``kwargs`` are the stored job kwargs: the fired tool's name under the backend's tool-name
 argument, the tool's arguments and the reserved stamps. ``next_run_at_ts`` is the next run's
-POSIX timestamp, ``None`` when the store records no next run. ``error`` is the store's last
-scheduling failure for the schedule, when it records one.
+POSIX timestamp, ``None`` when the store records no next run. ``ownership`` is the
+schedule's ownership fields as its store holds them. ``error`` is the store's last
+scheduling failure for the schedule, when it records one: a refused fire
+(`ScheduleStore.set_fire_error`) among them.
 
 **Attributes**
 
@@ -1201,7 +1335,8 @@ scheduling failure for the schedule, when it records one.
 | `args` | `list[Any]` |
 | `kwargs` | `dict[str, Any]` |
 | `cadence` | `ScheduleCadence` |
-| `enabled` | `bool` |
+| `paused` | `bool` |
+| `ownership` | `ScheduleOwnership` |
 | `next_run_at_ts` | `float \| None` |
 | `error` | `ScheduleRowError \| None` |
 
