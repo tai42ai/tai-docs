@@ -1,85 +1,99 @@
 ---
-title: "Connect an OAuth provider"
-description: "Wire an OAuth connector end to end."
+title: "Connect an account"
+description: "Install a service that carries a connector, connect your account to it, and manage the connection."
 icon: "key"
 ---
 
-Wire an OAuth connector end to end so tools can call an authenticated third-party API.
+Connect your account at an outside service to a service installed on the server, so the service's tools act as you.
 
-A connector is an OAuth connection to an outside app. A connector provider is a [descriptor](/concepts/connectors) — pure data declaring the provider's OAuth endpoints and sub-services; the connector engine drives the authorize flow, stores the tokens, and launches the provider's sub-service MCP servers. This guide covers the platform flow — loading a provider, running the connect flow, and using the connection. Provider-specific setup (the OAuth app to register, the client-credential environment variables) lives in that provider's own repository README.
+A [connector](/concepts/connectors) is the recipe an installed item ships for making a connection: the ways to connect it offers and the sub-services a connection reaches. Two acts make a connection usable. An administrator **installs** the item once per deployment; then any principal **connects** an account to it, and the result is a **connection** — a record owned by the principal who made it.
 
-## Load a connector provider
+## Install the service
 
-A provider is registered from the manifest's `connectors:` list — the server registers each descriptor there at boot and on every reload, with no module import and no `lifecycle_modules` entry. There are two ways to add one:
-
-- **Install it from the marketplace.** Installing a connector listing patches its descriptor into the manifest `connectors:` list for you (and takes the client credentials up front):
-
-  ```bash
-  tai plugins install acme/connector-example \
-    --env CONNECTORS_ACME_CLIENT_ID=... \
-    --env CONNECTORS_ACME_CLIENT_SECRET=... \
-    --secret CONNECTORS_ACME_CLIENT_SECRET
-  ```
-
-- **Add the descriptor by hand.** Put a `connectors:` entry in the manifest — the same `ConnectorDescriptor` shape a listing ships:
-
-  ```yaml manifest.yml
-  connectors:
-    - id: acme
-      kind: oauth
-      origin: community
-      category: communication
-      display_name: Acme
-      icon_url: https://cdn.acme.example/icon.png
-      client_id_env: CONNECTORS_ACME_CLIENT_ID
-      client_secret_env: CONNECTORS_ACME_CLIENT_SECRET
-      oauth:
-        authorize: https://acme.example/oauth/authorize
-        token: https://acme.example/oauth/token
-      sub_services:
-        acme:
-          id: acme
-          display_name: Acme
-          scopes: [https://acme.example/auth/acme.readonly]
-          mcp_server: {type: http, url: https://acme.example/mcp}
-  ```
-
-Set the provider's client-credential environment variables on the server process — each provider names them in its README (the `client_id_env` / `client_secret_env` above). With the descriptor in the manifest and the credentials present, list the available providers:
+The marketplace is the one install door. An administrator installs the plugin whose item carries the connector:
 
 ```bash
-tai connectors providers
+tai plugins install acme/example
 ```
 
-## Run the connect flow
+The install writes the item's connector into the manifest's `connectors` list, with the item's name, its display and its cardinality; you do not write that entry by hand. List the installed services that carry a connector:
+
+```bash
+tai connections connectors
+```
+
+Each row names the connector's `id` (what a connect names), its item, its category and its cardinality: `one` (one connection per principal) for every item kind but a channel, `many` for a channel. The `--json` form adds each connector's ways and sub-services.
+
+## Register the vendor app
+
+A connector that connects through an OAuth sign-in needs the app an administrator registered at the vendor — its client id and client secret. The vendor app is a setting of the deployment, stored for the installed item's connector through the marketplace; the connector names no client and reads no client environment variable.
 
 <Steps>
-  <Step title="Start a connection">
-    Name the provider, give the connection a unique alias, and enable one or more sub-services. The command prints the authorize URL.
+  <Step title="Read the redirect URI">
+    Ask for the sign-in services the connector uses and the redirect URI the vendor app must allow:
 
     ```bash
-    tai connectors connect acme --alias work --sub-service acme
+    curl .../api/marketplace/items/{item}/connectors/{connector}/vendor-app/discovery
     ```
+
+    The answer carries `authorization_servers`, `redirect_uri` and `client_set`.
   </Step>
-  <Step title="Authorize">
-    Open the printed authorize URL in a browser and grant consent. The provider redirects back to the server's callback, which exchanges the code and stores the tokens under the alias.
-  </Step>
-  <Step title="Confirm the connection">
-    List the installed connections (no secrets are printed).
+  <Step title="Store the client">
+    Register the app at the vendor with that redirect URI, then store its client:
 
     ```bash
-    tai connectors connections
+    curl -X PUT .../api/marketplace/items/{item}/connectors/{connector}/vendor-app \
+      -d '{"client_id": "...", "client_secret": "..."}'
     ```
+
+    The body may also name `token_endpoint_auth_method` and `issuer`, the sign-in service the client belongs to. The secret goes to the sealed client store only, and `GET` on the same path answers whether a secret is set, never the secret itself. `DELETE` removes the vendor app; the connections already made stay.
   </Step>
 </Steps>
 
-Change which sub-services a connection exposes with `tai connectors sub-services`, re-authorize with `tai connectors reconnect`, and remove a connection with `tai connectors disconnect`.
+These routes are administrator-only. A connector whose ways are all forms needs no vendor app.
 
-<Note>
-A connector provider carries no OAuth, probe, or launch code — it is pure descriptor data. The connector engine drives the whole flow generically from that descriptor.
-</Note>
+## Connect your account
+
+<Steps>
+  <Step title="Start the connection">
+    Name the connector. A connector that offers one way needs no `--way`; one that offers several takes the way's id with it. A form way takes its fields with `--field`:
+
+    ```bash
+    tai connections connect acme
+    tai connections connect acme --way token --field api_key=...
+    ```
+
+    An OAuth way prints the authorize URL; a form way validates its fields and prints the connection it made. Every sub-service of the connector starts enabled.
+  </Step>
+  <Step title="Authorize">
+    For an OAuth way, open the printed authorize URL in a browser and grant consent. The vendor redirects back to the server, which stores the grant on your connection.
+  </Step>
+  <Step title="Confirm the connection">
+    List your connections and the deployment's shared ones, then read one by its id (no secrets are printed):
+
+    ```bash
+    tai connections list
+    tai connections get <id>
+    ```
+
+    Each connection carries its connector, the way it was made, its owner, its visibility, its state (`connected`, `expired`, `revoked` or `error`) and its enabled sub-services.
+  </Step>
+</Steps>
+
+For a `one` connector you hold one private connection: a second connect is refused with `you already have a connection for <connector_id>; reconnect or disconnect it`.
+
+## Change or remove a connection
+
+Change which sub-services a connection exposes; a sub-service whose scopes the grant does not hold yet answers an authorize URL for the added consent:
+
+```bash
+tai connections sub-services <id> --sub-service mail --sub-service files
+```
+
+Re-run a connection's own way with `tai connections reconnect <id>`, or re-make it under another of the connector's ways with `--way`; the connection keeps its id. Remove a connection with `tai connections disconnect <id>`, which revokes its grant at the vendor.
 
 ## See also
 
-- [Connectors](/concepts/connectors) — what a connector is and how the engine drives it.
-- [Plugins](/plugins) — the shipped connector providers and their repositories.
-- [CLI reference](/reference/cli) — the full `tai connectors` surface.
+- [Connectors](/concepts/connectors) — the connector model.
+- [Plugins](/plugins) — the shipped plugins and their repositories.
+- [CLI reference](/reference/cli) — the full CLI surface.
