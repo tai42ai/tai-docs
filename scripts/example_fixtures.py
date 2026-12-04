@@ -204,10 +204,11 @@ def _swap_ac_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[
     from tai42_identity_redis import redis_api_key_provider as provider_module
     from tai42_skeleton.access_control import policy as policy_module
     from tai42_skeleton.access_control import store as store_module
-    from tests.access_control.conftest import make_client_ctx, make_pg_ctx  # type: ignore[import-not-found]
+    from tests._fakes.postgres_client import fake_postgres_client_ctx  # type: ignore[import-not-found]
+    from tests.access_control.conftest import make_client_ctx  # type: ignore[import-not-found]
 
     redis_ctx = make_client_ctx(fake_redis)
-    pg_ctx = make_pg_ctx(fake_pg)
+    pg_ctx = fake_postgres_client_ctx(fake_pg)
     seams: list[tuple[object, str, object]] = []
     for module in (policy_module, provider_module):
         seams.append((module, "client_ctx", module.client_ctx))
@@ -372,11 +373,12 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.access_control.policy_store import AcPolicyStore
     from tai42_skeleton.operations import api_keys as ops_api_keys
-    from tests.access_control.conftest import make_client_ctx, make_pg_ctx  # type: ignore[import-not-found]
+    from tests._fakes.postgres_client import fake_postgres_client_ctx  # type: ignore[import-not-found]
+    from tests.access_control.conftest import make_client_ctx  # type: ignore[import-not-found]
     from tests.access_control.test_policy_store import _MemStore  # type: ignore[import-not-found]
 
     redis_ctx = make_client_ctx(fake_redis)
-    pg_ctx = make_pg_ctx(fake_pg)
+    pg_ctx = fake_postgres_client_ctx(fake_pg)
     seams: list[tuple[object, str, object]] = []
     for module in (
         policy_module,
