@@ -12,8 +12,9 @@ The base content-store contract.
 exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete``, the set delete
 ``delete_objects``, the metadata read ``stat`` (content type and byte size), the bounded
 read ``load_range``, the binary surface ``load_bytes`` / ``upload_bytes`` and the
-whole-object read ``load_object`` (the bytes with their content type), with the
-module-level ``assert_not_root`` guarding deletes against the store root. ``stat`` and
+whole-object read ``load_object`` (the bytes with their content type). The module-level
+``is_name_segment`` is the one rule of what a store key's segment names; ``assert_not_root``
+(guarding deletes against the store root) and ``directory_prefix`` read it. ``stat`` and
 ``load_range`` are abstract: only the backend knows an object's size and how to read a
 slice of it without reading all of it. ``delete_objects`` ships a default built on
 ``delete``, ``load_bytes`` / ``upload_bytes`` text-bridging defaults and ``load_object`` a
@@ -56,6 +57,12 @@ The abstract object-store contract: load, list, upload and delete objects by pat
 Files and directories share one id space; a backend maps missing objects to
 ``FileNotFoundError`` and colliding paths to `StoragePathConflictError`.
 
+An upload is seen whole: a reader of ``path`` while an upload runs gets the object as it
+stood (or ``FileNotFoundError`` where none stood) or the new one entire, never part of
+either. An upload that fails or is cut short leaves one of those two as well; the error the
+caller gets does not say which, and the backend may still commit the new object after the
+caller has it.
+
 ### Members
 
 #### load
@@ -96,8 +103,8 @@ Return stored object paths, in no guaranteed order.
 With no ``directory``, every object in the store. With a ``directory``, only the
 objects beneath it (the paths starting with `directory_prefix` of it), read
 from the backend by that prefix rather than by listing the whole store; a
-directory holding no objects answers ``[]``. A blank ``directory`` raises
-``ValueError``.
+directory holding no objects answers ``[]``. A ``directory`` that is the storage
+root or above it raises ``ValueError``.
 
 **Parameters**
 
@@ -357,13 +364,11 @@ object is a value, not a mutable handle.
 assert_not_root(path: str) -> None
 ```
 
-Reject a directory path that resolves to the storage root.
+Reject a directory path that is the storage root or above it (see `_at_or_above_storage_root`).
 
-A blank path, one consisting only of slashes and dots (``""``, ``"."``,
-``"/"``, ``"  "``), or one whose normalized form escapes to or above the
-root (``"a/.."``, ``"./x/../.."``) would target every stored item, so
-deleting it is refused. Shared by all storage backends to keep the guard
-identical.
+Such a path would target every stored item or none under the root, so deleting it is
+refused. A path holding a name (`is_name_segment`) that stays beneath the root,
+``"...."`` and ``" "`` included, is a directory.
 
 **Parameters**
 
@@ -382,12 +387,33 @@ directory_prefix(directory: str) -> str
 
 The key prefix every object beneath ``directory`` starts with: the directory and one ``/``.
 
-Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A blank
-``directory`` (``""``, ``"/"``) names no directory and raises ``ValueError``.
+Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A ``directory``
+that is the storage root or above it (as `assert_not_root` reads it: ``""``, ``"/"``,
+``"."``, ``"a/.."``, ``"../a"``) names no directory and raises ``ValueError``.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `directory` | `str` | — | — |
+
+
+## is_name_segment
+
+`tai42_contract.storage.is_name_segment`
+
+```python
+is_name_segment(segment: str) -> bool
+```
+
+Whether ``segment`` of a ``/``-separated store key or directory path is a name.
+
+Every segment is a name but the empty one, ``.`` and ``..``; spaces and dots inside a
+segment are part of its name (``"...."`` and ``" "`` are names).
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `segment` | `str` | — | — |
 
