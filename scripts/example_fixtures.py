@@ -427,7 +427,6 @@ def _pin_projection_seams() -> list[tuple[object, str, object]]:
         ("_registry_routes", _projection_routes),
         ("_sub_mcp_routes", _empty_sub_mcp),
         ("_all_registry_tools", _empty_tools),
-        ("_all_agent_names", list),
     ):
         seams.append((projection_module, name, getattr(projection_module, name)))
         setattr(projection_module, name, value)
