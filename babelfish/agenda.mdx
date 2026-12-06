@@ -43,8 +43,9 @@ under the `composing` writer regime — many keyed writers per list — while `t
   (`resolution` — settled: `done`, or one of the manifest's declared not-done names) or wait
   (`wait_for` — `who` a party, or `waits_on` another phase
   key when `who` is `phase`), the outcome `fields`, the writing `run`/`pass`, a `sent`
-  run stamp compose sets, and a `sent_seq` — the send-order number `compose_mark` stamps on
-  every sent row.
+  run stamp compose sets, a `sent_seq` — the send-order number `compose_mark` stamps on
+  every sent row — `said`, the words the client sent for a wait whose label declares a
+  `talk` resay, and `resay_count`, how many times the wait was said again.
 - **`ledger_inbound`** — one row per binding of an inbound span to a phase; `relation`
   records HOW it bound (`answers`, `ambiguous`, `event`, `yes_no`, `form`, `option`,
   `reactivate`, `follow_on`), and an ambiguous binding carries an **`attempt`** counter (the
@@ -342,7 +343,7 @@ reference whose id is not a non-empty string, or a property carrying both a lite
 a `titleTemplate`, is refused — at attach for a literal `schema`, at compose for a run-time one.
 
 An outcome row may also declare **`resay`** and **`resay_after`**. A reply that asks nothing new ends by saying again the newest open question the user owes, if that question's label declares a resay; if it declares none, nothing is said again. `resay` is the part that says it again — kind
-`text`, `template`, or `options` — validated by the same rules as a `part`, and declared only on
+`text`, `template`, `options` or `talk` — validated by the same rules as a `part`, and declared only on
 a wait on the user. `resay_after: false` marks a label that leaves what waited: a reply carrying
 a row of that label says nothing again. It is never declared on a wait on the user, whose own
 question already ends the reply. The reply asks nothing new when no unsent wait of the run
@@ -352,6 +353,30 @@ false`. A part whose `to` names a declared party counts neither as asking the us
 new nor as saying something to the user. The newest
 question is the held user wait sent in the last outbound run, else the one with the largest
 `sent_seq` (see [the compose step](#the-compose-step)).
+
+A **`talk`** resay says again the words the client sent for the wait when it was first sent:
+compose lists that wait in `said_keys`, the client adds the words it sent to that key's
+`sent_marks` entry as `said`, which `compose_mark` stores on the row, and the reminder is a
+`talk` unit whose `resolved.text` is those words — no render spec, no talk fact, and no model
+call. Missing or blank words raise `agenda: talk resay for <key> has no stored words`. A `talk`
+resay is allowed only where the wait's own `part` is a `talk` or a `text` line.
+
+A `resay` may also be a **list**, one entry per reminder. The wait's `resay_count` picks the
+entry: compose raises it by one in the re-said wait's `sent_marks` entry, a fresh outcome on
+the key starts it again from zero, and the last entry repeats once the list runs out.
+
+A label with no **`resay_max`** is said again on every reply that asks nothing new. A label
+with `resay_max` is said again that many times; on the next reply that would say it again it
+ends by its **`resay_end`**:
+
+- `park` stops saying it again and keeps the wait open;
+- `drop` records the phase's declared `unanswered` label (a not-done resolution), so the wait
+  and its intent close, and nothing is said;
+- `hand_to_flow` records the `unanswered` label for a phase that reads it through
+  `predecessor.outcomes`, whose handler then acts on it.
+
+The ending row goes out in compose's `sent_marks` as a whole row marked `replace`, stamped
+`sent`, and `closed_marks` is computed with that row in place.
 
 ### The composed-talk slot
 
@@ -437,6 +462,17 @@ the first offender, and the attach **refuses** on any message it returns. In an 
 | a part is sent (`to`) to a party that is neither `user` nor one of `parties` | `outcome <kind>.<phase> <outcome>: part is sent to '<to>', which is neither 'user' nor a party declared in \`parties\`` |
 | an outcome row declares `resay` on a label that is not a wait on the user | `outcome <kind>.<phase> <outcome>: declares resay, but the label is not a wait on the user` |
 | an outcome row declares `resay_after` on a wait on the user | `outcome <kind>.<phase> <outcome>: resay_after is declared on a wait on the user, whose own question already ends the reply` |
+| an outcome row declares a `talk` resay on a wait whose `part` is not a `talk` or a `text` line | `outcome <kind>.<phase> <outcome>: a talk resay says the words stored for the wait, but the wait's part (<part kind>) is not a talk or a text line` |
+| an outcome row declares `resay_max` but no `resay` | `outcome <kind>.<phase> <outcome>: declares resay_max, but no resay` |
+| an outcome row declares `resay_max` but no `resay_end` | `outcome <kind>.<phase> <outcome>: declares resay_max, but no resay_end` |
+| an outcome row declares `resay_end` but no `resay_max` | `outcome <kind>.<phase> <outcome>: declares resay_end, but no resay_max` |
+| a `resay_end` is not `drop`, `park` or `hand_to_flow` | `outcome <kind>.<phase> <outcome>: resay_end '<end>' is not one of drop, park, hand_to_flow` |
+| a `drop` end's phase declares no `unanswered` label with a not-done resolution, or a `hand_to_flow` end's phase none with a resolution | `outcome <kind>.<phase> <outcome>: resay_end <end> records the phase's 'unanswered' label, but <kind>.<phase> declares none with a not-done resolution` (drop) / `… declares none with a resolution` (hand_to_flow) |
+| a `hand_to_flow` end's `unanswered` label is read by no phase of the kind through `predecessor.outcomes` | `outcome <kind>.<phase> <outcome>: resay_end hand_to_flow hands the 'unanswered' label to the flow, but no phase of <kind> reads it through predecessor outcomes` |
+| a `talk` resay carries `text` or `content` | `outcome <kind>.<phase> <outcome>: resay (talk) carries text or content, but a talk resay says the words stored for the wait` |
+| a `drop` or `hand_to_flow` end's `unanswered` label declares a `follow_on` | `outcome <kind>.<phase> <outcome>: resay_end <end> records the 'unanswered' label, which declares a follow_on the end never raises (a successor phase through predecessor outcomes acts on it)` |
+| a `drop` or `hand_to_flow` end's `unanswered` label declares `fields` | `outcome <kind>.<phase> <outcome>: resay_end <end> records the 'unanswered' label with no fields, but it declares fields <fields>` |
+| a `drop` end's `unanswered` label is read by a phase through `predecessor.outcomes` | `outcome <kind>.<phase> <outcome>: resay_end drop closes the wait and its intent, but phase <kind>.<key> reads the 'unanswered' label through predecessor outcomes (hand_to_flow hands it on)` |
 | a `mint` fans out over a source array field into a kind that declares no `item {field}` | `phase <kind>.<key>: label '<label>' mints '<kind>' per element of list field '<field>', so kind '<kind>' must declare item {field}` |
 | a `close` names a source array field (a close names ONE item) | `phase <kind>.<key>: label '<label>' closes by list field '<field>', but a close names ONE item` |
 | a `carried` part names a target row that does not exist | `outcome <kind>.<phase> <outcome>: carried target <kind>.<phase> <outcome> has no outcome row` |
@@ -452,7 +488,8 @@ the first offender, and the attach **refuses** on any message it returns. In an 
 
 Every part rule holds for a `resay` too: its refusal names `resay` where a part's names `part`
 (`… resay reads field '<f>' …`, `… resay names field '<f>' …`), or leads its message with
-`resay ` (`… resay fixed option '<value>' …`).
+`resay ` (`… resay fixed option '<value>' …`). Each entry of a `resay` list is checked the same
+way and named by its index: `resay[<i>]` in place of `resay`.
 
 The `close` rule spans every phase of the target kind because the target phase is chosen at
 run time, so the outcome map must cover the resolution for all of them. The manifest declares
@@ -523,21 +560,26 @@ declared `params` ride the single object `$params`. The core predicates read ver
 | `active` | `(id; run)` | an intent minted this run ∨ with any pending phase ∨ with any phase bound this run — reads `pending`, never `due`, so ordering never masks an intent inactive |
 | `item_of` | `(id)` | the intent's `item` identity, or `null` for an itemless kind |
 
-The rest of the 60 input programs: `addressee`, `answer_target`, `answered`, `anything_due`,
+The rest of the 63 input programs: `addressee`, `answer_target`, `answered`, `anything_due`,
 `binding_handled`, `bound`,
 `clarify_rows`, `clarify_step`, `close_targets`, `closed`, `complete`, `compose`,
 `current_outcome`, `deadlocked`, `done_outcome`, `due`, `due_set`, `expectations`,
-`fill_target`, `follow_on_instances`, `group_of`, `has_open_phase`, `intent_has_inbound`,
-`intent_row`, `intent_user_wait`, `intent_wordless`, `items_of`, `key_parts`,
+`fill_target`, `follow_on_instances`, `group_of`, `has_open_phase`, `held_question`,
+`intent_has_inbound`, `intent_row`, `intent_user_wait`, `intent_wordless`, `items_of`, `key_parts`,
 `manifest_phase`, `open_clarify`, `open_intents`, `open_option_expectations`,
 `open_yes_no_expectation`, `outcome_after_binding`, `pending_follow_ons`, `placed`,
-`rank_targets`, `reactivated`, `reply_safe`, `resay`, `resolve`, `settled`, `settled_this_run`,
+`rank_targets`, `reactivated`, `reply_safe`, `resay`, `resay_end`, `resay_of`, `resolve`,
+`settled`, `settled_this_run`,
 `turn_source`, `unresolved_class`, `via`, `wait_met`, `waiting`, `wordless_conflict`, and the graph
 helpers the attach check reads to refuse cycles (`mint_adjacency`, `ow_adjacency`,
 `seq_edges`, `reachable_cyclic`). `addressee` reads who a reply part is sent to: its `to`, else
 the user. `binding_handled` `(phase_key; run; pass)` reads whether a binding of a run counted
 from a pass is already handled: the phase key's current outcome is of that run, at that pass or
-a later one.
+a later one. `held_question` `(run; inbound)` reads the held user wait a reply would say again,
+with its `resay_count`, its outcome row as `label`, and `ended` (the label's `resay_max`
+reached); `resay_of` `(held)` reads that wait marked `resaid`, or null; `resay_end`
+`(held; run)` reads the row that ends it by its `resay_end`, or null; `resay` `(run; inbound)`
+is `resay_of` over `held_question`.
 
 `due_set` orders the due items by intent `rank`, ties by the total mint order, one grouped
 intent per pass; `expectations` returns the open waits `[{key, kind, phase, outcome, who,
@@ -643,9 +685,13 @@ The five are:
   Results for a pass arriving while `pass_due` holds a later pass of the same run are refused
   (`agenda: results for pass <pass> of run <run> arrived after pass <later pass> of that run opened; a run's passes are numbered upward and a pass's results are recorded before the next pass opens`); the record keeps one opening, the latest call's.
   A breach raises loudly.
-- **`compose_mark`** — after the pass loop, writes the `closed` mark on every fully-settled
-  intent, the `sent` run stamp and one `sent_seq` (one above the largest the ledger holds) on
-  each rendered row, `last_outbound` `{run}` when the turn
+- **`compose_mark`** — input `{run, sent_marks, closed_marks, sent_options_marks,
+  inbound_text, outbound_text, last_outbound, talk_error?}`. After the pass loop, writes the
+  `closed` mark on every fully-settled intent, the `sent` run stamp and one `sent_seq` (one
+  above the largest the ledger holds) on each rendered row — each `sent_marks` entry merged onto
+  its row, a re-said wait's `resay_count` and a wait's `said` with it; an entry marked
+  `replace` is a whole row written in place of the old one, its mark dropped and no `sent_seq`
+  stamped — `last_outbound` `{run}` when the turn
   speaks, and the `transcript` window (`writes` `ledger`, `ledger_phases`, `transcript`,
   `last_outbound`). See [the compose step](#the-compose-step).
 
@@ -685,10 +731,13 @@ row's `fields`**:
 - a **`to`** naming a declared party routes the part into **`deliveries`** — a list of
   `{to, part}` the client's own `send` nodes deliver — instead of the reply to the user.
 
-**The re-said wait.** Compose also reads `resay` `(run; inbound)` — the ONE held user wait the
-reply ends on, re-planned, or null — and plans that wait again beside the run's own rows,
-rendered by its outcome row's `resay` part instead of its `part` (the opt-in rule is under
-[parts rendered from fields](#parts-rendered-from-fields)).
+**The re-said wait.** Compose also reads `held_question` `(run; inbound)` once, and from it
+`resay_of` — the ONE held user wait the reply ends on, re-planned, or null — and plans that
+wait again beside the run's own rows, rendered by its outcome row's `resay` part (the list
+entry its `resay_count` picks) instead of its `part`; and `resay_end` — the row that ends a
+wait whose `resay_max` is reached, or null (the opt-in rule and the knobs are under
+[parts rendered from fields](#parts-rendered-from-fields)). A `talk` resay is planned as a
+`talk` unit carrying the row's stored `said` words, with no render spec and no talk fact.
 
 A part whose `fields` names a field the row does not carry raises
 `agenda: part <kind>.<phase> <outcome> needs field '<f>' the row does not carry`, and an
@@ -716,7 +765,9 @@ The flow drops a line with a violation and hands the reason to `compose_mark` as
 which lands on `last_outbound`.
 
 `compose` returns `{parts, deliveries}` — `parts` the ordered `AnswerPart[]` the route returns
-as its reply, `deliveries` the other-party parts. The `compose_mark` update then writes the
+as its reply, `deliveries` the other-party parts. The compose output also carries `said_keys`: the
+open user waits sent this turn whose label declares a `talk` resay, for which the client adds
+the words it sent to the key's `sent_marks` entry as `said`. The `compose_mark` update then writes the
 `closed` mark on every fully-settled intent, the `sent` run stamp on each rendered row (the
 guard that sends a wait's question exactly once, never re-asking an open wait whose question
 already went out; only a declared `resay` says it again) and that send's `sent_seq`,
