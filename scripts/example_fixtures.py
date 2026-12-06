@@ -404,7 +404,8 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
 def _pin_projection_seams() -> list[tuple[object, str, object]]:
     """Pin the projection's live-registry seams to controlled values and reset its cache.
 
-    Pins the tool/agent/sub-MCP surfaces a full app would populate; the
+    Pins the three live-registry seams a full app would populate — its served
+    ``/api/*`` routes, its sub-MCP registrations and its tool names; the
     store-backed route derivation stays real. Returns the ``(object, attr,
     original)`` restore list.
     """
@@ -451,8 +452,8 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
     Like :func:`ac_app` only the Redis/Postgres storage seams are faked, plus the owner's
     login session, which a minimal session provider registered beside the api-key
     provider resolves (the accounts sign-in flow is outside this boot). The capability
-    projection additionally reaches into a fully-built app's tool/agent/sub-MCP
-    registries, which this minimal boot does not populate, so the four live-registry
+    projection additionally reaches into a fully-built app's route, sub-MCP and tool
+    registries, which this minimal boot does not populate, so the three live-registry
     projection seams are pinned to controlled values exactly as the projection's own unit
     tests do — the route derivation still runs for real against the seeded store.
     """
