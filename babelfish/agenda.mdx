@@ -42,8 +42,9 @@ under the `composing` writer regime — many keyed writers per list — while `t
   carrying the **`outcome`** label the flow returned, its derived class
   (`resolution` — settled: `done`, or one of the manifest's declared not-done names) or wait
   (`wait_for` — `who` a party, or `waits_on` another phase
-  key when `who` is `phase`), the outcome `fields`, the writing `run`/`pass`, and a `sent`
-  run stamp compose sets.
+  key when `who` is `phase`), the outcome `fields`, the writing `run`/`pass`, a `sent`
+  run stamp compose sets, and a `sent_seq` — the send-order number `compose_mark` stamps on
+  every sent row.
 - **`ledger_inbound`** — one row per binding of an inbound span to a phase; `relation`
   records HOW it bound (`answers`, `ambiguous`, `event`, `yes_no`, `form`, `option`,
   `reactivate`, `follow_on`), and an ambiguous binding carries an **`attempt`** counter (the
@@ -175,7 +176,9 @@ and `talk_slot`. The schema admits no other key. A placeholder manifest — kind
               "options": {"fixed": [{"value": "yes", "label": "utilities/run/yes"},
                                     {"value": "no", "label": "utilities/run/no"}]},
                                     //   a fixed label, when present, is a template id too
-              "order": 0}},
+              "order": 0},
+     "resay": {"kind": "text", "text": "utilities/run/confirm_again"}},
+                                    //   said again at the end of a reply that asks nothing new
     {"kind": "utilities", "phase": "run", "outcome": "done",
      "part": {"kind": "text", "text": "utilities/run/done",
               "fields": ["result"], "order": 0}}
@@ -188,7 +191,8 @@ and `talk_slot`. The schema admits no other key. A placeholder manifest — kind
   "clarify_limit": 3,                             // clarify rounds before "unresolved" is recorded
   "talk_slot": {                                  // the composed-talk slot (null = off)
     "prompt_ref": "agenda/talk_prompt",           // one content-store template id
-    "transcript_window_lines": 10
+    "transcript_window_lines": 10,
+    "fallback": "agenda/talk_fallback"            // required: the reply when the talk line is dropped
   }
 }
 ```
@@ -293,22 +297,27 @@ part is **rendered from the row's `fields`**, never a literal payload:
 
 | `part.kind` | Speaks | Shape |
 | --- | --- | --- |
-| `text` | a message | `text` (one content-store template id) rendered with the row's `fields`; the platform's renderer resolves the locale from the subject |
-| `options` | a message + tappable/link options | `text` (mandatory) plus `options: {field}` (replies from a list field of strings or `{text, description?, id?}` objects) or `{fixed: [{value, label?}], links?}` (each fixed value a reply, unless `links` names it — then a link button whose url is the named field; a fixed `label`, when present, is one content-store template id) |
-| `form` | a message + a form | `text` (mandatory) plus `schema_field` (the field holding the answer schema) or a literal `schema`; an optional `values_field` names a field holding an object of top-level property → value that **pre-fills** the form |
-| `template` | a rendered provider template | `text` (mandatory) plus `{id, language, params: {<param>: <field>}}` — `language` is the provider template's registered language code (not a locale the template selects) |
-| `media` | media (no text required) | `{url_field \| url, kind?}` |
+| `text` | a message | exactly one of `text` (one content-store template id) or `content` (a literal template body), rendered with the row's `fields`; the platform's renderer resolves the locale from the subject |
+| `options` | a message + tappable/link options | `text` or `content` (exactly one) plus `options: {field}` (replies from a list field of strings or `{text, description?, id?, label?}` objects; a row's `label` is a template reference) or `{fixed: [{value, label? \| content?, params?}], links?}` (each fixed value a reply, unless `links` names it — then a link button whose url is the named field; a fixed `label` is one content-store template id, `content` a literal, never both) |
+| `form` | a message + a form | `text` or `content` (exactly one) plus `schema_field` (the field holding the answer schema) or a literal `schema`; an optional `values_field` names a field holding an object of top-level property → value that **pre-fills** the form. The schema may carry its wording as template references (below) |
+| `template` | a rendered provider template | `text` or `content` (exactly one) plus `{id, language, params: {<param>: <field>}}` — `language` is the provider template's registered language code (not a locale the template selects) |
+| `media` | media (no text required) | `{url_field \| url, caption_field?, kind?}` — one picture per unit; `caption_field` names the field the caption comes from, sent only when its value is non-null |
+| `card` | a card: a header picture, a text and buttons | `card: {header: {url_field \| url, kind?}, text \| content, options}` — the header picture (`kind` defaults to `image`), exactly one of `text` (a template id) or `content` (a literal), and `options` shaped as an `options` part's, except that a fixed option names exactly one of `value` or `value_field` (a field whose value becomes the button) |
 | `talk` | nothing directly | its `fields` become a **fact** handed to the composed-talk slot |
 | `carried` | nothing directly | `{phase, outcome}` — its `fields` merge into the named same-intent carrier's render context under `carried.<label>` |
 | `none` | nothing | the row is still stamped `sent` |
 
 A part may also declare `repeat_over` (a list field — compose emits ONE part per element, the
-element bound as `item` in the render context) and `to` (`user`, the default, or a
+element bound as `item` in the render context; a `media` part's `url_field` and `caption_field`
+then name EACH ELEMENT's properties, as a card's per-card fields do, so a list of pictures goes
+out as one picture each, with its own caption) and `to` (`user`, the default, or a
 party the manifest declares in `parties` — a part sent to a declared party leaves compose as
 a **`deliveries`** entry, never in the reply to the user). `fields` lists the fields the part
 reads; every field the part names —
 `fields`, `field`, `schema_field`, `values_field`, `repeat_over`, a `links` target, a `params`
-value, `url_field` — must be a member of the label's `fields`. A form's `values_field` prefill
+value, and, outside `repeat_over`, `url_field` and `caption_field` and a card's header
+`url_field`, `options.field`, `links` targets and fixed `value_field` and `params` values — must
+be a member of the label's `fields`. A form's `values_field` prefill
 is forwarded as the platform's per-send form `data.values`; compose refuses loudly (naming the
 part and the key) a key that is not a top-level property of the form schema, or a value that
 does not satisfy that property's schema — never a silent partial prefill. A client seeds each `part.text` path
@@ -316,12 +325,37 @@ through the platform's template-upload door — `POST /api/upload-template` with
 content}` writes the content-store path the part names — the surface the
 [stored-content guide](/guides/manage-stored-content) documents.
 
+A form's wording rides its schema as **template references** — a bare `"<template id>"` string
+or `{id, params}` — whether the schema is the literal `schema` or the run-time `schema_field`:
+a property's `titleTemplate` (the field title), a property's `enumTemplates` (`{<enum value>:
+<reference>}`, an entry for EVERY value of that property's `enum`) and the schema's
+`screenTemplate` (the screen title). Compose strips these keys, so the channel reads plain JSON
+Schema: a `screenTemplate` becomes the form's single `pages` entry, an `enumTemplates` property
+becomes `data.options[<property>]`, and a `titleTemplate` lands in `properties[<field>].title`.
+Each reference is one render item addressed into the form, its `params` the render context. A
+reference whose id is not a non-empty string, or a property carrying both a literal `title` and
+a `titleTemplate`, is refused — at attach for a literal `schema`, at compose for a run-time one.
+
+An outcome row may also declare **`resay`** and **`resay_after`**. A reply that asks nothing new ends by saying again the newest open question the user owes, if that question's label declares a resay; if it declares none, nothing is said again. `resay` is the part that says it again — kind
+`text`, `template`, or `options` — validated by the same rules as a `part`, and declared only on
+a wait on the user. `resay_after: false` marks a label that leaves what waited: a reply carrying
+a row of that label says nothing again. It is never declared on a wait on the user, whose own
+question already ends the reply. The reply asks nothing new when no unsent wait of the run
+carries a part, the user spoke (a message or a form) or a settled row of the run says
+something, and no row of the run carries a label declared `resay_after: false`. The newest
+question is the held user wait sent in the last outbound run, else the one with the largest
+`sent_seq` (see [the compose step](#the-compose-step)).
+
 ### The composed-talk slot
 
 `talk_slot` (optional; `null` = off) turns on the composed-talk slot:
-`{prompt_ref: <path>, transcript_window_lines}`, where `prompt_ref` is one content-store talk
-prompt template id and `transcript_window_lines` (default 10) bounds
-the transcript window. When declared, compose runs the talk step after the
+`{prompt_ref: <path>, transcript_window_lines, fallback, recite?, fire?}`, where `prompt_ref` is
+one content-store talk prompt template id, `transcript_window_lines` (default 10) bounds the
+transcript window, `fallback` (required) is the content-store template id compose plans as a
+render item whenever the talk fires and no other part goes to the user — so a turn whose talk
+line is dropped still has a reply — `recite` lists the `<label>.<field>` facts the line must
+quote verbatim, and `fire` is `facts` (the default: the talk runs only when a `talk` fact or the
+classifier's `turn_talk` text exists) or `always`. When declared, compose runs the talk step after the
 fixed parts render, handing it the `talk` facts, the fixed parts, the prior transcript window,
 the inbound text, the prompt, and the classifier's `turn_talk` text; it speaks ONE verified
 reply appended last (see [the compose step](#the-compose-step)). A `talk`-disposition part with no
@@ -337,6 +371,7 @@ the first offender, and the attach **refuses** on any message it returns. In an 
 | The check refuses when… | Its refusal |
 | --- | --- |
 | the mint graph (phase → a label's `follow_on.mint` / `follow_ons.mint` → kind) has a cycle | `mint graph has a cycle through kinds: <kinds>` |
+| a phase declares a `handler` key | `phase '<key>': handler is bound on the flow, not in the manifest` |
 | a sequenced kind declares more than one item | `kind '<kind>': a sequenced kind must be single-item` |
 | a `rank` gives both or neither of `ordinal`/`match` | `phase '<phase>' <via>: rank needs exactly one of ordinal/match` |
 | a `rank` targets a kind in no sequence group | `phase '<phase>' <via>: rank targets kind '<kind>' which is not in a sequence group` |
@@ -351,17 +386,22 @@ the first offender, and the attach **refuses** on any message it returns. In an 
 | an `item_field` is not a field of its source label | `phase <kind>.<key>: label '<label>' item_field '<field>' is not in the label fields` |
 | a kind declares both `item` and `items` | `kind '<kind>': declare one of item or items, not both` |
 | an `item.field` is not in the kind's `fields` | `kind '<kind>': item field '<field>' is not declared in fields` |
+| a `standing` kind declares no `standing_close` | `standing kind '<kind>' must declare standing_close naming a not-done resolution (a resolution other than 'done')` |
+| a `standing_close` is not a string, or is `done` | `standing kind '<kind>': standing_close must name a resolution other than 'done'` |
 | a phase kind or key is not id-safe (each heads a phase key) | `phase kind '<kind>' is not id-safe (letters, digits, underscore only)` / `phase key '<key>' …` |
 | the same `(kind, key, item)` phase is declared twice | `phase <kind>.<key> item <item> is declared twice` |
-| two distinct `(kind, key)` phases collide under the phase-key encoding | `phases <k1>.<p1> and <k2>.<p2> collide under the phase-key encoding` |
 | an `ordering_waits` entry is not a `{kind, phase}` object | `ordering wait must be {kind, phase}` |
 | an `ordering_waits` entry names an undeclared kind | `ordering wait of phase '<key>' names unknown kind '<kind>'` |
 | an `ordering_waits` entry names (non-wildcard) an undeclared phase | `ordering wait of phase '<key>' names unknown phase '<kind>.<phase>'` |
 | the `ordering_waits` graph over `(kind, phase)` nodes has a cycle (a self-wait is a length-1 cycle) | `ordering waits form a cycle through <kind.phase …>` |
+| a sequence group's order and the `ordering_waits` together form a cycle the ordering waits alone do not | `a sequence group and an ordering wait form a cycle through <kind.phase …>` |
 | the `predecessor` graph within a kind has a cycle | `predecessor chain of kind '<kind>' forms a cycle through <keys>` |
 | an `event` input's `event` is blank | `` phase <kind>.<key>: event input needs a non-blank `event` `` |
 | an `event` input's `key` is blank | `` phase <kind>.<key>: event input needs a non-blank `key` `` |
+| an `expected_input.candidates_from` is set on a wait that is not an `option` wait | `phase <kind>.<key>: candidates_from '<field>' names a candidate field but the wait is not an option wait` |
+| an `option` wait's `candidates_from` is in no wait label's `fields` | `phase <kind>.<key>: candidates_from '<field>' is not declared in a wait label's fields` |
 | a label declares neither or both of `resolution`/`wait_for` | `phase <kind>.<key>: label '<label>' must declare exactly one of resolution or wait_for` |
+| `parties` names `user` or `phase` | `` `parties` may not redeclare the engine's own party '<party>' `` |
 | a label's `wait_for` names a `who` that is neither `user` nor `phase` nor a party the manifest declares | `phase <kind>.<key>: label '<label>' waits on '<who>', which is neither 'user' nor 'phase' nor a party declared in \`parties\`` |
 | a `predecessor` object names a label the predecessor phase does not declare | `phase <kind>.<key>: predecessor label '<label>' is not declared on phase '<phase>'` |
 | two `outcomes` rows share a `(kind, phase, outcome)` | `duplicate outcome row for <kind>.<phase> <outcome>` |
@@ -369,21 +409,43 @@ the first offender, and the attach **refuses** on any message it returns. In an 
 | an outcome row names a label the phase does not declare | `outcome row <kind>.<phase> names label '<label>' the phase does not declare` |
 | a declared label has other than exactly one map row (full coverage both ways) | `phase <kind>.<key>: label '<label>' has no outcome row` / `… has <n> outcome rows` |
 | a part reads a field the label's `fields` omits | `outcome <kind>.<phase> <outcome>: part reads field '<f>' the label does not declare in fields` |
-| a part names a field (`options.field`, `schema_field`, `values_field`, `repeat_over`, a `links` target, a `params` value, `media.url_field`) the label's `fields` omits | `outcome <kind>.<phase> <outcome>: part names field '<f>' the label does not declare in fields` |
-| an interactive part (`options`/`form`/`template`) carries no non-empty `text` template id | `outcome <kind>.<phase> <outcome>: an interactive part (<kind>) requires a non-empty text template id` |
+| a part names a field (`options.field`, `schema_field`, `values_field`, `repeat_over`, a `links` target, a `params` value; outside `repeat_over`, `media.url_field` and `media.caption_field`; for a `card` outside `repeat_over`, `card.header.url_field`, `card.options.field`, a `card.options.links` target, and a card fixed option's `value_field` or `params` value) the label's `fields` omits | `outcome <kind>.<phase> <outcome>: part names field '<f>' the label does not declare in fields` |
+| a `text`, `options`, `form` or `template` part carries other than exactly one non-empty string of `text` (a template id) or `content` (a literal) | `outcome <kind>.<phase> <outcome>: part (<kind>) requires exactly one of text (a template id) or content (a literal), non-empty` |
 | a fixed option's `label`, when present, is not a non-empty template id | `outcome <kind>.<phase> <outcome>: fixed option '<value>' label must be a non-empty template id` |
+| a fixed option (of `options` or of a `card`) declares both `label` and `content` | `outcome <kind>.<phase> <outcome>: a fixed option declares both label (a template id) and content (a literal)` |
+| a fixed option's `content`, when present, is not a non-empty string | `outcome <kind>.<phase> <outcome>: a fixed option content must be a non-empty literal` |
+| a `form` part's literal `schema` has a property whose `titleTemplate` is not a non-empty template id | `outcome <kind>.<phase> <outcome>: form field '<property>' titleTemplate must be a non-empty template id` |
+| a `form` part's literal `schema` has a property carrying both a non-empty literal `title` and a `titleTemplate` | `outcome <kind>.<phase> <outcome>: form field '<property>' has both a literal title and a titleTemplate` |
+| a `form` part's literal `schema` has a `screenTemplate` that is not a non-empty template id | `outcome <kind>.<phase> <outcome>: form screenTemplate must be a non-empty template id` |
+| a `form` part's literal `schema` has `enumTemplates` on a property with no `enum` | `outcome <kind>.<phase> <outcome>: form enumTemplates on '<property>' which is not an enum property` |
+| an `enumTemplates` entry is not a non-empty template id | `outcome <kind>.<phase> <outcome>: form enumTemplates label '<property>'/'<value>' must be a non-empty template id` |
+| an `enum` value of a property declaring `enumTemplates` has no `enumTemplates` entry | `outcome <kind>.<phase> <outcome>: form enum value '<value>' of '<property>' has no enumTemplates entry` |
+| an `enumTemplates` key is not in the property's `enum` | `outcome <kind>.<phase> <outcome>: form enumTemplates value '<value>' is not in the enum of '<property>'` |
+| a `card` part's header has neither `url` nor `url_field` | `outcome <kind>.<phase> <outcome>: a card requires a header url or url_field` |
+| a `card` carries other than exactly one non-empty string of `card.text` (a template id) or `card.content` (a literal) | `outcome <kind>.<phase> <outcome>: a card requires exactly one of text (a template id) or content (a literal), non-empty` |
+| a card fixed option declares both or neither of `value`/`value_field` | `outcome <kind>.<phase> <outcome>: a card fixed option requires exactly one of value or value_field` |
+| a card fixed option's `value`, when present, is not a non-empty string | `outcome <kind>.<phase> <outcome>: a card fixed option requires a non-empty value` |
+| a card fixed option's `value_field`, when present, is not a non-empty string | `outcome <kind>.<phase> <outcome>: a card fixed option value_field must be a non-empty field name` |
+| a card fixed option's `label`, when present, is not a non-empty template id | `outcome <kind>.<phase> <outcome>: card fixed option '<value>' label must be a non-empty template id` |
 | a part is sent (`to`) to a party that is neither `user` nor one of `parties` | `outcome <kind>.<phase> <outcome>: part is sent to '<to>', which is neither 'user' nor a party declared in \`parties\`` |
+| an outcome row declares `resay` on a label that is not a wait on the user | `outcome <kind>.<phase> <outcome>: declares resay, but the label is not a wait on the user` |
+| an outcome row declares `resay_after` on a wait on the user | `outcome <kind>.<phase> <outcome>: resay_after is declared on a wait on the user, whose own question already ends the reply` |
 | a `mint` fans out over a source array field into a kind that declares no `item {field}` | `phase <kind>.<key>: label '<label>' mints '<kind>' per element of list field '<field>', so kind '<kind>' must declare item {field}` |
 | a `close` names a source array field (a close names ONE item) | `phase <kind>.<key>: label '<label>' closes by list field '<field>', but a close names ONE item` |
 | a `carried` part names a target row that does not exist | `outcome <kind>.<phase> <outcome>: carried target <kind>.<phase> <outcome> has no outcome row` |
-| a `carried` part names a target that is itself `carried`/`none` | `outcome <kind>.<phase> <outcome>: carried target <phase> <outcome> is itself <kind> (carries no part)` |
+| a `carried` part names a target whose part is not `text`, `options`, `form`, `template` or `media` | `outcome <kind>.<phase> <outcome>: carried target <phase> <outcome> is itself <kind> (carries no part)` |
 | a `talk`-disposition part is declared but `talk_slot` is null | ``label <label> is a talk row but `talk_slot` is null`` |
+| a `talk_slot.recite` entry `<label>.<field>` names no field of a `talk` part of that label | `talk_slot.recite entry '<entry>' does not name a field of a talk part's label` |
 | the clarify kind lacks a `which` wait label bound to `user` | `clarify kind '<ck>' must declare a 'which' wait label with who 'user'` |
-| the clarify kind lacks an `unresolved` label carrying a declared not-done resolution | `clarify kind '<kind>' must declare an 'unresolved' label with a not-done resolution (a resolution other than 'done', from the attach parameter \`resolutions\`)` |
+| the clarify kind lacks an `unresolved` label carrying a declared not-done resolution | `clarify kind '<ck>' must declare an 'unresolved' label with a not-done resolution (a resolution other than 'done')` |
 | the `unmatched_kind` is not a declared intent kind | `the unmatched kind '<uk>' is not a declared intent kind` |
 | the `unmatched_kind` declares no phase | `the unmatched kind '<uk>' must declare at least one phase` |
-| no phase of the unmatched kind carries a not-done label | `the unmatched kind '<kind>' must declare a phase with a not-done label (a resolution other than 'done', from the attach parameter \`resolutions\`)` |
+| no phase of the unmatched kind carries a not-done label | `the unmatched kind '<uk>' must declare a phase with a not-done label (a resolution other than 'done')` |
 | the `unmatched_kind`'s non-empty `sources` does not admit both `event` and `inbound` | `the unmatched kind '<uk>' must admit sources event and inbound` |
+
+Every part rule holds for a `resay` too: its refusal names `resay` where a part's names `part`
+(`… resay reads field '<f>' …`, `… resay names field '<f>' …`), or leads its message with
+`resay ` (`… resay fixed option '<value>' …`).
 
 The `close` rule spans every phase of the target kind because the target phase is chosen at
 run time, so the outcome map must cover the resolution for all of them. The manifest declares
@@ -454,14 +516,14 @@ declared `params` ride the single object `$params`. The core predicates read ver
 | `active` | `(id; run)` | an intent minted this run ∨ with any pending phase ∨ with any phase bound this run — reads `pending`, never `due`, so ordering never masks an intent inactive |
 | `item_of` | `(id)` | the intent's `item` identity, or `null` for an itemless kind |
 
-The rest of the 57 input programs: `answer_target`, `answered`, `anything_due`, `bound`,
+The rest of the 58 input programs: `answer_target`, `answered`, `anything_due`, `bound`,
 `clarify_rows`, `clarify_step`, `close_targets`, `closed`, `complete`, `compose`,
 `current_outcome`, `deadlocked`, `done_outcome`, `due`, `due_set`, `expectations`,
 `fill_target`, `follow_on_instances`, `group_of`, `has_open_phase`, `intent_has_inbound`,
 `intent_row`, `intent_user_wait`, `intent_wordless`, `items_of`, `key_parts`,
 `manifest_phase`, `open_clarify`, `open_intents`, `open_option_expectations`,
 `open_yes_no_expectation`, `outcome_after_binding`, `pending_follow_ons`, `placed`,
-`rank_targets`, `reactivated`, `reply_safe`, `resolve`, `settled`, `settled_this_run`,
+`rank_targets`, `reactivated`, `reply_safe`, `resay`, `resolve`, `settled`, `settled_this_run`,
 `turn_source`, `unresolved_class`, `via`, `wait_met`, `waiting`, `wordless_conflict`, and the graph
 helpers the attach check reads to refuse cycles (`mint_adjacency`, `ow_adjacency`,
 `seq_edges`, `reachable_cyclic`).
@@ -511,7 +573,10 @@ The five are:
   [`unmatched_kind`](#how-re-entry-binds) record; a form with several hits opens a clarify. It
   also **prunes** intents already closed and no longer referenced, and computes the open
   expectations the classifier reads.
-- **`record`** — takes the classifier's structured `verdict` (or null) and writes per-kind
+- **`record`** — input `{turn, verdict, pass}`; `pass` is required, null meaning 0: the pass
+  a binding counts from — a binding recorded mid-run gives the current pass, or the next one
+  when the bound phase already carries an outcome of this pass, so `outcome_after_binding` sees
+  the binding as not yet handled. It takes the classifier's structured `verdict` (or null) and writes per-kind
   spans as `ledger` records (`source` from `turn_source`, `item` from the kind's `item
   {field}` when declared), `answers` bindings as `ledger_inbound` rows, and each `ambiguous`
   span as a clarify — re-binding an already-open clarify and climbing its `attempt` up to
@@ -560,7 +625,8 @@ The five are:
   (`agenda: results for pass <pass> of run <run> arrived after pass <later pass> of that run opened; a run's passes are numbered upward and a pass's results are recorded before the next pass opens`); the record keeps one opening, the latest call's.
   A breach raises loudly.
 - **`compose_mark`** — after the pass loop, writes the `closed` mark on every fully-settled
-  intent, the `sent` run stamp on each rendered row, `last_outbound` `{run}` when the turn
+  intent, the `sent` run stamp and one `sent_seq` (one above the largest the ledger holds) on
+  each rendered row, `last_outbound` `{run}` when the turn
   speaks, and the `transcript` window (`writes` `ledger`, `ledger_phases`, `transcript`,
   `last_outbound`). See [the compose step](#the-compose-step).
 
@@ -578,14 +644,16 @@ been `sent`, it
 resolves the outcome map's part — keyed `(kind, phase, outcome)` — and renders it **from the
 row's `fields`**:
 
-- **`text`** renders through `render_text` over the part's content-store template id, the
-  row's `fields` as the render context, and the platform's renderer resolves the locale from the
-  subject — the template selects no language variant. A `text` that is not a template id string
-  raises `agenda: part text for phase <key> is not a template id` rather than sending an empty
-  message.
-- **`options`**, **`form`**, **`template`**, **`media`** build their surfaces from the same
-  fields — `options` from a list field or the fixed values, `form` from `fields[schema_field]`,
-  `template`/`media` from their named fields. A `repeat_over` part fans out to one part per
+- **`text`** renders through `render_text` over the part's content-store template id or its
+  literal `content`, the row's `fields` as the render context, and the platform's renderer
+  resolves the locale from the subject — the template selects no language variant. A `text`,
+  `options`, `form` or `template` part carrying neither raises `agenda: part for phase <key> has
+  neither a text template id nor literal content` rather than sending an empty message.
+- **`options`**, **`form`**, **`template`**, **`media`**, **`card`** build their surfaces from
+  the same fields — `options` from a list field or the fixed values, `form` from
+  `fields[schema_field]`, `template`/`media`/`card` from their named fields. A card fixed
+  option whose `value_field` resolves to a null or blank value raises `agenda: card fixed option
+  value_field '<f>' resolved to a null or blank value`. A `repeat_over` part fans out to one part per
   element of the named list field, the element bound as `item`.
 - **`talk`** hands its fields to the talk slot as a fact and speaks no part; **`carried`**
   merges its fields into the named same-intent carrier; **`none`** speaks nothing but is still
@@ -598,33 +666,43 @@ row's `fields`**:
 - a **`to`** naming a declared party routes the part into **`deliveries`** — a list of
   `{to, part}` the client's own `send` nodes deliver — instead of the reply to the user.
 
+**The re-said wait.** Compose also reads `resay` `(run; inbound)` — the ONE held user wait the
+reply ends on, re-planned, or null — and plans that wait again beside the run's own rows,
+rendered by its outcome row's `resay` part instead of its `part` (the opt-in rule is under
+[parts rendered from fields](#parts-rendered-from-fields)).
+
 A part whose `fields` names a field the row does not carry raises
 `agenda: part <kind>.<phase> <outcome> needs field '<f>' the row does not carry`, and an
 outcome with no matching map row raises `agenda: no part for <kind>.<phase> <outcome>`
 **before** any closed mark, so an unmapped outcome never silently closes its intent.
 
-**The talk slot.** When the template declares a `talk_slot` and either a `talk` fact was handed
-or the classifier supplied `turn_talk` text, the talk step runs after the fixed
-parts render, and its one verified reply appends **last**. The classifier's talk is an INPUT
-to the slot, never spoken as a part directly, and when the slot is declared but no fact and no
-classifier talk exists, no talk part is emitted. The slot's `check` enforces two fatal
-rules and one non-fatal one:
+**The talk slot.** When the template declares a `talk_slot` and either its `fire` is `always`,
+a `talk` fact was handed, or the classifier supplied `turn_talk` text, the talk step runs after
+the fixed parts render, and its one verified reply appends **last**. The classifier's talk is an
+INPUT to the slot, never spoken as a part directly, and when the slot fires on `facts` but no fact
+and no classifier talk exists, no talk part is emitted. The `reply_safe(reply_text; facts;
+fixed_parts; transcript_window; inbound)` read verifies the line and returns `{text, violation,
+unverified_numbers, facts_unsent}`:
 
-1. every handed fact leaf must appear in the text, else
-   `agenda-talk: fact <label>.<field> not spoken` (fatal);
-2. every id-shaped token (`[A-Z][A-Z0-9]*-[0-9]+`, e.g. `A-42`) must trace to a handed source
-   — a fact, a fixed part, a transcript line, or the inbound — else
-   `agenda-talk: text carries '<tok>', which was not handed` (fatal);
-3. every bare numeric token not found in those sources is NON-FATAL — collected on
-   `unverified_numbers` (visible in the run record's node output) so ordinary prose numbers
-   ("two options", "in 5 minutes") never fail a turn.
+1. an id-shaped token (`[A-Z][A-Z0-9]*-[0-9]+`, e.g. `A-42`) that traces to no handed source —
+   a fact, a fixed part, a transcript line, or the inbound — is the violation
+   `{rule: "foreign_id", token}`;
+2. a `recite` fact the text does not quote verbatim is the violation
+   `{rule: "recite", field: "<label>.<field>"}`;
+3. every other handed fact leaf the text drops is listed on `facts_unsent`, and every bare
+   numeric token not found in the handed sources on `unverified_numbers` — neither is a
+   violation, so ordinary prose numbers ("two options", "in 5 minutes") never fail a turn.
+
+The flow drops a line with a violation and hands the reason to `compose_mark` as `talk_error`,
+which lands on `last_outbound`.
 
 `compose` returns `{parts, deliveries}` — `parts` the ordered `AnswerPart[]` the route returns
 as its reply, `deliveries` the other-party parts. The `compose_mark` update then writes the
 `closed` mark on every fully-settled intent, the `sent` run stamp on each rendered row (the
 guard that sends a wait's question exactly once, never re-asking an open wait whose question
-already went out), `last_outbound` `{run}` whenever this turn speaks (a silent turn re-emits
-the prior pointer), and the `transcript` window (written after the talk, so the stored outbound
+already went out; only a declared `resay` says it again) and that send's `sent_seq`,
+`last_outbound` `{run}` whenever this turn speaks (a silent turn re-emits the prior pointer),
+and the `transcript` window (written after the talk, so the stored outbound
 line includes the talk text).
 
 ## Using the agenda from a flow
@@ -640,7 +718,8 @@ through [per-node bindings](/babelfish#binding-a-node-to-a-state) and the
   it to an open expectation.
 - **classify** — the flow's own classifier node (a `tools_agent`) runs once over the inbound
   when the mint left spans to classify; its forced response schema and prompt are built by jq
-  from the manifest's intents. The flow applies the `record` update over the verdict.
+  from the manifest's intents. The flow applies the `record` update over the verdict and the
+  current `pass`.
 - **the pass loop** — a [Router](/babelfish#routing-on-a-verdict) in
   [Loop](/babelfish#dispatch-once-or-loop) mode runs the passes: each pass applies the `seed`
   update, reads `due_set`/`anything_due` (the loop's stop condition) through the prelude,
