@@ -202,13 +202,13 @@ def _swap_ac_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[
     Returns the ``(object, attr, original)`` restore list.
     """
     from tai42_identity_redis import redis_api_key_provider as provider_module
+    from tai42_kit.clients.impl.postgres import PostgresClient
+    from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
     from tai42_skeleton.access_control import policy as policy_module
     from tai42_skeleton.access_control import store as store_module
-    from tests._fakes.postgres_client import fake_postgres_client_ctx  # type: ignore[import-not-found]
-    from tests.access_control.conftest import make_client_ctx  # type: ignore[import-not-found]
 
-    redis_ctx = make_client_ctx(fake_redis)
-    pg_ctx = fake_postgres_client_ctx(fake_pg)
+    redis_ctx = client_ctx_yielding(fake_redis)
+    pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
     seams: list[tuple[object, str, object]] = []
     for module in (policy_module, provider_module):
         seams.append((module, "client_ctx", module.client_ctx))
@@ -366,6 +366,8 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     restore list.
     """
     from tai42_identity_redis import redis_api_key_provider as provider_module
+    from tai42_kit.clients.impl.postgres import PostgresClient
+    from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
     from tai42_skeleton.access_control import api_key_lifecycle as lifecycle_module
     from tai42_skeleton.access_control import claim_links as claim_links_module
     from tai42_skeleton.access_control import policy as policy_module
@@ -373,12 +375,10 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.access_control.policy_store import AcPolicyStore
     from tai42_skeleton.operations import api_keys as ops_api_keys
-    from tests._fakes.postgres_client import fake_postgres_client_ctx  # type: ignore[import-not-found]
-    from tests.access_control.conftest import make_client_ctx  # type: ignore[import-not-found]
-    from tests.access_control.test_policy_store import _MemStore  # type: ignore[import-not-found]
+    from tests._fakes.memory_versioned_store import MemoryVersionedStore  # type: ignore[import-not-found]
 
-    redis_ctx = make_client_ctx(fake_redis)
-    pg_ctx = fake_postgres_client_ctx(fake_pg)
+    redis_ctx = client_ctx_yielding(fake_redis)
+    pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
     seams: list[tuple[object, str, object]] = []
     for module in (
         policy_module,
@@ -397,7 +397,7 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     # Point that factory at the skeleton's own in-memory generic store (the pattern
     # its own key-create tests use), so the history write-through runs offline.
     seams.append((ops_api_keys, "ac_policy_store", ops_api_keys.ac_policy_store))
-    ops_api_keys.ac_policy_store = lambda: AcPolicyStore(_MemStore())  # type: ignore[attr-defined]
+    ops_api_keys.ac_policy_store = lambda: AcPolicyStore(MemoryVersionedStore())  # type: ignore[attr-defined]
     return seams
 
 
