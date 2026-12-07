@@ -34,7 +34,8 @@ under the `composing` writer regime — many keyed writers per list — while `t
   item identity when the kind declares one intent per item; `null` for an itemless kind),
   `source` (`inbound` | `event` | `tick` | `standing` | `follow_on` — a record derives
   `tick` when its event turn's inbound source is `event:tick`, the event kind a schedule
-  adapter posts through the event door), the classifier's extracted `fields`, a `rank` (the
+  adapter posts through the event door), the classifier's extracted `fields`, the **`told`**
+  facts the intent holds (`{<field>: {value, run}}`, see [told facts](#told-facts)), a `rank` (the
   order among open intents of a sequence group), a `minted_run` `{run, pass}`, and a
   `closed` `{resolution, sent_run}` mark that compose writes. A closed intent is **pruned**
   at the next mint once no open intent still names one of its phases (below).
@@ -86,9 +87,10 @@ id>}`, so the writing node reads at `_trace.meta.node`. Because a `composing` li
 several keyed writers per row kind and nothing statically pins one node per field, the trace
 stamp is the evidence a dump needs for **which node wrote which row**.
 
-Record ids are `<turn.inbound.id>/<kind>/<n>`, where `n` is the 0-based mint ordinal within
-the run across every source (inbound spans, standing conditions, follow-ons) — one counter
-takes the next ordinal for every row it mints, so `n` is unique per turn. Provenance lives in
+Record ids are `<turn.inbound.id>/<kind>/<n>`, where `n` is counted from 0 across every
+kind and every source (inbound spans, clarifies, follow-ons): each write starts one above the
+highest number the ledger holds for the inbound, so an id is never given twice. A span that answers
+or fills an intent uses a number too, so the numbers can have gaps. Provenance lives in
 `source` and `event`, never in the id. Both the mint and the record update derive `source`
 through the template's shared `turn_source` input jq — `tick` when the inbound source is
 `event:tick`, `event` for any other event turn, else `inbound`.
@@ -96,8 +98,8 @@ through the template's shared `turn_source` input jq — `tick` when the inbound
 ## The manifest a client declares
 
 The attachment's `declarations` carry `intents`, `phases`, `outcomes`, and `parties` — the
-wait parties beyond the engine's own — plus `clarify_kind`, `unmatched_kind`, `clarify_limit`
-and `talk_slot`. The schema admits no other key. A placeholder manifest — kinds `status` and
+wait parties beyond the engine's own — plus `clarify_kind`, `unmatched_kind`, `clarify_limit`,
+`talk_slot` and `closing_line`. The schema admits no other key. A placeholder manifest — kinds `status` and
 `utilities`, the synthetic vocabulary this page uses throughout:
 
 ```jsonc
@@ -110,8 +112,11 @@ and `talk_slot`. The schema admits no other key. A placeholder manifest — kind
       "item": {"field": "ref"},                  // ONE INTENT PER ITEM: the item id is the
                                                  //   span's extracted "ref" (exclusive with "items")
       "fields": {                                // the per-kind classifier extraction schema,
-        "ref": {"type": "string"}                //   merged into the forced span object beside "text"
-      }
+        "ref": {"type": "string"},               //   merged into the forced span object beside "text"
+        "since": {"type": "string"}
+      },
+      "told": ["since"]                          // the fields kept as told facts until a handler
+                                                 //   consumes them
     },
     {
       "kind": "utilities",
@@ -224,6 +229,39 @@ span, `event`/`tick` an event-door turn. When non-empty the record update ENFORC
 minted for the kind from a source the list excludes raises
 `agenda-record: kind <kind> does not admit source <source>` (a `standing` or `follow_on`
 record is exempt — those are not inbound sources).
+
+### Told facts
+
+A kind's **`told`** (optional; absent = nothing kept) lists the fields an intent of the kind keeps
+as **told facts**: what the user told it, standing on the ledger row until a handler uses it. The
+row's `fields` stay what the span said when the intent was minted or filled.
+
+Every telling is laid over what stands, field by field, and the later one wins. A field that is
+absent or `null` was not told and leaves the held value alone; any other value — `false`, `""`,
+`[]` and `{}` included — replaces the held one whole, never merged inside. A user taking a fact
+back is therefore a value the client chooses for it ("any"), which beats the older one. Two
+writers tell an intent, both through the `record` update:
+
+- a **classifier span** that mints, fills or answers the intent tells it the span's declared
+  fields;
+- a **`tells` binding** in the verdict — `{"relation": "tells", "target": "<intent id>", "told":
+  {"<field>": <value>}}` — tells it what a handler makes of a tapped option, a submitted form or
+  an event, at any pass. The template lays no raw answer itself.
+
+In one call the spans are laid first, then the `tells` bindings in order.
+
+A handler takes out what it used by naming it in its result's **`consumed`**: exactly those fields
+go, and the rest stays for the next round. Nothing else takes a told fact out — a question that is
+asked again, declined, withdrawn or left waiting leaves them all. `told` `(id)` reads the facts an
+intent holds as `{<field>: <value>}`, and `told_in` `(id; run)` only those last told in one run,
+so a handler can judge a change on what is new.
+
+A handler makes a new intent **of another** by recording a span that names it in **`made_of`**:
+`{"<kind>": [{"made_of": "<intent id>", "<field>": <value>}]}`. Such a span always mints, also when
+another intent of the kind is open and waits on the user. The new intent starts with the source's
+told facts that its own kind declares, each still counted in the run it was told in, and the span's
+own fields are laid over them. Its `event` is `{from: <intent id>}`. An intent a follow-on minted is
+told its facts by a `tells` binding to its id.
 
 ### Phases, labels, and follow-ons
 
@@ -350,9 +388,10 @@ question already ends the reply. The reply asks nothing new when no unsent wait 
 carries a part sent to the user, the user spoke (a message or a form) or a settled row of the
 run says something to the user, and no row of the run carries a label declared `resay_after:
 false`. A part whose `to` names a declared party counts neither as asking the user something
-new nor as saying something to the user. The newest
-question is the held user wait sent in the last outbound run, else the one with the largest
-`sent_seq` (see [the compose step](#the-compose-step)).
+new nor as saying something to the user, and neither does the `closing_line` label. The newest
+question is the one of `open_questions` sent in the last outbound run, else the one with the largest
+`sent_seq` (see [the compose step](#the-compose-step)); a wait whose label has part `none` and no
+`resay` asks nothing, so it never stands in for an older question.
 
 A **`talk`** resay says again the words the client sent for the wait when it was first sent:
 compose lists that wait in `said_keys`, the client adds the words it sent to that key's
@@ -384,15 +423,37 @@ The ending row goes out in compose's `sent_marks` as a whole row marked `replace
 `{prompt_ref: <path>, transcript_window_lines, fallback, recite?, fire?}`, where `prompt_ref` is
 one content-store talk prompt template id, `transcript_window_lines` (default 10) bounds the
 transcript window, `fallback` (required) is the content-store template id compose plans as a
-render item whenever the talk fires and no other part goes to the user — so a turn whose talk
+render item whenever the talk fires and no other part goes to the user (a re-said question and the closing line
+do not count; the fallback, like the talk line, goes before the closing line) — so a turn whose talk
 line is dropped still has a reply — `recite` lists the `<label>.<field>` facts the line must
 quote verbatim (the template checks the names; the flow holds the line to them), and `fire` is
 `facts` (the default: the talk runs only when a `talk` fact or the classifier's `turn_talk` text
 exists) or `always`. When declared, compose runs the talk step after the
 fixed parts render, handing it the `talk` facts, the fixed parts, the prior transcript window,
 the inbound text, the prompt, and the classifier's `turn_talk` text; it speaks ONE reply
-appended last (see [the compose step](#the-compose-step)). A `talk`-disposition part with no
+appended last, before the [closing line](#the-closing-line) when there is one (see
+[the compose step](#the-compose-step)). A `talk`-disposition part with no
 `talk_slot` declared is refused at attach.
+
+### The closing line
+
+`closing_line` (optional; absent = no closing line) names one outcome label, `{kind, phase,
+outcome}`, as the line that ends a conversation with nothing left in it:
+
+```json
+"closing_line": {"kind": "status", "phase": "wrap_up", "outcome": "anything_else"}
+```
+
+The label's own phase
+decides whether the line wants to be said, by settling on it; compose only holds it back. It is
+said when nothing is due and no question is open — `open_questions`, the open waits on the user,
+sent or not, asked in this reply or before. A wait whose label has part `none` and no `resay` is
+not a question, and a wait on a party or on a phase never is. Otherwise the line is left out: its
+row is not stamped `sent`, its intent still closes, and the reply ends on what is left. A line left
+out is not said later, so the label carries nothing else the user must read.
+
+It is said once, as the last unit, whatever its part's `order` and however many intents settle on
+it in the run.
 
 ## The rules the attach check enforces
 
@@ -479,6 +540,14 @@ the first offender, and the attach **refuses** on any message it returns. In an 
 | a `carried` part names a target row that does not exist | `outcome <kind>.<phase> <outcome>: carried target <kind>.<phase> <outcome> has no outcome row` |
 | a `carried` part names a target whose part is not `text`, `options`, `form`, `template` or `media` | `outcome <kind>.<phase> <outcome>: carried target <phase> <outcome> is itself <kind> (carries no part)` |
 | a `talk`-disposition part is declared but `talk_slot` is null | ``label <label> is a talk row but `talk_slot` is null`` |
+| a `told` list holds an empty name | `kind '<kind>': a told field must be a non-empty name` |
+| a `told` list names a field twice | `kind '<kind>': told names field '<field>' twice` |
+| `closing_line` names no outcome row | `closing_line <kind>.<phase> <outcome>: names no declared outcome` |
+| `closing_line` names a wait | `closing_line <kind>.<phase> <outcome>: the label is a wait; the closing line resolves` |
+| the closing line's part is `none`, `carried` or `talk` | `closing_line <kind>.<phase> <outcome>: its part (<part kind>) is not one the reply can end on (text, options, form, template, media, card)` |
+| the closing line's part is sent (`to`) to a party | `closing_line <kind>.<phase> <outcome>: its part is sent to '<to>', not to the user` |
+| the closing line's part declares `repeat_over` | `closing_line <kind>.<phase> <outcome>: its part declares repeat_over, but the closing line is said once` |
+| a `carried` part names the closing line as its target | `outcome <kind>.<phase> <outcome>: carried target <phase> <outcome> is the closing line, which a reply may leave out` |
 | a `talk_slot.recite` entry `<label>.<field>` names no field of a `talk` part of that label | `talk_slot.recite entry '<entry>' does not name a field of a talk part's label` |
 | the clarify kind lacks a `which` wait label bound to `user` | `clarify kind '<ck>' must declare a 'which' wait label with who 'user'` |
 | the clarify kind lacks an `unresolved` label carrying a declared not-done resolution | `clarify kind '<ck>' must declare an 'unresolved' label with a not-done resolution (a resolution other than 'done')` |
@@ -561,22 +630,29 @@ declared `params` ride the single object `$params`. The core predicates read ver
 | `active` | `(id; run)` | an intent minted this run ∨ with any pending phase ∨ with any phase bound this run — reads `pending`, never `due`, so ordering never masks an intent inactive |
 | `item_of` | `(id)` | the intent's `item` identity, or `null` for an itemless kind |
 
-The rest of the 63 input programs: `addressee`, `answer_target`, `answered`, `anything_due`,
+The rest of the 70 input programs: `addressee`, `answer_target`, `answered`, `anything_due`,
 `binding_handled`, `bound`,
-`clarify_rows`, `clarify_step`, `close_targets`, `closed`, `complete`, `compose`,
+`clarify_rows`, `clarify_step`, `close_targets`, `closed`, `complete`, `compose`, `copied_told`,
 `current_outcome`, `deadlocked`, `done_outcome`, `due`, `due_set`, `expectations`,
 `fill_target`, `follow_on_instances`, `group_of`, `has_open_phase`, `held_question`,
 `intent_has_inbound`, `intent_row`, `intent_user_wait`, `intent_wordless`, `items_of`, `key_parts`,
-`manifest_phase`, `open_clarify`, `open_intents`, `open_option_expectations`,
+`lay_told`, `manifest_phase`, `next_number`, `open_clarify`, `open_intents`, `open_option_expectations`,
+`open_questions`,
 `open_yes_no_expectation`, `outcome_after_binding`, `pending_follow_ons`, `placed`,
 `rank_targets`, `reactivated`, `reopened`, `resay`, `resay_end`, `resay_of`, `resolve`,
-`settled`, `settled_this_run`,
+`settled`, `settled_this_run`, `told`, `told_fields`, `told_in`,
 `turn_source`, `unresolved_class`, `via`, `wait_met`, `waiting`, `wordless_conflict`, and the graph
 helpers the attach check reads to refuse cycles (`mint_adjacency`, `ow_adjacency`,
 `seq_edges`, `reachable_cyclic`). `addressee` reads who a reply part is sent to: its `to`, else
 the user. `binding_handled` `(phase_key; run; pass)` reads whether a binding of a run counted
 from a pass is already handled: the phase key's current outcome is of that run, at that pass or
-a later one. `held_question` `(run; inbound)` reads the held user wait a reply would say again,
+a later one. `open_questions` `()` reads the open waits on the user that ask something, sent or
+not: every one but a wait whose label has part `none` and no `resay`. `told` `(id)` and `told_in`
+`(id; run)` read an intent's [told facts](#told-facts); `told_fields` `(kind)` reads the names the
+kind declares, and `lay_told` `(kind; held; facts; run)` lays new facts over the held ones.
+`copied_told` `(id; kind)` reads the told facts an intent of `kind` made of another starts with, and
+`next_number` `(iid)` the next free `n` of an inbound's record ids.
+`held_question` `(run; inbound)` reads the held question a reply would say again,
 with its `resay_count`, its outcome row as `label`, and `ended` (the label's `resay_max`
 reached); `resay_of` `(held)` reads that wait marked `resaid`, or null; `resay_end`
 `(held; run)` reads the row that ends it by its `resay_end`, or null; `resay` `(run; inbound)`
@@ -636,7 +712,14 @@ The five are:
   span as a clarify — re-binding an already-open clarify and climbing its `attempt` up to
   `clarify_limit`, at which point it records the `unresolved` label (`writes` `ledger`,
   `ledger_phases`, `ledger_inbound`, `turn_talk`). With a `talk_slot` declared and a non-blank
-  `verdict.talk`, it is the sole writer of `turn_talk`. Before it writes a row it refuses two
+  `verdict.talk`, it is the sole writer of `turn_talk`. It lays what each span and each `tells`
+  binding tell an intent over the intent's [told facts](#told-facts); a `tells` binding is refused
+  when its target is not an open intent
+  (`agenda: a tells binding names intent <id>, which is not open`), its `told` is not an object
+  (`agenda: a tells binding on intent <id> carries told <value>, not an object`), or a field is
+  not declared (`agenda: a tells binding on intent <id> names field '<field>', which kind <kind>
+  does not declare in told`). A span's `made_of` must name an intent the ledger holds (`agenda: a
+span of kind <kind> is made of intent <id>, which the ledger does not hold`). Before it writes a row it refuses two
   bindings that resolve to one phase key in one pass
   (`agenda: two bindings resolve to phase <key> in one pass; a phase is answered once per pass,
   never twice`), an ambiguous binding naming fewer than two candidates
@@ -662,7 +745,7 @@ The five are:
   follow-ons that resolve to one phase key or to one intent id in a pass
   (`agenda: two follow-ons resolve to phase <key> in one pass; …` /
   `agenda: two follow-ons resolve to intent <id> in one pass; …`).
-- **`outcome`** — validates each phase's returned `{key, outcome, fields, waits_on?}` (the
+- **`outcome`** — validates each phase's returned `{key, outcome, fields, waits_on?, consumed?}` (the
   `key` is due this pass; the `outcome` names a label the fired phase declares; every `fields`
   key is one the label lists; a `resolution` label's derived class is among the attached
   `resolutions`; a `wait_for` label's derived party is `user`, `phase`, or one of the
@@ -671,7 +754,7 @@ The five are:
   handler. A pass's results arrive in one call or in one call per result, in any order; the
   first call stores the pass's opening in `pass_due` — the keys due at the top of the pass —
   and every call judges each result against it and against the rows of phases outside it
-  (`writes` `pass_due`, `ledger_phases`), so a result's
+  (`writes` `pass_due`, `ledger_phases`, `ledger`), so a result's
   own checks give the same answer whatever the call it arrives in. A refused call writes nothing:
   a valid result inside it is not recorded. A phase is answered once per pass: a second
   result on one key in a pass, in the same call or a later one, is refused before a row is
@@ -694,6 +777,12 @@ The five are:
   this run's resolution, and it is due again from the next pass, once its ordering waits hold.
   Results for a pass arriving while `pass_due` holds a later pass of the same run are refused
   (`agenda: results for pass <pass> of run <run> arrived after pass <later pass> of that run opened; a run's passes are numbered upward and a pass's results are recorded before the next pass opens`); the record keeps one opening, the latest call's.
+  A result's `consumed` takes the [told facts](#told-facts) it names out of its intent; the results of
+  one intent in one call are taken together, and a declared field the intent does not hold changes
+  nothing. A value that is not a list
+  (`agenda: key <key> carries consumed <value>, not a list of fields`) or a name the kind does not
+  declare (`agenda: key <key> consumes field '<field>', which kind <kind> does not declare in told`)
+  is refused.
   A breach raises loudly.
 - **`compose_mark`** — input `{run, sent_marks, closed_marks, sent_options_marks,
   inbound_text, outbound_text, last_outbound, talk_error?}`. After the pass loop, writes the
@@ -742,12 +831,17 @@ row's `fields`**:
   `{to, part}` the client's own `send` nodes deliver — instead of the reply to the user.
 
 **The re-said wait.** Compose also reads `held_question` `(run; inbound)` once, and from it
-`resay_of` — the ONE held user wait the reply ends on, re-planned, or null — and plans that
+`resay_of` — the ONE held question the reply ends on, re-planned, or null — and plans that
 wait again beside the run's own rows, rendered by its outcome row's `resay` part (the list
 entry its `resay_count` picks) instead of its `part`; and `resay_end` — the row that ends a
 wait whose `resay_max` is reached, or null (the opt-in rule and the knobs are under
 [parts rendered from fields](#parts-rendered-from-fields)). A `talk` resay is planned as a
 `talk` unit carrying the row's stored `said` words, with no render spec and no talk fact.
+
+**The closing line.** A row that settled this run on the [`closing_line`](#the-closing-line) label
+is planned only when nothing is due and `open_questions` is empty, both read with `resay_end`'s row
+in place. One such row is planned, as the last unit, marked `closing: true`; the others, and a row
+held back, get no unit and no `sent` stamp.
 
 A part whose `fields` names a field the row does not carry raises
 `agenda: part <kind>.<phase> <outcome> needs field '<f>' the row does not carry`, and an
@@ -756,7 +850,7 @@ outcome with no matching map row raises `agenda: no part for <kind>.<phase> <out
 
 **The talk slot.** When the template declares a `talk_slot` and either its `fire` is `always`,
 a `talk` fact was handed, or the classifier supplied `turn_talk` text, the talk step runs after
-the fixed parts render, and its one reply appends **last**. The classifier's talk is an
+the fixed parts render, and its one reply appends **last** — before the unit marked `closing`, when the plan has one. The classifier's talk is an
 INPUT to the slot, never spoken as a part directly, and when the slot fires on `facts` but no fact
 and no classifier talk exists, no talk part is emitted. The template does not check the line's
 text: a flow that checks it does so in a step of its own, and when it drops the line it hands the
@@ -793,7 +887,7 @@ through [per-node bindings](/babelfish#binding-a-node-to-a-state) and the
   update, reads `due_set`/`anything_due` (the loop's stop condition) through the prelude,
   dispatches each due item to the flow's handler for that intent — one run per due item, an
   unsequenced kind in parallel, a sequenced kind one at a time in rank order — and applies the
-  `outcome` update over each handler's `{key, outcome, fields, waits_on?}`.
+  `outcome` update over each handler's `{key, outcome, fields, waits_on?, consumed?}`.
 - **compose** — once the loop stops, the flow reads the `compose` input program for the reply
   and applies the `compose_mark` update; the route returns `.parts` and feeds `deliveries` to
   its own `send` nodes.
@@ -804,8 +898,9 @@ client attaches it to a state and edits the attachment's `declarations` there �
 
 A handler for an intent reads the due item — its `{key, intent, item, kind, phase, rank,
 fields}` — from the pass, does its work through the flow's own tools or a published flow, and
-returns `{key, outcome, fields, waits_on?}` where `outcome` is a label the fired phase declares
-and `waits_on` is supplied only for a `who: "phase"` wait. The handler reads state only through
+returns `{key, outcome, fields, waits_on?, consumed?}` where `outcome` is a label the fired phase
+declares, `waits_on` is supplied only for a `who: "phase"` wait, and `consumed` names the told
+facts the handler used. The handler reads state only through
 the flow's own bindings and never writes the agenda ledger directly — the flow's `outcome`
 update records the returned label, deriving the class and party from the declaration.
 
