@@ -38,7 +38,8 @@ under the `composing` writer regime — many keyed writers per list — while `t
   facts the intent holds (`{<field>: {value, run}}`, see [told facts](#told-facts)), a `rank` (the
   order among open intents of a sequence group), a `minted_run` `{run, pass}`, and a
   `closed` `{resolution, sent_run}` mark that compose writes. A closed intent is **pruned**
-  at the next mint once no open intent still names one of its phases (below).
+  at the next mint once no open intent still names one of its phases (below): its phase rows and
+  bindings go, and its own row goes with them unless it still holds told facts.
 - **`ledger_phases`** — one upserted row per phase key `<intent id>:<item>:<phase>`,
   carrying the **`outcome`** label the flow returned, its derived class
   (`resolution` — settled: `done`, or one of the manifest's declared not-done names) or wait
@@ -413,7 +414,8 @@ resay is allowed only where the wait's own `part` is a `talk` or a `text` line.
 
 A `resay` may also be a **list**, one entry per reminder. The wait's `resay_count` picks the
 entry: compose raises it by one in the re-said wait's `sent_marks` entry, a fresh outcome on
-the key starts it again from zero, and the last entry repeats once the list runs out.
+the key starts it again from zero unless the same question stands as asked (see `outcome` under
+[the update programs](#the-update-programs)), and the last entry repeats once the list runs out.
 
 A label with no **`resay_max`** is said again on every reply that asks nothing new. A label
 with `resay_max` is said again that many times; on the next reply that would say it again it
@@ -606,8 +608,8 @@ names a declared not-done resolution in `options.resolution` (one of the new man
 resolution values other than `done`; a name the new declarations do not declare is itself
 refused). The attach then **closes** every intent the new manifest no longer covers with that
 resolution instead of refusing — set on the intent's open phase rows and marked `closed` on
-its ledger row. The close carries no `sent_run`, so it is unspoken: the next mint's prune drops
-the intent and compose says nothing for it.
+its ledger row. The close carries no `sent_run`, so it is unspoken: the next mint prunes
+the intent like any closed one and compose says nothing for it.
 
 ## The parameters
 
@@ -635,7 +637,7 @@ declared `params` ride the single object `$params`. The core predicates read ver
 | Program | Params | What it answers |
 | --- | --- | --- |
 | `reached` | `(phase_key)` | the predecessor is satisfied: a first phase always; a phase-predecessor phase only when that predecessor's current outcome is `done`; a `record`-predecessor phase once the earlier items' same phase is settled in any way; a `{phase, outcomes}` predecessor when the predecessor's current outcome is one of the named labels |
-| `pending` | `(phase_key)` | `reached ∧ (no current outcome ∨ unanswered ∨ wait_met ∨ stale)` — a phase that WANTS to fire, ordering aside; `unanswered` is a binding to the phase (the user's answer, an event, or a follow-on's re-activation) the phase has not answered since: its current outcome is still the one the binding recorded, `wait_met` a resolution of the phase its current row waits on other than the outcome the wait's `newer_than` names. What made a phase pending stands until the phase records an outcome after it, in whichever run |
+| `pending` | `(phase_key)` | `reached ∧ (no current outcome ∨ unanswered ∨ wait_met ∨ stale)` — a phase that WANTS to fire, ordering aside; `unanswered` is a binding to the phase (the user's answer, an event, or a follow-on's re-activation) the phase has not answered since: its current outcome is still the one the binding recorded, `wait_met` a resolution of the phase its current row waits on other than the outcome the wait's `newer_than` names, or the close of that phase's intent, since no phase of a closed intent is worked again. What made a phase pending stands until the phase records an outcome after it, in whichever run |
 | `stale` | `(phase_key)` | the phase's predecessor holds a reaching outcome (the named label for a `{phase, outcomes}` predecessor, a `done` resolution for a bare phase name) other than the one the phase's own row followed — a new reaching outcome of the predecessor, a wait or a resolution, makes its successors due again. A `record` predecessor and a phase with no predecessor are never stale |
 | `ordering_satisfied` | `(phase_key)` | for each `ordering_waits` `{kind, phase}`, no matching phase of ANY open intent of that kind is still `pending` — the acting intent included, the waiting phase itself excluded, `phase: "*"` matching every phase of the kind; a settled/waiting/never-reached target satisfies, only a reached-but-unfired one blocks |
 | `phase_due` | `(phase_key)` | `pending ∧ ordering_satisfied` — the branch condition a pass fires on |
@@ -733,8 +735,9 @@ The five are:
   `yes_no_words`, no classifier call) when exactly one `open_yes_no_expectation` is open. An
   event with zero or several hits, or a form with no hit, mints an
   [`unmatched_kind`](#how-re-entry-binds) record; a form with several hits opens a clarify. It
-  also **prunes** intents already closed and no longer referenced, and computes the open
-  expectations the classifier reads.
+  also **prunes** intents already closed and no longer referenced, keeping the row of one that
+  still holds told facts, which an intent made of it in any later turn starts with, and computes
+  the open expectations the classifier reads.
 - **`record`** — input `{turn, verdict, pass}`; `pass` is required, null meaning 0: the loop
   pass the binding was recorded in. It takes the classifier's structured `verdict` (or null) and writes per-kind
   spans as `ledger` records (`source` from `turn_source`, `item` from the kind's `item
@@ -792,7 +795,9 @@ span of kind <kind> is made of intent <id>, which the ledger does not hold`). Be
   replaces its resolution, or when the label's own `follow_on.reactivate` re-opens it. The re-opened
   phase may be one that is not reached yet: its re-activation stands, in later runs too, and it is
   worked once it is reached. It may also be the phase that follows the label's own, when the label
-  reaches it. A phase cannot wait again on a phase in its `not_again`
+  reaches it. A wait on a phase of a closed intent is refused, since no phase of it is worked again
+  (`agenda: label '<label>' on <kind>.<phase> waits on <key>, whose intent is closed — return a label that does not wait on it`).
+  A phase cannot wait again on a phase in its `not_again`
   (`agenda: label '<label>' on <kind>.<phase> waits again on <key>, which already met a wait of this phase this run and follows a phase that keeps waiting — return a label that does not wait on it`):
   a wait makes the phases it reaches due again, so such waits could follow each other without end.
   A phase re-opens the same phase once per run, so the
@@ -802,7 +807,7 @@ span of kind <kind> is made of intent <id>, which the ledger does not hold`). Be
   meets the wait.
   A wait on a phase still open at the opening is recorded, even when that phase resolved earlier
   in the pass: `wait_met` lists the waiting phase pending as soon as the waited phase carries
-  a resolution, and it is due again from the next pass, once its ordering waits hold.
+  a resolution or its intent is closed, and it is due again from the next pass, once its ordering waits hold.
   A result that leaves its phase in a loop is refused, since phases that wait on each other never
   fire (`agenda: label '<label>' on <kind>.<phase> waits on <key>, whose wait leads back to <own key>; phases that wait on each other never fire`).
   A phase leads on to the phase its unmet wait names and, while it is not reached, to the phases it
@@ -814,6 +819,14 @@ span of kind <kind> is made of intent <id>, which the ledger does not hold`). Be
   answered in the pass.
   Results for a pass arriving while `pass_due` holds a later pass of the same run are refused
   (`agenda: results for pass <pass> of run <run> arrived after pass <later pass> of that run opened; a run's passes are numbered upward and a pass's results are recorded before the next pass opens`); the record keeps one opening, the latest call's.
+  The same question recorded again **stands as asked**: when a result records, on a phase with no
+  unanswered binding whose current outcome is a wait on the user already `sent`, the same label with
+  the same fields, the new row keeps the marks of that send (`sent`, `sent_seq`, `sent_options`,
+  `said`, `resay_count`) and is new otherwise (`run`, `pass`, `follows`). The reply sends nothing new
+  for it, its answers are matched as before, and only its `resay` says it again. Another label, other
+  fields, or a binding on the phase (an answer the handler asks again after) make it a new question,
+  which is sent. A label whose part is `carried`, or that another label's part is carried by, is
+  always a new question when it is recorded again.
   A result's `consumed` takes the [told facts](#told-facts) it names out of its intent; the results of
   one intent in one call are taken together, and a declared field the intent does not hold changes
   nothing. A value that is not a list
@@ -1027,4 +1040,4 @@ of waits always bottoms out in a due phase and a fresh intent can never be minte
 Re-activations, closes, and ranks are each bounded by the `placed` predicate — one placement
 per instance, an empty target set counting as placed — so a settled-first target never keeps
 the loop alive. A **closed** intent is never re-opened, and it is pruned once no open intent
-still names one of its phases. The pass cap is the backstop, and hitting it is a manifest bug.
+still names one of its phases; only its row stays, while it holds told facts. The pass cap is the backstop, and hitting it is a manifest bug.
