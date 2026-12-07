@@ -30,7 +30,7 @@ refusal at any step leaves an existing row untouched:
 2. The caller must be allowed to **bind** the route's `runs_as` key (a pass-role
    decision).
 3. The route write: the target's bind check (a refusal is a `422` carrying the refusal
-   lines), then the route's jq programs compile, then a `channel` row's
+   lines), then a `tool` target's jq programs compile, then a `channel` row's
    `(channel, our_identity)` pair is stored canonical and must be unclaimed. The expression,
    identity and claim refusals are a `400` prefixed `invalid conversation route:` — for example
    `invalid conversation route: invalid start_expr: …` or
@@ -52,45 +52,46 @@ tai conversations create chat-line \
 
 `create` flags: `--door` (`api:conversations-messages`, or a channel's `channel:<name>`),
 `--target-kind` (`agent`|`tool`|`session`, default `agent`), `--target-name`, `--runs-as`,
-the route's jq programs `--start-expr` / `--cancel-expr` / `--resume-expr` / `--extras-expr` /
-`--reply-expr` (accepted on every target kind), `--initial-mode` (`agent`|`manual`, default
-`agent` — the route's default [control mode](#operator-messages-and-control-mode)),
+a `tool` target's [jq programs](#route-targets-and-the-tool-programs) `--start-expr` /
+`--cancel-expr` / `--resume-expr` / `--extras-expr` / `--reply-expr`,
+`--initial-mode` (`agent`|`manual`, default `agent` — the route's default [control mode](#operator-messages-and-control-mode)),
 `--identity` (channel rows), `--callback-url` (api rows, optional, HTTPS), `--overlap-running` /
 `--overlap-deliver` / `--overlap-settle-seconds` (the [overlap policy](#overlapping-messages)).
 `--initial-mode manual` is valid on any target (see [control mode](#control-mode)).
 
-## Route targets: agent or tool
+## Route targets and the tool programs
 
-A route's `target_kind` chooses what an inbound turn runs:
+A route's `target_kind` chooses what an inbound message reaches:
 
-- **`agent`** (`target_name` a registered agent) — the default. The turn is the
-  agent's `astream` on the route's thread, so the conversation carries memory across
-  messages (see [conversation
-  lifetime](/concepts/client-conversations#conversation-lifetime)).
+- **`agent`** (`target_name` a registered agent) — the default. Each address has its own
+  session of the agent, opened on its first message; every message is an input of that
+  session, which answers the sender.
+- **`session`** (`target_name` a session of the route's owner) — every message of every
+  address is an input of that one session, which answers each sender.
 - **`tool`** (`target_name` a registered tool) — the turn dispatches the tool
   **statelessly**: no conversation memory, one message in and one reply
   out. It runs under the route's `runs_as` key, whose grants authorize the
   dispatch.
 
-**Either** target kind carries the route's jq programs, all compiled at create:
+A `tool` target carries the route's jq programs, all compiled at create. An `agent` or
+`session` target carries none — its message is an input of a session — and a program set on
+one is refused at the write with a `400`:
+`conversation route <name> targets an agent; start_expr can only shape a tool target's turn`.
+The programs are:
 
 - **`start_expr`** — jq over the inbound payload `{message, sender, our_identity,
   channel, route, turn}` — `route` the name of the route the turn entered through, so a
   target bound to several routes can tell them apart — carrying `person_id` and
   `person_addresses` too when the target's multichannel is on, and `event` on an
   [event turn](#the-event-door) — emitting exactly
-  one JSON object: the started run's kwargs (a `tool` dispatch's kwargs, or an `agent`
-  run's `astream` kwargs). Omitted, the kwargs are the fixed `{message, sender,
-  our_identity, channel, route, turn}` for a tool (plus `event` on an event turn), or the default `{user_message}` from the
-  rendered turn text for an agent. An `agent` `start_expr` must not set the route-owned
-  run identity (`thread_id` or a checkpoint key), refused at create. `person_id` is the
+  one JSON object: the dispatch's kwargs. Omitted, the kwargs are the fixed `{message, sender,
+  our_identity, channel, route, turn}` (plus `event` on an event turn). `person_id` is the
   person the sending address resolves to and `person_addresses` its address rows;
   `person_id` gives a target a channel-stable key for a linked person, one and the same
   across the channels they paired.
 - **`reply_expr`** — jq over the run's result (the success shape), emitting the reply:
-  `null` (silent), a string, or a list of answer parts. Omitted, a tool result must
-  itself be a string or `null`, and an agent's structured final is serialized to one
-  string. It binds three [variables](/concepts/jq-variables#route-reply): `$turn` (the
+  `null` (silent), a string, or a list of answer parts. Omitted, the result must
+  itself be a string or `null`. It binds three [variables](/concepts/jq-variables#route-reply): `$turn` (the
   turn ids, subject and reply window this reply answers), `$asks` (the run's caller-ask entries when
   it [asked its caller](/concepts/asking-the-caller) instead of finishing — an empty
   list on a plain result), and `$parked`.
@@ -110,10 +111,7 @@ copy of the values whose rendered text is the `message` itself. The key is prese
 **only** when the inbound carried one, so a `start_expr` over a form-less inbound
 sees a byte-identical payload, and the default no-expr kwargs stay the fixed
 `{message, sender, our_identity, channel, route, turn}` either way — a route maps the form deliberately or not at all.
-Without a `start_expr` an `agent` target never sees it — it reads the rendered text
-only; an `agent` `start_expr` may map `.form` into the run's kwargs exactly as a tool
-route does. The values
-are bounded as transport (serialized size and nesting) and **never validated against
+The values are bounded as transport (serialized size and nesting) and **never validated against
 the form's schema** — participant-shaped data a tool target checks itself. The record
 publishes the same object as `inbound_form` on both the admin and caller-safe reads.
 
@@ -146,8 +144,8 @@ logged at `WARNING` (naming the door and the bound or key, never a value) and co
 `tai_entry_params_dropped_total{door, unit}` on `GET /metrics`, where `unit` is `set` or
 `value`.
 
-The payload also carries a **`turn`** block on **every** turn — tool and agent targets alike,
-whichever door it entered through:
+The payload also carries a **`turn`** block on **every** turn, whichever door it entered
+through:
 
 ```json
 {
@@ -458,8 +456,8 @@ reverse after the person is erased). A deployment with no conversations store lo
 up.
 
 A `tool` target reads the quote under its payload's `reply_to` key, present only when the
-message replied to one; an `agent` target reads it through its `start_expr`. The record
-keeps it as `inbound_reply_to`, which the [read doors](#the-read-doors) serve.
+message replied to one; an `agent` or `session` target's session reads the message alone.
+The record keeps it as `inbound_reply_to`, which the [read doors](#the-read-doors) serve.
 
 When the reply **answers a pending question**, the asker receives the same `reply_to`
 beside the unchanged answer, resolved in the question's own thread (see [Block or park:
@@ -482,8 +480,8 @@ stored for it.
 On the channels that **ingest bytes**, the bridged turn additionally carries typed
 `attachments`: the platform has fetched the file, verified it, and stored it by reference, and
 each attachment is a **served reference** — a same-origin capability URL
-(`/api/interactions/media/{media_id}`) a tool, an agent's `start_expr`, or the operator
-console can render or download. The parity `media_*` params ride the turn too, filled
+(`/api/interactions/media/{media_id}`) a tool, the session the message is an input of, or
+the operator console can read. The parity `media_*` params ride the turn too, filled
 from the stored file's real size, hash, and type. If the file cannot be received — it is over
 the per-kind cap, its type is not allowed, the byte source could not be fetched, or no storage
 provider is configured — no attachment is minted; the participant is told and the drop is

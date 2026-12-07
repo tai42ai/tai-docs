@@ -46,11 +46,11 @@ to what a turn runs — an agent or a tool — and the execution key that turn r
 | --- | --- |
 | `route_name` | A slug (`[a-z0-9-]+`); the handle and the thread-key namespace. |
 | `door` | `channel` or `api`. |
-| `target_kind` | `agent` (a threaded agent run) or `tool` (a stateless tool dispatch). |
-| `target_name` | The agent or tool the turn runs — it must be registered. |
+| `target_kind` | `agent` (a session of the agent per address), `session` (one session for every address) or `tool` (a stateless tool dispatch). |
+| `target_name` | The agent or tool, which must be registered, or a session of the route's owner. |
 | `runs_as` | The API-key identity the turn runs **as**. |
 | `initial_mode` | The default [control mode](#control-mode-and-operator-messages): `agent` (run the turn) or `manual` (suppress it for an operator). |
-| `start_expr` / `reply_expr` / `cancel_expr` / `resume_expr` / `extras_expr` | Either target kind: jq mapping the message to the run's kwargs, the result to the reply, and driving the run's [parked interactions](/concepts/asking-the-caller). Each is a templated text: inline jq, or a stored template by id with its kwargs. The Studio route form takes either form and keeps a stored template and its kwargs through an edit. |
+| `start_expr` / `reply_expr` / `cancel_expr` / `resume_expr` / `extras_expr` | A `tool` target: jq mapping the message to the tool's kwargs, the result to the reply, and driving the run's [parked interactions](/concepts/asking-the-caller); an `agent` or `session` target carries none. Each is a templated text: inline jq, or a stored template by id with its kwargs. The Studio route form takes either form and keeps a stored template and its kwargs through an edit. |
 | `channel` / `our_identity` | `channel` rows: an installed channel (see `tai channels list`, which also shows each channel's hint for `our_identity`) and the address texted. |
 | `callback_url` | `api` rows, optional: the HTTPS answer sink; without one, answers are read from the poll door. |
 | `overlap` | The [overlap policy](#when-messages-overlap): how a running turn treats newer messages on the same thread — leave it, cancel it, or carry a burst into one turn. The default leaves each message its own turn. |
@@ -64,19 +64,22 @@ Manage the table from the [Studio Conversations screen](/studio/screens#conversa
 the `tai conversations` CLI, or the `/api/conversations` routes; see the
 [bridge reference](/reference/conversation-bridge).
 
-### Agent and tool targets
+### Agent, session and tool targets
 
-A `target_kind` of **`agent`** runs a registered agent as the turn: it streams on the
-route's thread, so the conversation carries memory across messages. A `target_kind`
-of **`tool`** dispatches a registered tool **statelessly** — no conversation memory,
-one message in and one reply out. **Either** kind carries the route's optional jq
-programs shaping the call:
+A `target_kind` of **`agent`** gives each address its own session of an agent,
+and a `target_kind` of **`session`** sends every address to one session: a message is an
+input of the session, which remembers the conversation and answers the sender. A
+`target_kind` of **`tool`** dispatches a registered tool **statelessly** — no conversation
+memory, one message in and one reply out.
+
+An `agent` or `session` target carries no jq program, and one set on such a route is
+refused at the write. A `tool` target carries the route's optional programs shaping the
+call:
 
 - **`start_expr`** maps the inbound payload `{message, sender, our_identity,
-  channel, route, turn}` to the run's kwargs — a tool's kwargs, or an agent's `astream` kwargs;
-  without it a tool gets those six keys (plus `event` on an event turn) and an agent reads
-  the rendered turn text.
-- **`reply_expr`** maps the run's result to the reply text; without it a tool result
+  channel, route, turn}` to the tool's kwargs; without it the tool gets those six keys (plus
+  `event` on an event turn).
+- **`reply_expr`** maps the run's result to the reply text; without it the result
   must itself be a string or `null`. It only ever sees a **returned** result: a
   run that fails (a run's `error`, `stopped`, or `aborted` terminal among them)
   skips the mapping and resolves as the `error` outcome instead, whose text is the
@@ -112,7 +115,7 @@ sync-wait reply, or a poll-door record) whose `status` is `silent` and which car
 makes a tool target a way to answer some messages and stay quiet on others: a
 published [preset](/concepts/presets), say, that replies only when it has
 something to return. See the [bridge
-reference](/reference/conversation-bridge#route-targets-agent-or-tool) for the exprs
+reference](/reference/conversation-bridge#route-targets-and-the-tool-programs) for the exprs
 in full.
 
 A `tool` target may also carry a
@@ -127,9 +130,9 @@ its expiry — and deliver its resumed reply back into the originating thread la
 mapped through the route's reply mapping.
 
 A run may also [ask its caller](/concepts/asking-the-caller) (`to="caller"`) rather
-than a person. When a turn asks its caller instead of finishing, its `reply_expr` sees
-those asks in `$asks` and maps them to the reply, and the route's `resume_expr`
-resolves them on the next visit — the [door
+than a person. When a `tool` target's turn asks its caller instead of finishing, its
+`reply_expr` sees those asks in `$asks` and maps them to the reply, and the route's
+`resume_expr` resolves them on the next visit — the [door
 contract](/concepts/asking-the-caller#the-door-contract) in full.
 
 ### Structured participant messages
@@ -353,9 +356,9 @@ disappearing.
 
 Late failures surface too: a channel can send a `2xx` and then a `failed`
 delivery-status webhook (a message rejected outside WhatsApp's 24-hour service
-window arrives this way), which flips the record to `failed`. A route can see that
-window before it replies: every turn carries it as
-[`turn.reply_window`](/reference/conversation-bridge#route-targets-agent-or-tool)
+window arrives this way), which flips the record to `failed`. A `tool` target can
+see that window before it replies: its payload carries it as
+[`turn.reply_window`](/reference/conversation-bridge#route-targets-and-the-tool-programs)
 (`open` with its close time, `closed`, or `none` where the channel has no window).
 
 ## When messages overlap
