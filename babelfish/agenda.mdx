@@ -43,14 +43,19 @@ under the `composing` writer regime — many keyed writers per list — while `t
   carrying the **`outcome`** label the flow returned, its derived class
   (`resolution` — settled: `done`, or one of the manifest's declared not-done names) or wait
   (`wait_for` — `who` a party, or `waits_on` another phase
-  key when `who` is `phase`), the outcome `fields`, the writing `run`/`pass`, a `sent`
+  key when `who` is `phase`), **`follows`** (the `{run, pass}` of the predecessor's outcome the
+  row was recorded behind, `null` for none), the outcome `fields`, the writing `run`/`pass`, a `sent`
   run stamp compose sets, a `sent_seq` — the send-order number `compose_mark` stamps on
   every sent row — `said`, the words the client sent for a wait whose label declares a
   `talk` resay, and `resay_count`, how many times the wait was said again.
 - **`ledger_inbound`** — one row per binding of an inbound span to a phase; `relation`
   records HOW it bound (`answers`, `ambiguous`, `event`, `yes_no`, `form`, `option`,
   `reactivate`, `follow_on`), and an ambiguous binding carries an **`attempt`** counter (the
-  clarify round, from 1).
+  clarify round, from 1). **`newer_than`** is the `{run, pass}` of the outcome the bound phase held
+  when the binding was made, `null` for none: the binding is handled once the phase holds another.
+  A binding without `newer_than` (`agenda: binding on phase <key> carries no newer_than`) and an
+  outcome row without `follows` (`agenda: outcome row <key> carries no follows`) raise when they
+  are judged.
 - **`turn_talk`** — the classifier's free text for THIS turn (`{run, text}`), an input to
   the compose talk slot.
 - **`last_outbound`** — a single `{run}` slot compose sets to the [turn id](#two-ids-named-run)
@@ -63,9 +68,9 @@ under the `composing` writer regime — many keyed writers per list — while `t
   the sole writer — the platform exposes no thread read to plugins — appending a `user`
   inbound line and, when it speaks, an `assistant` outbound line each turn, truncated to the
   talk slot's `transcript_window_lines`. The talk slot reads the PRIOR window as context.
-- **`pass_due`** — `{run, pass, due: [{key}]}`, the opening of the pass being recorded: the
-  keys due at the top of the pass, written by the pass's first `outcome` call and read by its
-  later calls.
+- **`pass_due`** — `{run, pass, due: [{key, follows}]}`, the opening of the pass being recorded: the
+  keys due at the top of the pass, each with the predecessor outcome it follows there,
+  written by the pass's first `outcome` call and read by its later calls.
 
 ### Two ids named `run`
 
@@ -392,7 +397,9 @@ false`. A part whose `to` names a declared party counts neither as asking the us
 new nor as saying something to the user, and neither does the `closing_line` label. The newest
 question is the one of `open_questions` sent in the last outbound run, else the one with the largest
 `sent_seq` (see [the compose step](#the-compose-step)); a wait whose label has part `none` and no
-`resay` asks nothing, so it never stands in for an older question.
+`resay` asks nothing, so it never stands in for an older question, and a question the user has
+answered, or one whose phase is to be worked again, is neither said again nor ended while that
+phase is held back.
 
 A **`talk`** resay says again the words the client sent for the wait when it was first sent:
 compose lists that wait in `said_keys`, the client adds the words it sent to that key's
@@ -624,30 +631,38 @@ declared `params` ride the single object `$params`. The core predicates read ver
 | Program | Params | What it answers |
 | --- | --- | --- |
 | `reached` | `(phase_key)` | the predecessor is satisfied: a first phase always; a phase-predecessor phase only when that predecessor's current outcome is `done`; a `record`-predecessor phase once the earlier items' same phase is settled in any way; a `{phase, outcomes}` predecessor when the predecessor's current outcome is one of the named labels |
-| `pending` | `(phase_key; run)` | `reached ∧ (no current outcome ∨ unanswered ∨ wait_met ∨ reopened ∨ stale)` — a phase that WANTS to fire this run, ordering aside; `unanswered` is a binding to the phase this run (the user's answer, an event, or a follow-on's re-activation) that no outcome of the run handles yet, `wait_met` the resolution this run (or by reconcile) of the phase its current row waits on, other than the outcome the wait's `newer_than` names, `reopened` a standing wait whose `newer_than` names the outcome the phase still holds |
-| `stale` | `(phase_key; run)` | the phase's predecessor holds a current outcome that is settled, reaches (the named label for a `{phase, outcomes}` predecessor, a `done` resolution for a bare phase name) and was recorded THIS run, while the phase's own current outcome is from another run or from an earlier pass of this run — a re-settled predecessor makes its successors due again. A `record` predecessor and a phase with no predecessor are never stale |
-| `ordering_satisfied` | `(phase_key; run)` | for each `ordering_waits` `{kind, phase}`, no matching phase of ANY open intent of that kind is still `pending` — the acting intent included, the waiting phase itself excluded, `phase: "*"` matching every phase of the kind; a settled/waiting/never-reached target satisfies, only a reached-but-unfired one blocks |
-| `phase_due` | `(phase_key; run)` | `pending ∧ ordering_satisfied` — the branch condition a pass fires on |
+| `pending` | `(phase_key)` | `reached ∧ (no current outcome ∨ unanswered ∨ wait_met ∨ reopened ∨ stale)` — a phase that WANTS to fire, ordering aside; `unanswered` is a binding to the phase (the user's answer, an event, or a follow-on's re-activation) the phase has not answered since: its current outcome is still the one the binding recorded, `wait_met` a resolution of the phase its current row waits on other than the outcome the wait's `newer_than` names, `reopened` a standing wait whose `newer_than` names the outcome the phase still holds |
+| `stale` | `(phase_key)` | the phase's predecessor holds a settled, reaching outcome (the named label for a `{phase, outcomes}` predecessor, a `done` resolution for a bare phase name) other than the one the phase's own row followed — a re-settled predecessor makes its successors due again. A `record` predecessor and a phase with no predecessor are never stale |
+| `ordering_satisfied` | `(phase_key)` | for each `ordering_waits` `{kind, phase}`, no matching phase of ANY open intent of that kind is still `pending` — the acting intent included, the waiting phase itself excluded, `phase: "*"` matching every phase of the kind; a settled/waiting/never-reached target satisfies, only a reached-but-unfired one blocks |
+| `phase_due` | `(phase_key)` | `pending ∧ ordering_satisfied` — the branch condition a pass fires on |
 | `active` | `(id; run)` | an intent minted this run ∨ with any pending phase ∨ with any phase bound this run — reads `pending`, never `due`, so ordering never masks an intent inactive |
 | `item_of` | `(id)` | the intent's `item` identity, or `null` for an itemless kind |
 
-The rest of the 70 input programs: `addressee`, `answer_target`, `answered`, `anything_due`,
-`binding_handled`, `bound`,
+The rest of the 81 input programs: `addressee`, `answer_target`, `answered`, `answering`,
+`anything_due`, `binding`, `binding_handled`, `bound`,
 `clarify_rows`, `clarify_step`, `close_targets`, `closed`, `complete`, `compose`, `copied_told`,
 `current_outcome`, `deadlocked`, `done_outcome`, `due`, `due_set`, `expectations`,
-`fill_target`, `follow_on_instances`, `group_of`, `has_open_phase`, `held_question`,
+`fill_target`, `follow_on_instances`, `follows`, `group_leaders`, `group_of`, `has_open_phase`,
+`has_pending_phase`, `held`, `held_question`,
 `intent_has_inbound`, `intent_row`, `intent_user_wait`, `intent_wordless`, `items_of`, `key_parts`,
 `lay_told`, `manifest_phase`, `next_number`, `open_clarify`, `open_intents`, `open_option_expectations`,
 `open_questions`,
-`open_yes_no_expectation`, `outcome_after_binding`, `pending_follow_ons`, `placed`,
-`rank_targets`, `reactivated`, `reopened`, `resay`, `resay_end`, `resay_of`, `resolve`,
+`open_yes_no_expectation`, `ordering_holders`, `outcome_after_binding`, `pending_follow_ons`,
+`phase_keys`, `placed`, `predecessor_keys`, `predecessor_outcome`, `rank_targets`, `reactivated`, `reopened`, `resay`, `resay_end`, `resay_of`, `resolve`,
 `settled`, `settled_this_run`, `told`, `told_fields`, `told_in`,
-`turn_source`, `unresolved_class`, `via`, `wait_met`, `waiting`, `wordless_conflict`, and the graph
+`turn_source`, `unhandled_bindings`, `unresolved_class`, `via`, `wait_met`, `waiting`, `wordless_conflict`, and the graph
 helpers the attach check reads to refuse cycles (`mint_adjacency`, `ow_adjacency`,
 `seq_edges`, `reachable_cyclic`). `addressee` reads who a reply part is sent to: its `to`, else
-the user. `binding_handled` `(phase_key; run; pass)` reads whether a binding of a run counted
-from a pass is already handled: the phase key's current outcome is of that run, at that pass or
-a later one. `open_questions` `()` reads the open waits on the user that ask something, sent or
+the user. `binding` `(row)` reads the `ledger_inbound` row every writer appends: `row` with its
+`newer_than`. `binding_handled` `(binding)` reads whether a binding is handled: the phase holds an
+outcome other than the one the binding recorded. `unhandled_bindings` `(phase_key)` reads the
+bindings a phase has still to act on, of any run, and `answering` `(relation)` whether a relation
+makes the phase it binds act. `predecessor_outcome` `(phase_key)` reads the current outcome of the
+phase's predecessor, and `follows` `(phase_key)` the `{run, pass}` of it that an outcome row records.
+`predecessor_keys` `(phase_key)` reads the phase keys it follows: with a `record` predecessor, the same
+phase of every earlier item.
+`phase_keys` `(id)` reads every phase key of an intent, and `has_pending_phase` `(id)` whether one of
+them is pending. `open_questions` `()` reads the open waits on the user that ask something, sent or
 not: every one but a wait whose label has part `none` and no `resay`. `told` `(id)` and `told_in`
 `(id; run)` read an intent's [told facts](#told-facts); `told_fields` `(kind)` reads the names the
 kind declares, and `lay_told` `(kind; held; facts; run)` lays new facts over the held ones.
@@ -660,7 +675,11 @@ reached); `resay_of` `(held)` reads that wait marked `resaid`, or null; `resay_e
 is `resay_of` over `held_question`.
 
 `due_set` orders the due items by intent `rank`, ties by the total mint order, one grouped
-intent per pass; `expectations` returns the open waits `[{key, kind, phase, outcome, who,
+intent per pass: the group's leader, which `group_leaders` `()` reads as
+`{<group>: <intent id>}`: the first member with an open phase, else the first with a
+pending one. A member that has no phase due and yields to another of its group, also
+through other phases and groups, lets that one go first.
+`expectations` returns the open waits `[{key, kind, phase, outcome, who,
 expected_input, fields, question_ref, schema_field, schema, options}]`, the `expected_input`
 joined from the manifest phase (the wait row carries only `wait_for` and `fields`), the
 `schema_field`/`options` read from the outcome map's part — so the mint binds a form re-entry
@@ -669,22 +688,28 @@ candidates, never by a static phase schema. `pending_follow_ons` reads the same 
 predicate the seed writes against, so the pair never disagrees — a branch never fires over an
 empty slice, and the loop never over-runs a placed follow-on.
 
-`complete` asserts every reached phase has settled or is waiting, and it holds wherever the
-loop stops, because the attach check keeps each kind's `ordering_waits`, `predecessor`, and
-mint graphs acyclic. At loop end nothing is pending, or the loop would not have stopped; a
-reached phase that is neither settled nor waiting would be pending but ordering-blocked, so
-its blocker is a pending same-kind phase, whose blocker is another pending phase, and so on —
-a chain that, over an acyclic wait graph, must end at a pending, ordering-satisfied phase,
-which is due. That contradicts the loop having stopped, so `complete` failing is a real bug —
-a handler that fired without recording an outcome — never a benign ordering stall.
+`complete` `()` asserts that every pending phase is held. A sequence
+group's leader stays the leader while it waits for an answer, so the loop can stop with the
+group's other intents still pending. `held` `()` reads those phases: every pending phase behind
+a leader that has nothing left to fire, and every pending phase whose ordering wait is on a held
+phase. A held phase keeps its place and fires in a later run, once its leader is done.
+
+A handler can return a `waits_on` that needs a phase its own group holds back. Neither could ever
+fire, so that phase is not held, `complete` is false and `compose` raises.
+
+Otherwise `complete` is true wherever the loop stops, because the attach check keeps each kind's
+`ordering_waits`, `predecessor`, and mint graphs acyclic. A pending phase that is not held is
+blocked by another pending phase, and so on: a chain that, over an acyclic wait graph, must end
+at a phase that is due, and then the loop would not have stopped. So `complete` failing is a real
+bug, such as that wait or a handler that fired without recording an outcome. `deadlocked` `(run)` names the
+phases that block each other, each with its `ordering_holders` `(phase_key)`: the pending
+phases it yields to, as `{wait, holder}`.
 
 The `stale` disjunct re-opens settled phases, and it terminates for the same reason: a stale
-phase stops being stale once it re-records at a pass at or after its predecessor's, each
-re-record stamps a pass no earlier than the predecessor's, and the predecessor graph is a DAG
-(the attach check refuses a cycle), so the re-reach cascade runs down finitely many edges. A
-settled phase whose predecessor was re-settled this run is therefore due, not `complete`'s
-business: `complete` stays true over it while the loop keeps going, exactly as it does over a
-reactivated open wait.
+phase stops being stale once it re-records following its predecessor's new outcome, and the
+predecessor graph is a DAG (the attach check refuses a cycle), so the re-reach cascade runs down
+finitely many edges. A stale phase is pending like any other: `complete` is false while it is due,
+and its intent stays open until it fires, also when that is in a later run.
 
 ### The update programs
 
@@ -704,10 +729,8 @@ The five are:
   [`unmatched_kind`](#how-re-entry-binds) record; a form with several hits opens a clarify. It
   also **prunes** intents already closed and no longer referenced, and computes the open
   expectations the classifier reads.
-- **`record`** — input `{turn, verdict, pass}`; `pass` is required, null meaning 0: the pass
-  a binding counts from — a binding recorded mid-run gives the current pass, or the next one
-  when the bound phase already carries an outcome of this pass, so `outcome_after_binding` sees
-  the binding as not yet handled. It takes the classifier's structured `verdict` (or null) and writes per-kind
+- **`record`** — input `{turn, verdict, pass}`; `pass` is required, null meaning 0: the loop
+  pass the binding was recorded in. It takes the classifier's structured `verdict` (or null) and writes per-kind
   spans as `ledger` records (`source` from `turn_source`, `item` from the kind's `item
   {field}` when declared), `answers` bindings as `ledger_inbound` rows, and each `ambiguous`
   span as a clarify — re-binding an already-open clarify and climbing its `attempt` up to
@@ -726,15 +749,9 @@ span of kind <kind> is made of intent <id>, which the ledger does not hold`). Be
   never twice`), an ambiguous binding naming fewer than two candidates
   (`agenda: ambiguous binding on <span> names <n> candidate(s); ambiguous needs two or more` —
   the classifier contract, not the template, guarantees an ambiguity has options to choose
-  between), and an answers binding whose bound phase already carries an outcome of the same
-  run at the binding's pass or a later one, since that outcome would leave the binding handled
-  and never acted on (`agenda: binding on phase <key> in run <run> at pass <n>: the phase
-  already carries an outcome of run <run> at pass <m>; the pass a binding counts from must be
-  newer than the bound phase's outcome of this run`), or whose phase a clarify step of the same
-  call writes at this run and pass, which would leave the binding handled the same way
-  (`agenda: binding on phase <key> in run <run> at pass <n>: this record call also writes that
-  phase's row at run <run> pass <n>, which would leave the binding handled; the pass a binding
-  counts from must be newer than the bound phase's outcome of this run`).
+  between), and an answers binding whose phase a clarify step of the same call writes, since the
+  binding would never be acted on (`agenda: binding on phase <key> in run <run> at pass <n>: this
+  record call also writes that phase's row, which would leave the binding handled at once`).
 - **`seed`** — runs every pass; re-evaluates standing conditions and places pending follow-ons
   by one **match-else-mint** rule (bind to the open intent's waiting phase, else its next
   reached-unsettled phase, else mint a new record — never a closed intent) (`writes` `ledger`,
@@ -753,7 +770,8 @@ span of kind <kind> is made of intent <id>, which the ledger does not hold`). Be
   manifest's declared `parties`; a `who: "phase"` label requires `waits_on`) and writes one
   `ledger_phases` row per outcome — the class and party read from the declaration, never the
   handler. A pass's results arrive in one call or in one call per result, in any order; the
-  first call stores the pass's opening in `pass_due` — the keys due at the top of the pass —
+  first call stores the pass's opening in `pass_due` — the keys due at the top of the pass,
+  each with the predecessor outcome its row `follows` —
   and every call judges each result against it and against the rows of phases outside it
   (`writes` `pass_due`, `ledger_phases`, `ledger`), so a result's
   own checks give the same answer whatever the call it arrives in. A refused call writes nothing:
@@ -775,7 +793,7 @@ span of kind <kind> is made of intent <id>, which the ledger does not hold`). Be
   an ordering wait or its sequence group holds it back.
   A wait on a phase still open at the opening is recorded, even when that phase resolved earlier
   in the pass: `wait_met` lists the waiting phase pending as soon as the waited phase carries
-  this run's resolution, and it is due again from the next pass, once its ordering waits hold.
+  a resolution, and it is due again from the next pass, once its ordering waits hold.
   Results for a pass arriving while `pass_due` holds a later pass of the same run are refused
   (`agenda: results for pass <pass> of run <run> arrived after pass <later pass> of that run opened; a run's passes are numbered upward and a pass's results are recorded before the next pass opens`); the record keeps one opening, the latest call's.
   A result's `consumed` takes the [told facts](#told-facts) it names out of its intent; the results of
@@ -802,7 +820,7 @@ open records.
 ## The compose step
 
 Compose runs after the pass loop, reading the rows the outcome update committed. The `compose`
-input program first asserts `complete($run)`, else the flow raises
+input program first asserts `complete`, else the flow raises
 `agenda: incomplete run: <intents>` (the open intents' ids) — which becomes the route's error
 reply. Then, for each row of `settled_this_run` and each open wait whose question has not yet
 been `sent`, it
@@ -970,8 +988,9 @@ in `waits_on` records a resolution.
 
 ## Termination
 
-The loop always terminates. `due` excludes a phase with an outcome after its latest binding
-this run unless that outcome's wait is met or a standing wait needs a newer one, and every
+The loop always terminates. `due` excludes a phase whose outcome is newer than every binding on it
+unless that outcome's wait is met, its predecessor holds a newer outcome than the one it followed,
+or a standing wait needs a newer one, and every
 fired handler records an outcome (the compose assertion catches one that did not). A phase
 whose wait is met is due again, and `outcome` refuses a wait on a settled phase that nothing
 works again: the phase's next result resolves, or waits on something that can still change (an
