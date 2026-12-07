@@ -611,14 +611,36 @@ Confirmation asks are the protected case precisely because they bind the verifie
 and pin the const schema; an ordinary unbound external ask has nothing that refuses
 a forged answer.
 
-There is no lever that keeps a registered tool off "every surface an LLM or API
-caller can reach": `POST /api/tool-runs`, `POST /api/schedules` and the MCP
-edge are all run-any-registered-tool doors at `write`, a capability tool carries
-no per-call authorization decision, and the preset version doors are `write` too. The hard requirements, stated to what
-actually enforces them:
+A capability tool carries no per-call authorization decision. Only its
+[registration tier](/guides/build-a-tool#fenced-tools) fences it at every door at once:
+a `fenced` or `secret` tool runs for an administrator alone. A tool that declares neither
+can be run through each of these doors, directly or by an agent the door runs:
 
-1. **Restrict `write`** on any deployment carrying a confirmations topic — the
-   tool-runs, schedules and preset-version doors, and the MCP edge.
+| Door | Action | What it does |
+|---|---|---|
+| `POST /api/tool-runs` | `write` | Runs any registered tool. An agent's `run` tool is one, and its arguments name the agent's tools. |
+| `POST /api/run-tool` | `fenced` | The same, synchronously, for an administrator alone. |
+| `POST /api/schedules` | `write` | Runs any registered tool on a cadence. |
+| `POST /api/hooks`, `POST /api/hook-runs/{id}/retry` | `write` | Runs any registered tool on an event. The event arrives at `/universal_webhook/{topic}` or `/trigger/{token}`, both public. |
+| The MCP transports and the sub-MCP mounts | none | Run the tools they serve. They carry no feature tag, so no role level opens or closes them: a key's scopes and its policy condition do. |
+| `POST /api/presets`, `POST /api/presets/{name}/versions`, `POST /api/presets/{name}/rollback` | `write` | Set the arguments a preset bakes, the tools of an agent under it among them. |
+| `POST /api/agents`, `POST /api/agents/{name}/versions`, `POST /api/agents/{name}/rollback` | `write` | Set an agent template's `tools`, the tools its sessions may call. |
+| `POST /api/sessions`, `POST /api/sessions/{session_id}/fork`, `POST /api/sessions/{session_id}/agent-version` | `write` | Open a session on a template version, or move one to another version and its `tools`. |
+| `POST /api/sessions/{session_id}/input` | `write` | Runs a session's turn. The `session_input` tool does the same from any door that runs a tool. |
+| `POST /api/conversations/{route_name}` | `write` | Points a route at a tool, an agent template or a session. |
+| `POST /api/conversations/{route_name}/messages`, `POST /api/conversations/{route_name}/events` | `write` | Run the route's target as the route's key; an event runs a tool target only. A message on the route's channel does the same through the channel's own public inbound route. |
+
+Answering an agent's question continues its run and sets no tools. A template
+that names no `tools` takes `TAI_AGENTS_DEFAULT_TOOLS`, which only an administrator sets
+(`POST /api/config/env`, `fenced`). A backup import (`POST /api/backup/import`, `fenced`)
+restores presets, templates, hooks, schedules and routes whole.
+
+The hard requirements, stated to what actually enforces them:
+
+1. **Restrict `write`** on any deployment carrying a confirmations topic — on every
+   `write` door in the table: the `tool-runs`, `schedules`, `presets`, `agents`,
+   `sessions` and `conversations` features (`hooks` is rule 2). Restrict the MCP transports
+   and the sub-MCP mounts by the key's scopes and its policy condition.
    ANY holder of `write` can `POST /api/tool-runs` with a crafted `event` and forge
    an answer for any ticket they know — no external access, no signing secret, no
    hook — and can rewrite the binding through the preset version door. `write`
@@ -635,10 +657,15 @@ actually enforces them:
 3. **Exclude four names** from `user_tools` and every agent toolset:
    `confirm_action`, `reconcile_confirmations`, `request_confirmation` AND the
    un-preset composed `request_confirmation_ask_external`. Agents are given the
-   pinned PRESET and nothing else. This is caller discipline with no enforcing
-   lever — an agent's toolset is what the run request names, not what the manifest
-   says — so its backstop is rule 1 on the tool-runs door, which runs an agent's
-   `run` tool like any other tool.
+   pinned PRESET and nothing else. An agent's toolset is set in one of two places, and
+   neither refuses these names:
+   - **An agent run as its `run` tool** takes the tools its arguments name, from the
+     caller or baked into a preset. The backstop is rule 1 on every door that runs a tool
+     and on the preset doors.
+   - **An agent run as a session** takes the tools its template's `tools` selects, and a
+     call to any other tool is refused. A pattern (`confirm*`) or `all-readable` selects
+     these names too, so list the tools by name, in `TAI_AGENTS_DEFAULT_TOOLS` as well.
+     The backstop is rule 1 on the agent-template, session and conversation doors.
 4. **Treat tickets as secret.** The bridge secret is required in addition to the
    ticket, so a stolen ticket alone forges nothing — but a ticket plus a `write`
    grant does. Treat hook traces, tool-run records and logs on a confirmations topic
