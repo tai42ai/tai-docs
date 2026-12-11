@@ -314,10 +314,10 @@ def render_default(field: dict) -> str:
 def render_description(field: dict, resolve_nested: Callable[[str], tuple[str, str]] | None = None) -> str:
     """The Description cell: the field description plus a Secret / reference note.
 
-    The settings metadata carries no free-text description today, so the cell is
-    built from what the schema does expose — a ``Secret.`` marker for masked
-    fields and, for a nested-group reference field (empty ``env_var``), a link to
-    the nested group's own section below. ``resolve_nested`` maps a nested-group
+    The cell joins the field's own description with what the schema marks on it —
+    a link to the nested group's own section below for a nested-group reference
+    field (empty ``env_var``), a ``Secret.`` marker for masked fields and a
+    key-material note. ``resolve_nested`` maps a nested-group
     name to the ``(display, anchor)`` of that group's (possibly disambiguated)
     heading; without it the name is used verbatim.
     """
