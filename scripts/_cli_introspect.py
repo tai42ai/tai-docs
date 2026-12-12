@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Dump the ``tai`` command tree as JSON.
 
-This runs inside an environment where the ``tai`` console script is installed
+This runs inside an environment where ``tai42-cli`` is installed
 (the tai42/core/skeleton env resolves the full tree: skeleton pulls in
-tai42-cli). It resolves the ``tai`` ``console_scripts`` entry point and loads
-the exact compiled click application operators run, then walks the whole command
-tree -- every group, every command, at every depth -- emitting a JSON document on
-stdout that ``gen_cli.py`` renders to MDX.
+tai42-cli). It imports the click application the ``tai`` command builds and runs
+(``tai42_cli.app.app``), with every installed command group mounted, then walks
+the whole command tree -- every group, every command, at every depth -- emitting
+a JSON document on stdout that ``gen_cli.py`` renders to MDX.
 
 Every field traces to the real command objects: help text, usage pieces, and
 option/argument metadata all come from the live click ``Context`` the runtime
@@ -15,7 +15,6 @@ itself uses to render ``--help``. Nothing is invented here.
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import sys
 
@@ -77,19 +76,21 @@ def _walk(command, name: str, path: list[str], parent: click.Context) -> dict:
 
 
 def _resolve_tai_app() -> click.Command:
-    """Load the compiled click app behind the installed ``tai`` console script.
+    """Load the click app the ``tai`` command runs.
 
-    The dumped tree is exactly what operators run, wherever the app lives. A
-    missing entry point is a fail-loud contract: raise so ``main`` exits non-zero
-    and writes no placeholder tree.
+    A missing ``tai42-cli`` is a fail-loud contract: raise so ``main`` exits
+    non-zero and writes no placeholder tree.
     """
-    matches = [ep for ep in importlib.metadata.entry_points(group="console_scripts") if ep.name == "tai"]
-    if not matches:
+    try:
+        from tai42_cli.app import app
+    except ModuleNotFoundError as exc:
+        if exc.name != "tai42_cli":
+            raise
         raise LookupError(
-            "no 'tai' console-script entry point is installed; run inside an env "
-            "where tai42-cli (and, for the full tree, tai42-skeleton) resolves"
-        )
-    return matches[0].load()
+            "tai42-cli is not installed; run inside an env where tai42-cli "
+            "(and, for the full tree, tai42-skeleton) resolves"
+        ) from exc
+    return app
 
 
 def build_tree() -> dict:

@@ -6,8 +6,8 @@ Pins the "a broken generator FAILS, never writes a placeholder" contract:
   * gen_openapi rejects a spec that is not JSON, not OpenAPI 3.1, or has no
     paths, and never overwrites ``openapi.json`` when the emit fails.
   * gen_cli rejects an empty command tree, exits non-zero when extraction
-    fails, and the real introspector exits non-zero when the ``tai``
-    console-script entry point is absent (the "app can't be resolved" case).
+    fails, and the real introspector exits non-zero when ``tai42-cli``
+    cannot be imported (the "app can't be resolved" case).
 
 Runs with plain ``python3 scripts/test_generators.py`` (no pytest needed); it is
 also collectable by pytest.
@@ -118,21 +118,23 @@ def test_gen_cli_returns_nonzero_when_extraction_fails():
     assert gen_cli.DOCS_JSON.read_bytes() == docs_before
 
 
-def test_introspector_fails_loud_without_tai_entry_point():
-    """The introspector exits non-zero when the ``tai`` console script is absent.
+def test_introspector_fails_loud_without_tai42_cli():
+    """The introspector exits non-zero when ``tai42-cli`` cannot be imported.
 
     Deterministic across environments: rather than relying on the ambient
     interpreter *not* having ``tai42-cli`` installed (false when the suite runs
-    inside the skeleton venv), we replace ``importlib.metadata.entry_points`` so
-    the console-scripts group carries no ``tai`` entry -- reproducing the real
-    "app can't be resolved" failure mode regardless of what is installed.
+    inside the skeleton venv), a finder reports ``tai42_cli`` as missing -- reproducing
+    the real "app can't be resolved" failure mode regardless of what is installed.
     """
     introspect = SCRIPTS_DIR / "_cli_introspect.py"
-    # Force the console-scripts lookup to return no entries so the introspector's
-    # missing-entry-point contract fires, independent of installation.
     bootstrap = (
-        "import sys, importlib.metadata; importlib.metadata.entry_points = lambda *a, **k: []; "
-        "import runpy; runpy.run_path(sys.argv[1], run_name='__main__')"
+        "import runpy, sys\n"
+        "class _Absent:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name == 'tai42_cli':\n"
+        "            raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+        "sys.meta_path.insert(0, _Absent())\n"
+        "runpy.run_path(sys.argv[1], run_name='__main__')"
     )
     proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
         [sys.executable, "-c", bootstrap, str(introspect)],
@@ -140,13 +142,11 @@ def test_introspector_fails_loud_without_tai_entry_point():
         capture_output=True,
         text=True,
     )
-    assert proc.returncode != 0, f"introspector must fail when the tai entry point is absent; stderr={proc.stderr}"
+    assert proc.returncode != 0, f"introspector must fail when tai42-cli is absent; stderr={proc.stderr}"
     assert proc.stdout.strip() == ""  # no placeholder tree emitted
-    # Pin the *reason*: the missing-entry-point contract fired, not an earlier
-    # crash (e.g. ModuleNotFoundError) that would also be non-zero + empty stdout.
-    assert "no 'tai' console-script entry point is installed" in proc.stderr, (
-        f"expected the missing-entry-point message; stderr={proc.stderr}"
-    )
+    # Pin the *reason*: the missing-package contract fired, not an earlier
+    # crash that would also be non-zero + empty stdout.
+    assert "tai42-cli is not installed" in proc.stderr, f"expected the missing-package message; stderr={proc.stderr}"
 
 
 def _run() -> int:
