@@ -308,6 +308,11 @@ to read one, open its thread's transcript (`tai conversations transcript <route>
 <thread>`), where each record shows its `delivery_status`, or the record itself (`tai
 conversations get-message <route> <id>`), whose admin view holds its `error`.
 
+The logs, spans and records above are for reading what happened. To act on an outcome, wire a
+hook on the [`conversations_delivery_status_changed`](/concepts/hooks#platform-events) platform
+event: every recorded message's landing in `provisional` or a terminal status, `outcome_unknown`
+included, fires it once.
+
 <Note>
 A [conversation-bridge](/reference/conversation-bridge) reply is covered by
 **receipts, not spans**. Bridge delivery runs in a detached task after the turn's
@@ -589,14 +594,26 @@ the server's `/metrics` (the multiprocess-aware registry). Counters:
 `tai42_state_outbox_divergences_total` (an apply whose answer differed from the run's
 projection), `tai42_state_outbox_discarded_total`, `tai42_state_outbox_retried_total`,
 `tai42_state_outbox_lock_waits_total`, `tai42_state_outbox_notify_failures_total`,
-`tai42_state_outbox_sweep_errors_total`, and `tai42_state_outbox_drain_waits_total{door}`
+`tai42_state_outbox_sweep_errors_total`, `tai42_state_outbox_outcome_release_failures_total`
+(a failed release, park, move, re-arm or unmade finish of
+[writes held for a reply's outcome](/concepts/states#a-write-on-the-replys-outcome); a re-arm
+inside a unit's commit fails that commit instead and is not counted here),
+`tai42_state_outbox_outcome_unmade_total` (held write sets finished unmade because their turn
+landed without its reply), and `tai42_state_outbox_drain_waits_total{door}`
 (`door` is `read` or `run_entry`). Histograms: `tai42_state_outbox_drain_wait_seconds{door}` and
-`tai42_state_outbox_apply_latency_seconds` (enqueue to records applied). Gauges, set by each
-sweep pass: `tai42_state_outbox_rows{status}` and `tai42_state_outbox_oldest_age_seconds`.
+`tai42_state_outbox_apply_latency_seconds` (from a save becoming applicable — enqueued, released
+by its turn's reply, or retried by an operator — to its records applied, so a reply's delivery wait is not in
+it). Gauges, set by each sweep pass: `tai42_state_outbox_rows{status}` (one series per status: `pending`, `calls`,
+`running`, `failed`, `awaiting_outcome`, `parked`) and `tai42_state_outbox_oldest_age_seconds`
+(time since the oldest outstanding row became applicable — enqueued, released by its turn's
+reply, or retried by an operator; rows still held for a turn's reply, `awaiting_outcome` and `parked`, have no age and are
+left out).
 
-Set alert rules on three of them: any increase of `tai42_state_outbox_failed_total` (a save
-failed and holds its subjects), `tai42_state_outbox_rows{status="failed"}` above zero (a held
-save still waits for an operator), and `tai42_state_outbox_oldest_age_seconds` above a few sweep
+Set alert rules on four of them: any increase of `tai42_state_outbox_failed_total` (a save
+failed and holds its subjects), any increase of
+`tai42_state_outbox_outcome_release_failures_total` (a held write set was not settled; it is
+listed under `tai states pending-saves list`), `tai42_state_outbox_rows{status="failed"}` above
+zero (a held save still waits for an operator), and `tai42_state_outbox_oldest_age_seconds` above a few sweep
 intervals (saves are not being applied). The failed save itself is listed under
 `tai states pending-saves list --status failed`.
 

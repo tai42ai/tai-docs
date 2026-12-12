@@ -853,21 +853,33 @@ fan-in does not.
 A runnable node can call its tool **after the run has answered** instead of during the run:
 set `after_reply: true` on the node. Use it for a call the reply does not depend on — saving a
 transcript, notifying a team — so the participant never waits on it.
+The node's **`on`** says when the call runs: `"result"` (the default) once the run has answered,
+whatever becomes of the reply; `"outcome"` once the turn's reply reaches its first delivery
+status, with that status handed to the tool as `status` — the same flag a
+[binding update](#binding-a-node-to-a-state) carries.
 
 When the node is reached and its run condition holds, the engine does not call the tool. It
 queues the call, with its resolved inputs, on the run's states unit of work, and the node settles
 at once with a `null` output and the status `deferred` (shown in Run mode as **Node call runs
-after the reply**). When the run ends cleanly the call is written with the run's
-[pending state save](/concepts/states#pending-saves) and runs after the save's records apply, in
-order with every other save on the same subjects — so the call sees the state the run saved. It
-runs under the identity, attribution, state context, and trace the run had, with the
-idempotency key `<save id>:<index>`. A run that ends any other way (an error, an abort) drops the
-call, and a resume never queues it twice.
+after the reply**). When the run's drive ends — however it ends, an error or an abort included —
+the call is written with the run's [pending state save](/concepts/states#pending-saves) and runs
+after the save's records apply, in order with every other save on the same subjects — so the
+call sees the state the run saved. It runs under the identity, attribution, state context, and
+trace the run had, with the idempotency key `<save id>:<index>`. A resume never queues it twice.
+
+With `on: "outcome"` the call is held instead, with the run's
+[writes on the reply's outcome](/concepts/states#a-write-on-the-replys-outcome), until the turn's
+reply reaches its first delivery status — `provisional`, `delivered`, `failed`, or `silent`. The
+call then runs and is told: its input gains `status`, so a `failed` or `silent` reply still calls
+the tool. When the reply is never delivered — the turn errored, or its message was merged into or
+superseded by a later turn — the call never runs. The node's inputs must not carry `status`
+themselves, and a run with no reply to wait for (a direct preset run, a hook, a schedule) fails at
+the node.
 
 The node has no output and no place in the rest of the flow, so the engine refuses:
 
 - an `after_reply` node with no `tool`, with `return_result` or `return_expr`, with its own
-  `on_error`, or with a `session_thread`;
+  `on_error`, or with a `session_thread`, and `on: "outcome"` on a node that is not `after_reply`;
 - an edge out of it, a node naming it in `inputs`, or the node inside an iterate body;
 - a state binding with updates on it.
 
@@ -1208,19 +1220,21 @@ what the flow engine owns is the binding: which states a node reads and writes, 
 which subject.
 
 - **Bind a node to a state.** Each node carries a binding document — one or more
-  states, each with the templates it uses, a jq `subject_expr` that picks the subject,
-  an optional `scope_expr`, **input injections** evaluated after the node's input is
+  states, each with the templates it uses, an optional jq `subject_expr` that picks the
+  subject, an optional `scope_expr`, **input injections** evaluated after the node's input is
   assembled and before it runs, and **updates** applied after the node completes. Its shape and the
   injection and update forms are in
   [Binding a node to a state](#binding-a-node-to-a-state). In a run, every bound state's
   record is available to jq as `$states.<name>`, seeded once at run start.
-- **Subjects.** A `subject_expr` is **required** on every binding and resolves to a
+- **Subjects.** A binding's `subject_expr` is optional. When present it resolves to a
   [subject reference](/concepts/states#subject-references) — a full subject object
   `{target_kind, target_name, kind, key}`, a `{kind, key}` object, or a bare **key** string —
   which the platform resolves at run start by the same rule as every door; see
-  [A binding's subject and scope](/concepts/states#a-bindings-subject-and-scope). A
-  `subject_expr` resolving to `null` is a loud mint-door error naming the state and the
-  expression; a reference the platform refuses fails the run with the platform's refusal.
+  [A binding's subject and scope](/concepts/states#a-bindings-subject-and-scope). Left
+  empty, the run's context supplies the record, such as a conversation turn's own
+  conversation. A `subject_expr` resolving to `null` is a loud mint-door error naming the
+  state and the expression; a reference the platform refuses — an omitted subject on a run
+  whose context supplies none included — fails the run with the platform's refusal.
 - **Write through updates.** An update's op batch may carry
   [keyed list ops](#keyed-state-list-ops) and per-op compare-and-set
   [guards](#cross-flow-state-writers) — the coordination primitives for many writers on
@@ -1284,8 +1298,8 @@ template or binding a state that attaches it; and a run in an environment that n
 attaches it fails the node with the same compile text.
 
 Binding is refused at the bind door for a state that is **not declared** (*"state 'x'
-is not declared"*), for a missing or blank `subject_expr` (it is required and must be a
-non-empty jq expression), and for a `subject_expr` or `scope_expr` that is not valid jq.
+is not declared"*), for a `subject_expr` that is present but empty (omit it to bind the
+run's context instead), and for a `subject_expr` or `scope_expr` that is not valid jq.
 
 ### Cross-flow state writers
 
@@ -1497,8 +1511,9 @@ jq expression on a bound state may call the input programs through the
 
 ### Binding a node to a state
 
-A node's binding attaches one or more states, each with the templates it uses, a
-`subject_expr` that resolves the record key, and an optional `scope_expr`. It carries two
+A node's binding attaches one or more states, each with the templates it uses, an
+optional `subject_expr` that resolves the record key (left empty, the run's context
+supplies the record), and an optional `scope_expr`. It carries two
 lists:
 
 - **input injections** — each evaluates a `purpose: "input"` template jq (or a custom jq
@@ -1510,7 +1525,18 @@ lists:
   input, or a custom jq reading the node's output as `.` with the bound record as `$record` and
   the run input as `$input`, returning the op batch itself, with paths from the record's root.
   A custom update may declare the record paths it `writes`. An optional `op_id` — a jq reading
-  the node's output as `.` with `$input` — makes the write idempotent.
+  the node's output as `.` with `$input` — makes the write idempotent. An optional **`on`**
+  says when the write applies: `"result"` (the default) with the run's other writes when the
+  run's drive ends, however it ends, or `"outcome"` when the turn's reply reaches its first
+  delivery outcome, with that outcome added to the program's input as `status` (see
+  [A write on the reply's outcome](/concepts/states#a-write-on-the-replys-outcome)). Nothing
+  of an `"outcome"` write is applied or read back during the run, and a run with no reply to
+  deliver (a direct preset run, a hook, a schedule) that no conversation turn resumes refuses it
+  when the node completes. Only a template update may say `"outcome"`, and its program, when it
+  declares `params`, must declare `status`; the binding's save refuses a custom `jq` or a
+  program without `status` on `"outcome"`. Its adapter builds every other declared key and
+  leaves `status` out — a run whose adapter writes it is refused. An [`after_reply` call](#run-after-the-reply) takes the
+  same flag on its node.
 
 A binding always attaches **at least one state**: `PUT /api/babelfish/bindings/{flow}/{node}`
 with zero states (`{"states": []}`) is refused (`422`). "No binding" is spelled by the
@@ -1676,9 +1702,10 @@ out once per flow version over every scope — the top-level graph and every loo
 - **Nothing** otherwise. A monitoring plugin still records every step's input and output.
 
 An expression the engine cannot bound — one that reads `.outputs` or `.inputs` as a whole
-(`.outputs | keys`, `getpath(...)`, `..`, a function over the channel) or uses a construct the
-analysis does not cover (an inline `def`, `label`, destructuring) — makes the
-flow keep every node's full history. Validating or saving such a flow reports a
+(`.outputs | keys`, `getpath(...)`, `..`, a key computed at run time, a builtin over the
+channel) or uses a construct the analysis does not cover (`label`, a destructuring binding, a
+program that takes too many evaluation steps to analyse) — makes the flow keep every node's
+full history. Validating or saving such a flow reports a
 `state_read_unbounded` **warning** naming the expression; the flow still saves and runs. An
 expression that uses a construct the analysis does not cover is also outside the build-time
 checks of its `.upstream_outputs` and `$states` reads, which the warning says.
@@ -1724,13 +1751,13 @@ the full value:
 |---|---|
 | `flow:resolve` | No value. Its window is one resolve-or-compile of the flow: a cached flow's lookup, or on a cache miss the flow's analysis and compile. Recorded at the fresh start and again at each resume; a resume the engine drives once every answer a parked run waits for has landed records it twice (once to pick up the answers, once for the resumed run). |
 | `flow:start` | No value. Its window is a start of the run, recorded at the fresh start and again at each resume: its states, its running status and its state preparation, up to the graph invoke. |
-| `flow:input` | A fresh run's input: its arguments, its state documents and its warm-start fills. A subflow's input references the records its dispatching run's trace already holds. |
+| `flow:input` | A fresh run's binding of its states. Its input is the run's arguments and its warm-start fills; its output is what the run's state was bound to: the state documents (`states`), their copy as the run began (`states_initial`) and the state context (`state_ctx`). Each state binding's `scope_expr` and `subject_expr` evaluation is its sub-step (`scope_expr:<node>`, `subject_expr:<node>`). A subflow's seeded state documents reference the records its dispatching run's trace already holds. |
 | `flow:attachments` | The attachment envelope a stateful run's expressions read as `$attachments` (each attached template's path, parameters and declarations), recorded at the fresh start and again at each resume, which renders it anew. A subflow whose expressions read the envelope its dispatching run recorded references that record; a subflow bound to other states records its own. A run whose states attach no template has none. |
 | `LangGraph` (graph root) | The state a run segment, or one loop iteration, started from and ended with. A resumed segment's root holds the answer the run resumed with. |
 | A node's step | The state the node received and what it wrote. Inside a loop, the step also names its node and its iteration path (`loop[1]/inner[0]`) and points at the values it wrote. |
 | A router (`decided_route:`, `branch_route:`, `iterate_route:`) | The state it read and the route it chose. |
 | A tool call | The call's arguments and result in full, over the call's window. |
-| An expression (`expr:<node>`, `foreach_expr:<node>`, …) | A sub-step of its node: the data and variables the expression read, and its result. A state document its node received is a reference to the record that holds it: `flow:input` or the step that last wrote the state; for a state the node re-read (`refresh_states`), the record that already holds it — the `state:<name>` event of that read when the read brought a document the trace did not record. The attachment envelope it read is a reference to the `flow:attachments` of the start or resume its run — or its dispatching run — runs in. |
+| An expression (`expr:<node>`, `foreach_expr:<node>`, `branch_expr:<node>`, …) | A sub-step of its node (a conditional branch's shaping `expr` is `branch_expr:<target>`, or `branch_expr:<source>:<key>` for a branch that ends the run): the data and variables the expression read, and its result. A state document its node received is a reference to the record that holds it: `flow:input` or the step that last wrote the state; for a state the node re-read (`refresh_states`), the record that already holds it — the `state:<name>` event of that read when the read brought a document the trace did not record. The attachment envelope it read is a reference to the `flow:attachments` of the start or resume its run — or its dispatching run — runs in. |
 | `flow:result` | The run's final state and the result it returns, under the run's own trace. On a failed run the step carries the failure (level ERROR, the error text the caller receives) and the error envelope; the flow-level `on_error` handler's expressions are its sub-steps and the handler's tool call is a tool call of the run. A run has one `flow:result`: when shaping or checking the result fails, that same step ends at ERROR. |
 | `flow:teardown` | No value. Its window is the retirement of the fresh start or of a resume, recorded for each: after `flow:result` when that start or resume ends the run; a start or resume that parks tears down with no `flow:result`. |
 

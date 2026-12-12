@@ -26,7 +26,7 @@ and licensed commercially; the agenda ships with it, not on PyPI.
 
 ## What the template stores
 
-The template's schema fragment holds three keyed lists and four single slots. The lists are
+The template's schema fragment holds four keyed lists and four single slots. The lists are
 under the `composing` writer regime — many keyed writers per list — while `turn_talk`,
 `last_outbound`, `transcript` and `pass_due` are each `single`, one whole-object writer:
 
@@ -37,7 +37,8 @@ under the `composing` writer regime — many keyed writers per list — while `t
   adapter posts through the event door), the classifier's extracted `fields`, the **`told`**
   facts the intent holds (`{<field>: {value, run}}`, see [told facts](#told-facts)), a `rank` (the
   order among open intents of a sequence group), a `minted_run` `{run, pass}`, and a
-  `closed` `{resolution, sent_run}` mark that compose writes. A closed intent is **pruned**
+  `closed` `{resolution, sent_run}` mark written when the reply that closes it is
+  marked sent. A closed intent is **pruned**
   at the next mint once no open intent still names one of its phases (below): its phase rows and
   bindings go, and its own row goes with them unless it still holds told facts.
 - **`ledger_phases`** — one upserted row per phase key `<intent id>:<item>:<phase>`,
@@ -46,8 +47,8 @@ under the `composing` writer regime — many keyed writers per list — while `t
   (`wait_for` — `who` a party, or `waits_on` another phase
   key when `who` is `phase`), **`follows`** (the `{run, pass}` of the predecessor's outcome the
   row was recorded behind, `null` for none), the outcome `fields`, the writing `run`/`pass`, a `sent`
-  run stamp compose sets, a `sent_seq` — the send-order number `compose_mark` stamps on
-  every sent row — `said`, the words the client sent for a wait whose label declares a
+  run stamp, a `sent_seq` — the send-order number `compose_mark` assigns a reply, stamped on every
+  sent row when its send goes out (see [the delivery outcome](#the-delivery-outcome)) — `said`, the words the client sent for a wait whose label declares a
   `talk` resay, and `resay_count`, how many times the wait was said again.
 - **`ledger_inbound`** — one row per binding of an inbound span to a phase; `relation`
   records HOW it bound (`answers`, `ambiguous`, `event`, `yes_no`, `form`, `option`,
@@ -59,16 +60,20 @@ under the `composing` writer regime — many keyed writers per list — while `t
   are judged.
 - **`turn_talk`** — the classifier's free text for THIS turn (`{run, text}`), an input to
   the compose talk slot.
-- **`last_outbound`** — a single `{run}` slot compose sets to the [turn id](#two-ids-named-run)
-  whenever it sends the user anything (a part addressed to the user or the turn's talk); a
-  turn that sends the user nothing (no talk, and no part or only parts addressed to a declared
-  party) re-emits the prior pointer rather than erasing it. It names the last run whose reply
-  reached the user; a bare yes/no or option answer binds only to a wait whose own `sent`
-  stamp equals that run.
-- **`transcript`** — `{lines: [{role, text, run}]}`, the composed-talk window. Compose is
+- **`outbound_pending`** — one row, keyed by `run`: the newest composed reply whose delivery
+  outcome has not landed, `{run, sent_seq, sent_marks, sent_options_marks, closed_marks,
+  inbound_text, outbound_text, last_outbound}`, the send number, marks and lines `compose_mark`
+  holds for `send_mark` (see [the delivery outcome](#the-delivery-outcome)).
+- **`last_outbound`** — a single `{run}` slot set to the [turn id](#two-ids-named-run) when
+  the turn's reply sends the user anything (a part addressed to the user or the turn's talk)
+  and its delivery outcome says the medium took it; a turn that sends the user nothing (no
+  talk, and no part or only parts addressed to a declared party) re-emits the prior pointer
+  rather than erasing it. It names the last run whose reply reached the user; a bare yes/no or
+  option answer binds only to a wait whose own `sent` stamp equals that run.
+- **`transcript`** — `{lines: [{role, text, run}]}`, the composed-talk window. The agenda is
   the sole writer — the platform exposes no thread read to plugins — appending a `user`
-  inbound line and, when it speaks, an `assistant` outbound line each turn, truncated to the
-  talk slot's `transcript_window_lines`. The talk slot reads the PRIOR window as context.
+  inbound line and, when the reply went out, an `assistant` outbound line each turn, truncated
+  to the talk slot's `transcript_window_lines`. The talk slot reads the PRIOR window as context.
 - **`pass_due`** — `{run, pass, due: [{key, follows, waited, not_again}]}`, the opening of the pass being
   recorded: the keys due at the top of the pass, each with the predecessor outcome it follows there,
   `waited`, the phases that met the waits it has held one after the other this run, and `not_again`,
@@ -419,7 +424,7 @@ phase is held back.
 
 A **`talk`** resay says again the words the client sent for the wait when it was first sent:
 compose lists that wait in `said_keys`, the client adds the words it sent to that key's
-`sent_marks` entry as `said`, which `compose_mark` stores on the row, and the reminder is a
+`sent_marks` entry as `said`, stored on the row with the wait's mark, and the reminder is a
 `talk` unit whose `resolved.text` is those words — no render spec, no talk fact, and no model
 call. Missing or blank words raise `agenda: talk resay for <key> has no stored words`. A `talk`
 resay is allowed only where the wait's own `part` is a `talk` or a `text` line.
@@ -744,7 +749,7 @@ The **`update`** template jq write the ledger. Each reads the current subtree as
 value the [binding adapter](/babelfish#binding-a-node-to-a-state) shaped from the node's output
 as `$input` — and returns a template-relative op batch under the writer
 regimes; the record `POST …/template-jq/{name}` route (or a node binding's update) applies it.
-The five are:
+The six are:
 
 - **`mint`** — turns each inbound into records or binds it to an open expectation WITHOUT
   language judgment (`writes` `ledger`, `ledger_phases`, `ledger_inbound`). It mints standing
@@ -854,14 +859,36 @@ span of kind <kind> is made of intent <id>, which the ledger does not hold`). Be
   is refused.
   A breach raises loudly.
 - **`compose_mark`** — input `{run, sent_marks, closed_marks, sent_options_marks,
-  inbound_text, outbound_text, last_outbound, talk_error?}`. After the pass loop, writes the
-  `closed` mark on every fully-settled intent, the `sent` run stamp and one `sent_seq` (one
-  above the largest the ledger holds) on each rendered row — each `sent_marks` entry merged onto
-  its row, a re-said wait's `resay_count` and a wait's `said` with it; an entry marked
-  `replace` is a whole row written in place of the old one, its mark dropped and no `sent_seq`
-  stamped — `last_outbound` `{run}` when the turn
-  speaks, and the `transcript` window (`writes` `ledger`, `ledger_phases`, `transcript`,
-  `last_outbound`). See [the compose step](#the-compose-step).
+  inbound_text, outbound_text, last_outbound, talk_error?}` — the compose-time half of
+  marking a reply sent. Once the reply is composed it stamps at once what does not wait on the
+  reply's delivery: the `sent_marks` entries whose `to` names a declared party (the flow's own
+  sends) with their option ids, and each entry marked `replace` (an ended question's whole row,
+  written in place of the old one, its mark dropped and no `sent_seq` stamped). It assigns the
+  run its send number, one above the largest `sent_seq` on `ledger_phases` and on any
+  `outbound_pending` row. A stamped mark is merged onto its row — a re-said wait's
+  `resay_count` and a wait's `said` with it — and carries the `sent` run stamp and that
+  `sent_seq`; the entry's `to` is not stored. Everything else it holds for `send_mark` in the
+  run's `outbound_pending` row: the send number, the user-facing marks and their option ids, the
+  closed intents, the inbound and outbound lines, and the last outbound (with `talk_error`
+  folded in). It removes every other run's `outbound_pending` row: a reply whose delivery
+  outcome has not landed when the next reply composes is superseded by it, and its unsent
+  questions are asked again in this reply (`writes` `ledger_phases`, `outbound_pending`). See [the compose step](#the-compose-step).
+- **`send_mark`** — input `{run, status}`, `status` the delivery outcome of the run's reply —
+  the second half, applied on [the reply's delivery outcome](#the-delivery-outcome). It reads the run's
+  `outbound_pending` row and, by `status`:
+  - `provisional` or `delivered` (the medium took the reply) — stamps the row's marks (each
+    numbered with the row's `sent_seq`) and option ids, writes the `closed` marks, appends
+    the `user` inbound line and the `assistant` outbound line to the `transcript` window, sets
+    `last_outbound`, and drops the row;
+  - `silent` (nothing was owed to the user) — stamps the marks and closed intents and appends
+    the inbound line, sets no `last_outbound`, and drops the row;
+  - `failed` or `outcome_unknown` — appends only the inbound line and drops the row: the waits
+    stay unsent, so the next reply asks them again;
+  - `shed`, `merged` or `superseded`, and any status when the run has no row (a second outcome
+    of one reply, or an outcome whose reply a later reply superseded) — writes nothing;
+  - any other status raises `agenda: send_mark: unknown delivery status '<status>'`.
+
+  (`writes` `ledger`, `ledger_phases`, `transcript`, `last_outbound`, `outbound_pending`.)
 
 `reconcile` is the template's own three-program set (`orphans`, `close`, `resolutions`) the
 platform runs when a [re-attach](#re-attaching-over-open-intents) retires declarations over
@@ -873,7 +900,8 @@ Compose runs after the pass loop, reading the rows the outcome update committed.
 input program first asserts `complete`, else the flow raises
 `agenda: incomplete run: <intents>` (the open intents' ids) — which becomes the route's error
 reply. Then, for each row of `settled_this_run` and each open wait whose question has not yet
-been `sent`, it
+been `sent` (a wait is planned again until its `sent` stamp lands: a question whose reply is
+still in flight when the next turn composes is asked again in that turn's reply), it
 resolves the outcome map's part — keyed `(kind, phase, outcome)` — and renders it **from the
 row's `fields`**:
 
@@ -898,6 +926,10 @@ row's `fields`**:
   `sent` stamp, so compose meets the wait again while its carrier stays unsent.)
 - a **`to`** naming a declared party routes the part into **`deliveries`** — a list of
   `{to, part}` the client's own `send` nodes deliver — instead of the reply to the user.
+
+Each `sent_marks` entry carries **`to`**, the addressee of its part (its `to`, else `user`);
+an ending row marked `replace` carries none. `compose_mark` reads it to split the marks it
+stamps now from the ones it holds for the delivery outcome.
 
 **The re-said wait.** Compose also reads `held_question` `(run; inbound)` once, and from it
 `resay_of` — the ONE held question the reply ends on, re-planned, or null — and plans that
@@ -928,13 +960,42 @@ reason to `compose_mark` as `talk_error`, which lands on `last_outbound`.
 `compose` returns `{parts, deliveries}` — `parts` the ordered `AnswerPart[]` the route returns
 as its reply, `deliveries` the other-party parts. The compose output also carries `said_keys`: the
 open user waits sent this turn whose label declares a `talk` resay, for which the client adds
-the words it sent to the key's `sent_marks` entry as `said`. The `compose_mark` update then writes the
-`closed` mark on every fully-settled intent, the `sent` run stamp on each rendered row (the
-guard that sends a wait's question exactly once, never re-asking an open wait whose question
-already went out; only a declared `resay` says it again) and that send's `sent_seq`,
-`last_outbound` `{run}` whenever this turn speaks (a silent turn re-emits the prior pointer),
-and the `transcript` window (written after the talk, so the stored outbound
-line includes the talk text).
+the words it sent to the key's `sent_marks` entry as `said`. The `compose_mark` update then
+stamps the marks of the parts sent to a declared party and holds the rest in the run's
+`outbound_pending` row: the `closed` mark of every fully-settled intent, the `sent` run stamp
+and `sent_seq` of each rendered row addressed to the user (the guard that stops re-asking an
+open wait once its question is stamped sent; a question still in flight is asked again, and
+only a declared `resay` says a sent one again), `last_outbound` `{run}` whenever this turn speaks (a silent
+turn re-emits the prior pointer), and the inbound and outbound lines of the `transcript`
+window (taken after the talk, so the stored outbound line includes the talk text).
+
+### The delivery outcome
+
+A reply's user-facing marks are stamped by **`send_mark`**, once the reply's delivery outcome
+lands. The flow's compose node binding declares it as a second update beside `compose_mark`,
+flagged [`on: "outcome"`](/concepts/states#a-write-on-the-replys-outcome):
+
+```json
+{
+  "template_jq": "send_mark",
+  "on": "outcome",
+  "adapter": { "content": "{run: $input.flow_graph_kwargs.turn.id}" }
+}
+```
+
+The adapter supplies the `run` — the [turn id](#two-ids-named-run) that keyed the run's
+`outbound_pending` row — and the platform adds `status`, the delivery status the turn's reply
+first landed in, to the program's input. The platform holds the update when the run ends and
+applies it on the reply's first announced outcome, on the subject the binding resolved in the
+turn (see [the update programs](#the-update-programs) for what each status writes). A reply
+whose outcome lands after a later reply composed finds its row gone and writes nothing. A turn
+that lands without the run's reply — an `error` outcome, or a message merged into or superseded
+by a later turn — never reaches `send_mark`: the row stays until the next `compose_mark` removes
+it.
+
+The adapter builds `run` only; `status` is the platform's to set. A run of the flow that has no
+reply to deliver — a direct preset run (Studio's Run mode), a hook or a schedule — is refused
+when the compose node stages the update.
 
 ## Using the agenda from a flow
 
@@ -960,6 +1021,9 @@ through [per-node bindings](/babelfish#binding-a-node-to-a-state) and the
 - **compose** — once the loop stops, the flow reads the `compose` input program for the reply
   and applies the `compose_mark` update; the route returns `.parts` and feeds `deliveries` to
   its own `send` nodes.
+- **mark sent** — the compose node's binding also declares the `send_mark` update with
+  [`on: "outcome"`](#the-delivery-outcome); the platform applies it when the reply's delivery
+  outcome lands, and the flow runs no node for it.
 
 Because the agenda is a state template, it appears on the platform
 [States screen](/studio/screens#states): it lists among the state-template documents, and a

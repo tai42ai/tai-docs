@@ -637,6 +637,14 @@ where the channel has a stop (the web chat page); on WhatsApp and Telegram, whic
 the vendor's indicator lapses on its own within seconds. It shows again once no question the
 run sent stands (the last one is answered or withdrawn).
 
+The indicator refers to the user's newest message on the conversation, which the platform
+records as the message arrives (a bridged message or a reply to a question) and hands the
+channel at every refresh. So a run that resumes on an answer given elsewhere — the hosted form
+page, an operator's or a caller's answer, a caller's resume, a redelivery, an expiry — shows it
+the same as one resumed by a message. A conversation the user has not written in within the
+answer retention has no such message, and a channel whose indicator binds to one (WhatsApp)
+shows none there.
+
 The indicator stops as the reply is about to be sent, when the turn ends with no send, when the
 reply's record leaves the in-flight delivery states, and after three refreshes in a row fail.
 One stretch of showing it — from the moment a turn's target starts running, or from the answer
@@ -946,7 +954,7 @@ out and is not recorded.
 | Field | Meaning |
 | --- | --- |
 | `sent_by` | The path the send took: `notify` (every `notify_user` door alike, whoever called it), `ask`, `notice` (a platform notice) or `channel` (a message a channel plugin sent on its own). |
-| `turn_message_id` | The `message_id` of the turn the send was made in, set only when the send went to that turn's own participant; `null` on a send outside a turn. It is what marks a send made inside a turn. |
+| `turn_message_id` | The `message_id` of the turn this message answers. On a send, the turn the send was made in, set only when the send went to that turn's own participant; it is what marks a send made inside a turn. The record of a reply delivered after a parked run resumed carries it too, naming the turn that parked (`null` when the run was bound to no turn). `null` on a send outside a turn and on an operator's message. |
 | `ask` | On an ask: `interaction_id`, `answer_format`, `sensitive`, `attempts` and `timed_out_attempts`. The caller-safe projection keeps `sensitive` only. |
 | `ask_reply` | The participant's reply over the channel: `answer`, `answered_at`, `medium_message_id` and `reply_to` (the message the reply [quoted](#replies-to-an-earlier-message), or `null`). The caller-safe projection keeps `answer` and `reply_to`. |
 | `sends` | Admin only: one entry per part sent, `{part, chars, provider_message_ids}`. |
@@ -1322,6 +1330,19 @@ completion write then fails is logged at ERROR with its message ids and returned
 caller, never raised, so it is not sent twice; its row is later settled as
 `outcome_unknown`.
 
+**Each outcome fires a platform event.** Every write that lands a recorded outgoing message —
+an answer, an operator's message or a send — in `provisional` or a terminal status fires the
+[`conversations_delivery_status_changed`](/concepts/hooks#platform-events) platform event, once
+per landing write; the steps on the way (`accepted`, `pending_delivery`, `sending`) fire
+nothing. A hook on that topic acts on the outcome: its payload names the message, where it
+sits, the turn it answers (`turn_message_id`) and the `status` it landed in. A message that
+goes out unrecorded fires nothing. Before firing the event, the landing of a turn's reply also
+settles the turn's [state writes held for the reply's outcome](/concepts/states#a-write-on-the-replys-outcome):
+it releases them on its first announced status, parks them when the turn parked with its reply
+still pending, and finishes them unmade when the turn landed without its reply (an `error`
+answer, `merged`, `superseded`). A send record settles nothing. A reply record that enters
+`pending_delivery` first re-arms what its turn left parked, so the writes wait on that reply.
+
 **A receipt that arrives before the send finishes is held, not lost.** A channel can deliver a
 delivery receipt (a status callback) for an outbound message before the platform has finished
 recording that send. When it does, the receipt is **parked** on the record — the callback is
@@ -1650,6 +1671,13 @@ participant address and the medium's own message id. It maps that id to the orde
 of records that carry it: one medium message can be several records (a Slack message with
 several files, or a Twilio message with several media items, is one record per item, all
 under the same id). This is how a quote of a message resolves to its record.
+
+Beside the message-refs, each conversation keeps `conversations:inbound_newest:{sha256}`, keyed on
+the channel, the route identity and the participant address: the medium id of the participant's
+newest message: written with the record of an accepted message, or, for a reply to a question, by
+the answer door as the reply arrives and before the answer is claimed, so the run the answer wakes or
+resumes reads it; kept for `answer_retention_ttl_seconds` from that write. The
+[working-on-it signal](#the-working-on-it-signal) reads it at each refresh.
 
 An inbound record keeps two ids. The dedupe id (`provider_message_id`) is what makes a
 replay start no second turn, and can be per item (`{event_id}-{index}` on Slack,
