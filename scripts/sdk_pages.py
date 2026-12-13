@@ -42,9 +42,9 @@ PAGES: list[dict] = [
     {
         "slug": "contract-connectors",
         "title": "Connectors (tai42_contract.connectors)",
-        "description": "The ConnectorDescriptor a connector plugin declares.",
+        "description": "The ConnectorDescriptor a connector plugin declares, and the hosts its ways declare.",
         "icon": "plug",
-        "modules": ["tai42_contract.connectors.providers"],
+        "modules": ["tai42_contract.connectors.providers", "tai42_contract.connectors.way_hosts"],
     },
     {
         "slug": "contract-extensions",
