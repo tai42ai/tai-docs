@@ -140,7 +140,9 @@ turn) are validated against it and routed into the `flow` tool's `flow_graph_kwa
 route with its own `start_expr` reads `.turn` and `.event` on the payload and forwards
 what it wants. A conversation-target flow preset that declares `additionalProperties:
 false` must admit every one of those keys in its input schema, or the routing that
-validates the kwargs against it refuses them.
+validates the kwargs against it refuses them. A node reads one of these keys only when it
+lists the key in its `kwargs`: a node whose jq reads `.flow_graph_kwargs.turn.id` declares
+`"kwargs": ["turn"]` (see [The run input a node reads](#the-run-input-a-node-reads)).
 
 A preset is a saved flow published to the palette, and it is managed **as a
 node, not as a flow**. The palette's **Custom Nodes** section gives each card an edit
@@ -337,12 +339,75 @@ subflow's writes land on the shared record immediately, but a later parent node 
 them in only if it sets [refresh state](#refresh-opt-in-state-re-read). Without it the
 parent keeps reading its mint-time snapshot — a silent stale read.
 
-A subflow reads only the states **it** is bound to, fresh at its own start; an
-unbound `$states.<name>` reads as **null** — bind it, or the `state_unbound` lint
-flags it. The lint runs per subflow against **that subflow's own** bindings — a state
-the parent binds never masks a read the subflow makes unbound — and its findings carry
-the subflow's path into the Studio problems panel like the parent's.
+A subflow reads only the states **its own** bindings declare, fresh at its own start. The
+[declared-reads check](#declaring-the-states-a-node-reads) runs per subflow against that
+subflow's bindings, so a state the parent declares never covers a read the subflow does
+not declare. Its findings carry the subflow's path into the Studio problems panel like
+the parent's.
 </Warning>
+
+### The run input a node reads
+
+A node lists the run-input keys its jq reads in its **`kwargs`**, for example
+`"kwargs": ["turn", "message"]`. The engine hands the node's `.flow_graph_kwargs` exactly
+those keys. A declared key the run input lacks stays absent and reads `null`, and a node
+that declares no key gets an empty object.
+
+The declaration covers every jq the node runs: its expression, run condition and return
+expression, its On Error, and its binding's `subject_expr` and `scope_expr`, which read
+the run input as `.`. A conditional's branches read with the conditional's `kwargs`, and
+an iterate body receives the keys its nodes declare. In the Studio the list is the node's
+[**Flow input keys**](/babelfish/studio#the-node-edit-panel) field.
+
+A read of a key the node does not declare is a `kwargs_undeclared_read` error, for
+example *"Node 'n': expr reads .flow_graph_kwargs.locale, which the node does not declare
+(kwargs: ['turn']); add 'locale' to 'n'.kwargs"*. It refuses the flow's save and its
+preset write. A binding's `subject_expr` or `scope_expr` that reads an undeclared key
+refuses the binding's save and the run's start.
+
+Each `kwargs` entry names one top-level key. An empty entry, an entry listed twice, and a
+path are refused when the flow is read:
+
+- `Node 'n': kwargs entry is empty; name a key of the run's kwargs`
+- `Node 'n': kwargs entry '.flow_graph_kwargs.turn.id' is a path; name the key: "turn"`
+- `Node 'n': kwargs entry 'turn' is listed twice`
+
+`inputs` name producer nodes only. An `inputs` entry that names a run-input key or any
+other path is refused too, for example `Node 'n': inputs entry '.flow_graph_kwargs.turn'
+names a kwargs key; declare it in 'n'.kwargs as "turn". inputs name producer nodes only.`
+A node reads its iterate's per-iteration context as `$iterate` in its jq, never through
+`inputs`.
+
+#### Keys the flow's input schema admits
+
+When the flow's `input_schema` bounds the keys a run input can carry, each declared
+`kwargs` key must be one of them. A key outside the bound is a `kwargs_unknown_key` error:
+*"node 'n' declares kwargs key 'locale'; no input the flow's input_schema admits carries
+it (keys it admits: ['message', 'turn'])"*. The flow preset write refuses it, and
+`validate_flow` reports it when you pass the flow's `input_schema`.
+
+The engine reads the bound by JSON Schema 2020-12, the draft the run validates its input
+with:
+
+- `additionalProperties: false` with no `patternProperties` bounds the keys to the
+  object's **own** `properties`, never a member's or a `$ref` target's.
+- Each `allOf` member's bound holds, so the bounds intersect.
+- `anyOf` and `oneOf` bound the keys to the union of their members' bounds, when every
+  member is bounded.
+- `if` / `then` / `else` bound the keys to the union of the `then` branch (`if` and `then`
+  together) and the `else` branch, when both are bounded. With no `then`, that branch is
+  bounded by `if` alone. With no `else`, the else branch is open. `then` and `else` without
+  `if` bound nothing.
+- `unevaluatedProperties: false` bounds the keys to every `properties` name of the object
+  and its in-place subschemas. A `$ref`, a `patternProperties`, or an
+  `additionalProperties` or `unevaluatedProperties` that is not `false` among them leaves
+  the keys unbounded.
+- A `$ref` is not followed. The schema `false` admits no key; `true` bounds nothing.
+
+A schema that bounds no key set, or no schema at all, is an open contract, and the check
+does not run. A preset with an [input map](/concepts/presets#input-and-output-maps) skips it as well: the flow
+runs on the map's output, which the input schema does not describe. Pass
+`input_mapped: true` to `validate_flow` for such a flow.
 
 ## Calling another flow: cancel, resume, start
 
@@ -625,7 +690,7 @@ beside the node keys; an error key shadows a node of the same name:
 | `.upstream_inputs` | The `.upstream_inputs` the failing node or branch step reads; `null` when the flow-level On Error runs on the run's terminal failure. |
 | `.inputs` / `.outputs` | The run's inputs and outputs channels at failure — what the [run state](#run-state) keeps, one history list per node, newest last. |
 | `.result` | Always `null`: an On Error has no result of its own. |
-| `$states` / `.flow_graph_kwargs` | Declared state and the run's own inputs, exactly as any other authored jq reads them. |
+| `$states` / `.flow_graph_kwargs` | The states and run-input keys the failing node [declares](#the-run-input-a-node-reads). A flow-level On Error for a run failure no node carries gets only what every node it handles declares: every conditional, and every node outside a loop body. |
 
 An On Error dispatches one of two ways, and they are exclusive — declaring both
 is refused rather than silently preferring one:
@@ -672,9 +737,18 @@ the rescuing kind and the decorating kind are never confused.
 A deployment can set a default flow-level On Error for every flow in
 `FLOW_DEFAULT_ON_ERROR` (an On Error as JSON): a flow with no flow-level On Error of its own
 uses it on the terminal error path, and so does a branch that hits its iteration limit with
-no On Error of its own and none at the flow level. It is read when a failure reaches it: a
+no On Error of its own and none at the flow level. A run takes the default it finds at its
+start and keeps it: the start renders its stored templates once and seals the result into
+the run, and every later leg of the run — a resume, or tool outputs handed back to a parked
+run — uses that sealed default, even after the setting changes. A run that never started,
+such as one its start refused, runs no flow-level On Error, neither its own nor the
+default.
+
+The run's start also checks the default as an authored flow On Error is checked: one that
+reads a run-input key or a state a node it handles does not declare refuses the run. A
 stored id in its `condition`, `expr` or `reply_expr` that is not stored, or a `tool` that is
-not registered, fails there, not when the setting is written. While it names them, a stored
+not registered, still fails only when a failure reaches it, not when the setting is
+written; the rest of the default runs. While it names them, a stored
 template its `condition`, `expr` or `reply_expr` names cannot be deleted, and the tool it
 names cannot be renamed or deleted: the refusal (`409`) names it, for example
 `setting 'FLOW_DEFAULT_ON_ERROR' names 'jq/notify' at default_on_error.expr`. A stored
@@ -713,7 +787,8 @@ hands the flow that reply, as the person read it, in
 - **Only a failed run gives one.** A failure the run recovers from gives no reply. When a
   branch hits its iteration limit, the flow-level On Error runs in-graph as that branch's
   fallback: with a tool, node, or expression handler the run goes on and ends as a
-  success, so the Reply is never evaluated.
+  success, so the Reply is never evaluated. A run whose start was refused never began, so
+  it gives no reply either.
 - **The condition gates it.** When the On Error's condition is false for the failure,
   neither the handler nor the Reply applies, and the route sends its own failure line. A
   condition that raises is logged at ERROR and gives no reply.
@@ -909,7 +984,8 @@ Three kinds of edge leave the card, each drawn distinctly:
 - **Kind** — fires when the verdict finds that kind. An optional jq guard is
   combined with it, so "this kind, but only when…" stays one edge.
 - **Condition** — the branch condition *is* an authored jq expression with full
-  access to the run, `$states` included. It is a condition route, not a disguised
+  access to the run, `$states` included (the states its node
+  [declares](#declaring-the-states-a-node-reads)). It is a condition route, not a disguised
   kind, and the canvas says so.
 - **Otherwise** — the default branch, taken when no other branch matched.
 
@@ -1219,13 +1295,15 @@ and folding subjects are platform concerns (see the [States concept](/concepts/s
 what the flow engine owns is the binding: which states a node reads and writes, under
 which subject.
 
-- **Bind a node to a state.** Each node carries a binding document — one or more
-  states, each with the templates it uses, an optional jq `subject_expr` that picks the
+- **Bind a node to a state.** Each node carries a binding document — the states it
+  attaches, each with the templates it uses, an optional jq `subject_expr` that picks the
   subject, an optional `scope_expr`, **input injections** evaluated after the node's input is
-  assembled and before it runs, and **updates** applied after the node completes. Its shape and the
+  assembled and before it runs, and **updates** applied after the node completes — and the
+  states its jq **reads**. Its shape and the
   injection and update forms are in
-  [Binding a node to a state](#binding-a-node-to-a-state). In a run, every bound state's
-  record is available to jq as `$states.<name>`, seeded once at run start.
+  [Binding a node to a state](#binding-a-node-to-a-state). In a run, each state the node
+  declares it reads is available to its jq as `$states.<name>`, seeded once at run start
+  (see [Declaring the states a node reads](#declaring-the-states-a-node-reads)).
 - **Subjects.** A binding's `subject_expr` is optional. When present it resolves to a
   [subject reference](/concepts/states#subject-references) — a full subject object
   `{target_kind, target_name, kind, key}`, a `{kind, key}` object, or a bare **key** string —
@@ -1249,42 +1327,78 @@ record's [audit trail](/concepts/states#the-audit-trail) with the writing consum
 and run, and emit a state-change event into the run's
 [Langfuse trace](/plugins/tai42/monitoring-langfuse).
 
-### Reading a state a flow does not bind
+### Declaring the states a node reads
 
-The run's `$states` view carries only the states **bound** to the running flow, so a
-`$states.<name>` read of a state the flow does not bind resolves to null at runtime.
-The engine catches this in two stages — a warning while you author, a loud error when
-it runs:
+A node's jq reads a state only when the node's binding lists it in **`reads`**. The
+engine hands the node's `$states` exactly those states: each is the state's record, or
+`null` when the attach's `scope_expr` left it out of the run. A node that declares no
+read, and a stateless run, get an empty `$states` object.
 
-- **A warning while you author.** Flow validation reports a `$states.<name>` read of a
-  state that is **not declared** (`state_ref`), or is declared but **not bound** to
-  this flow (`state_unbound`), or a `refresh_states` naming an unbound state
-  (`state_refresh_unbound`), as a **warning** — never a save gate. The fact is
-  extra-graph and per-environment: the read is fixed by binding the state at a separate
-  door, so a flow authored or imported before its states are bound in this environment
-  is not blocked. The message names the read and the fix, for example: *"Node 'n':
-  return_expr reads $states.x, but 'x' is a declared state that is NOT bound to this
-  flow, so the read resolves to null at runtime. Bind 'x' to this flow, or read a state
-  it binds. States bound to this flow are […]."*
-- **A loud error when it runs.** A `refresh_states` naming a state the node does not
-  bind is a loud drift error at node execution: *"node 'n' refresh_states names state(s)
-  ['x'] that are not bound on this node; bound states are […]."* A binding whose
-  `subject_expr` cannot resolve is likewise a loud mint-door error naming the state and the
-  resolved value.
+```json
+{
+  "states": [{ "state": "account", "templates": ["account_fields"] }],
+  "reads": ["account"]
+}
+```
+
+A node may read a state another node's binding attaches: `reads` names any state some
+binding of the same flow attaches, and a binding may declare reads without attaching a
+state of its own. The declaration covers every jq the node runs — its expression, run
+condition, return expression and On Error, and its binding's injections, updates,
+`subject_expr` and `scope_expr`.
+
+Flow validation reports each `$states` read the declarations do not cover as an
+**error**:
+
+- **`state_undeclared_read`** — a read of a state the binding does not declare; a node
+  with no binding declares none. For example *"Node 'n': expr reads $states.account,
+  which its binding does not declare (reads: [])"*. It runs when validation knows the
+  flow's bindings: flow validation by the flow's name (the editor's save) and the
+  conversation-route bind.
+- **`state_read_unreadable`** — a read that names no state, so no declaration can cover
+  it: `$states` read as a whole, a state named by a computed key or by iteration, the
+  `.data` of `attachment($state; …)` with a computed state, or a program the analysis
+  cannot follow that names `$states`. For example *"Node 'n': expr reads $states as a
+  whole, so the engine cannot tell which states it reads. Read each state by its literal
+  name."* The flow alone decides it, so the flow preset write refuses it too.
+
+A `refresh_states` naming a state the flow does not bind stays a **warning**
+(`state_refresh_unbound`). When the node runs, a `refresh_states` list naming a state the
+node does not bind is a loud drift error: *"node 'n' refresh_states names state(s) ['x']
+that are not bound on this node; bound states are […]."*
+
+The run's start enforces the same rule before any state is read. It refuses the run,
+naming the flow and the read, when:
+
+- a node's jq reads a state its binding does not declare, or reads `$states` in a way that
+  names no state;
+- a binding sits on a node the flow does not have: *"flow 'f' binds node 'n', absent from
+  the flow document"*;
+- a node declares a read of a state no binding of the flow attaches: *"flow 'f' node 'n'
+  declares it reads state(s) ['x'], which no binding of the flow attaches"*;
+- a binding's `subject_expr` or `scope_expr` reads a run-input key its node does not
+  declare in [`kwargs`](#the-run-input-a-node-reads);
+- the deployment's [default On Error](#handling-a-nodes-error) reads a run-input key or a
+  state that a node it handles does not declare.
+
+A `subject_expr` that cannot resolve is a loud run-start error naming the state and the
+resolved value.
 
 Flow validation that cannot read the state declarations or a flow's state bindings
 skips the checks that need them and reports the skip as a **warning**. A failed read of
-the state declarations skips every `$states` check (`state_checks_skipped`: *"the state
-declarations could not be read, so every $states check was skipped: […]"*); a states
-store outage on a flow's state bindings skips that flow's `state_unbound` and
-`state_refresh_unbound` checks and its template-attached check, the check that each
-template it calls is attached (`state_binding_checks_skipped`: *"the state bindings of
-flow 'f' could not be read, so its state_unbound, state_refresh_unbound,
-template-attached checks were skipped: […]"*).
+the state declarations skips every `$states` check that reads them
+(`state_checks_skipped`: *"the state declarations could not be read, so every $states
+check that reads them was skipped: […]"*); the declared-reads checks read the bindings
+and still run. A states store outage on a flow's state bindings skips that flow's
+`state_undeclared_read` and `state_refresh_unbound` checks and its template-attached
+check, the check that each template it calls is attached
+(`state_binding_checks_skipped`: *"the state bindings of flow 'f' could not be read, so
+its state_undeclared_read, state_refresh_unbound, template-attached checks were skipped:
+[…]"*).
 
-A conversation-route bind refuses a flow on the unbound read and refresh findings
-(`state_unbound`, `state_refresh_unbound`) that flow validation reports as warnings. It
-does not skip these checks: a store it cannot read fails the bind.
+A conversation-route bind refuses a flow on `state_undeclared_read` and
+`state_refresh_unbound`. It does not skip these checks: a store it cannot read fails the
+bind.
 
 A call to a [template jq](#state-templates) is judged per environment too. Every flow jq
 is compiled when the flow is saved, so a program that is not valid jq — a syntax error,
@@ -1297,9 +1411,12 @@ failed to compile: jq: error: tjq_total/1 is not defined …"* — fixed by atta
 template or binding a state that attaches it; and a run in an environment that never
 attaches it fails the node with the same compile text.
 
-Binding is refused at the bind door for a state that is **not declared** (*"state 'x'
-is not declared"*), for a `subject_expr` that is present but empty (omit it to bind the
-run's context instead), and for a `subject_expr` or `scope_expr` that is not valid jq.
+Binding is refused at the bind door for a state, attached or read, that is **not
+declared** (*"state 'x' is not declared"*), for a `subject_expr` that is present but empty
+(omit it to bind the run's context instead), and for a `subject_expr` or `scope_expr` that
+is not valid jq. The bind door also keeps the declared reads whole: a save or a delete that
+would leave a read undeclared is refused (see
+[Binding a node to a state](#binding-a-node-to-a-state)).
 
 ### Cross-flow state writers
 
@@ -1517,13 +1634,15 @@ supplies the record), and an optional `scope_expr`. It carries two
 lists:
 
 - **input injections** — each evaluates a `purpose: "input"` template jq (or a custom jq
-  reading the bound record as `.` with the run input as `$input`) and merges the value into
+  reading the bound record as `.` with the node's input so far as `$input`, earlier
+  injections included) and merges the value into
   the node input under a named field before the node runs;
 - **updates** — each applies a write after the node completes: a `purpose: "update"` template
   jq (its returned op batch rebased under the attachment path), shaped by an **adapter** that
-  reads the node's output as `.` with the run input as `$input` to build the program's declared
-  input, or a custom jq reading the node's output as `.` with the bound record as `$record` and
-  the run input as `$input`, returning the op batch itself, with paths from the record's root.
+  reads the node's output as `.` with the node's input as `$input` (the arguments its tool ran
+  with, injections included) to build the program's declared input, or a custom jq reading
+  the node's output as `.` with the bound record as `$record` and the node's input as
+  `$input`, returning the op batch itself, with paths from the record's root.
   A custom update may declare the record paths it `writes`. An optional `op_id` — a jq reading
   the node's output as `.` with `$input` — makes the write idempotent. An optional **`on`**
   says when the write applies: `"result"` (the default) with the run's other writes when the
@@ -1538,11 +1657,35 @@ lists:
   leaves `status` out — a run whose adapter writes it is refused. An [`after_reply` call](#run-after-the-reply) takes the
   same flag on its node.
 
-A binding always attaches **at least one state**: `PUT /api/babelfish/bindings/{flow}/{node}`
-with zero states (`{"states": []}`) is refused (`422`). "No binding" is spelled by the
-**absence of the document**, never an empty one — `DELETE` on the same route removes a node's
-binding, and export carries no empty binding document (a node with no binding contributes
-nothing to the [`state_bindings` sidecar](#portable-flow-files)).
+A binding also lists in **`reads`** the states its node's jq reads as `$states.<name>`
+(see [Declaring the states a node reads](#declaring-the-states-a-node-reads)). Each name is
+a state name listed once; a name repeated is refused (*"the binding declares state 'x'
+twice in its reads"*).
+
+A binding always attaches or reads **at least one state**:
+`PUT /api/babelfish/bindings/{flow}/{node}` with neither (`{"states": []}`) is refused
+(`422`). "No binding" is spelled by the **absence of the document**, never an empty one —
+`DELETE` on the same route removes a node's binding, and export carries no empty binding
+document (a node with no binding contributes nothing to the
+[`state_bindings` sidecar](#portable-flow-files)).
+
+The bind door keeps every node's declared reads whole. `PUT` refuses a binding when:
+
+- its `reads` leave out a state its node's jq in the saved flow reads, or that jq reads
+  `$states` in a way that names no state (the run-start check, prefixed with the flow's
+  name; a flow not saved yet has no jq to check);
+- it declares a read of a state no binding of the flow attaches: *"node 'n' declares it
+  reads state 'x', which no binding of flow 'f' attaches"*;
+- it stops attaching a state another node reads and no other binding attaches: *"removing
+  state 'x' from node 'n' leaves node 'm', which declares it reads 'x', with no binding
+  attaching it"*;
+- its `subject_expr` or `scope_expr` reads a run-input key the node in the saved flow does
+  not declare in its [`kwargs`](#the-run-input-a-node-reads) (`kwargs_undeclared_read`).
+
+`DELETE` is refused on the same grounds: when it removes the only attach of a state
+another node reads, or leaves a `$states` read of its own node undeclared. Every finding
+of the save's checks refuses it; only the cross-flow overlap notice below lets a save
+through.
 
 The engine validates the binding at save: every named template jq resolves through the
 platform's [template jq resolution](/concepts/states#template-jq) — so a name the platform
@@ -1703,12 +1846,14 @@ out once per flow version over every scope — the top-level graph and every loo
 
 An expression the engine cannot bound — one that reads `.outputs` or `.inputs` as a whole
 (`.outputs | keys`, `getpath(...)`, `..`, a key computed at run time, a builtin over the
-channel) or uses a construct the analysis does not cover (`label`, a destructuring binding, a
+channel) or uses a construct the analysis does not cover (`label`, a destructuring alternative `?//`, a
 program that takes too many evaluation steps to analyse) — makes the flow keep every node's
 full history. Validating or saving such a flow reports a
 `state_read_unbounded` **warning** naming the expression; the flow still saves and runs. An
 expression that uses a construct the analysis does not cover is also outside the build-time
-checks of its `.upstream_outputs` and `$states` reads, which the warning says.
+checks of its `.upstream_outputs` reads, which the warning says. If it names `$states`, the
+engine cannot tell which states it reads, so it is a `state_read_unreadable` error (see
+[Declaring the states a node reads](#declaring-the-states-a-node-reads)).
 
 The engine runs this static analysis of a flow's rendered texts as one job in the server
 process's [compute pool](/operate/deploy#cpu-bound-jobs-and-the-compute-pool), when the flow is
