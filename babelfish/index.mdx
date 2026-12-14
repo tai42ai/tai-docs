@@ -276,8 +276,17 @@ within 20 seconds.
 
 ### Reading a run: status, state and result
 
-Three tools read a run by its `session_id` (with the flow definition as `flow_graph`, and an
-optional `checkpoint_provider`), from any worker:
+A run keeps a copy of the flow it was started with, written into its checkpoint at its
+start. Every read and every continuation of the run (an answer, a `flow_step`, an abort's
+kill) uses that copy, so editing, re-saving or deleting the flow never changes a run already
+started. A `flow_step` continuation may still hand the flow as `flow_graph` (inline or a
+stored flow's id); one that differs from the run's copy is refused as a conflict
+(`RunGraphMismatchError`, naming the stored flow that changed since the run started). A run
+whose checkpoint holds no copy, because it never reached its first step, can be neither
+continued nor read (`RunGraphMissingError`).
+
+Three tools read a run by its `session_id` (and an optional `checkpoint_provider`), from any
+worker:
 
 - **`flow_status`** reports the run's lifecycle state. While a run waits at an async park
   (`waiting_for_client`) it also carries `park`: `{interaction_ids, expiry_at}`, the asks
@@ -1878,6 +1887,10 @@ was written in another format is refused too. An edit that only removes reads, o
 the run already kept, resumes. Drain in-flight runs before upgrading to an engine
 release that changes the stored format.
 
+A run's state records the published name of the flow it runs (`flow_name`): the name the run
+was invoked by, or null for a raw-graph run (one invoked by no name, or handed its graph through
+the `flow` or `flow_step` tool). It is set when the run starts and kept across its resumes.
+
 Large node values ride the checkpoint like any other value; on a store that copies channel values
 into every checkpoint by default, and on any store when the deployment turns it on, the platform
 stores each value above `LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES` once per thread and
@@ -1896,7 +1909,7 @@ the full value:
 |---|---|
 | `flow:resolve` | No value. Its window is one resolve-or-compile of the flow: a cached flow's lookup, or on a cache miss the flow's analysis and compile. Recorded at the fresh start and again at each resume; a resume the engine drives once every answer a parked run waits for has landed records it twice (once to pick up the answers, once for the resumed run). |
 | `flow:start` | No value. Its window is a start of the run, recorded at the fresh start and again at each resume: its states, its running status and its state preparation, up to the graph invoke. |
-| `flow:input` | A fresh run's binding of its states. Its input is the run's arguments and its warm-start fills; its output is what the run's state was bound to: the state documents (`states`), their copy as the run began (`states_initial`) and the state context (`state_ctx`). Each state binding's `scope_expr` and `subject_expr` evaluation is its sub-step (`scope_expr:<node>`, `subject_expr:<node>`). A subflow's seeded state documents reference the records its dispatching run's trace already holds. |
+| `flow:input` | A fresh run's binding of its states. Its input is the run's arguments and its warm-start fills; its output is what the run's state was bound to: the state documents (`states`), their copy as the run began (`states_initial`), the state context (`state_ctx`) and the run's flow name (`flow_name`). Each state binding's `scope_expr` and `subject_expr` evaluation is its sub-step (`scope_expr:<node>`, `subject_expr:<node>`). A subflow's seeded state documents reference the records its dispatching run's trace already holds. |
 | `flow:attachments` | The attachment envelope a stateful run's expressions read as `$attachments` (each attached template's path, parameters and declarations), recorded at the fresh start and again at each resume, which renders it anew. A subflow whose expressions read the envelope its dispatching run recorded references that record; a subflow bound to other states records its own. A run whose states attach no template has none. |
 | `LangGraph` (graph root) | The state a run segment, or one loop iteration, started from and ended with. A resumed segment's root holds the answer the run resumed with. |
 | A node's step | The state the node received and what it wrote. Inside a loop, the step also names its node and its iteration path (`loop[1]/inner[0]`) and points at the values it wrote. |
