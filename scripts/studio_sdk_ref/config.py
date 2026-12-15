@@ -20,7 +20,18 @@ SCRIPT_DIR = Path(__file__).resolve().parent.parent
 DOCS_ROOT = SCRIPT_DIR.parent
 WORKSPACE_ROOT = DOCS_ROOT.parent
 
-STUDIO_SDK_DIR = WORKSPACE_ROOT / "tai-studio" / "packages" / "studio-sdk"
+
+def studio_sdk_dir(workspace_root: Path) -> Path:
+    """The studio-sdk package directory of the tai-studio checkout beside tai-docs, symlinks resolved.
+
+    TypeDoc resolves entry points against its real working directory but the
+    tsconfig's ``include`` against the tsconfig path it is given, so both must
+    name the same real directory.
+    """
+    return (workspace_root / "tai-studio" / "packages" / "studio-sdk").resolve()
+
+
+STUDIO_SDK_DIR = studio_sdk_dir(WORKSPACE_ROOT)
 TSCONFIG = STUDIO_SDK_DIR / "tsconfig.build.json"
 # The three PUBLISHED entry points (package.json `exports`): `.`, `./host`,
 # `./testing`. Paths are relative to STUDIO_SDK_DIR (TypeDoc's cwd). The order
