@@ -31,8 +31,13 @@ def studio_sdk_dir(workspace_root: Path) -> Path:
     return (workspace_root / "tai-studio" / "packages" / "studio-sdk").resolve()
 
 
+def studio_sdk_tsconfig(sdk_dir: Path) -> Path:
+    """The build tsconfig TypeDoc reads in a studio-sdk package directory."""
+    return sdk_dir / "tsconfig.build.json"
+
+
 STUDIO_SDK_DIR = studio_sdk_dir(WORKSPACE_ROOT)
-TSCONFIG = STUDIO_SDK_DIR / "tsconfig.build.json"
+TSCONFIG = studio_sdk_tsconfig(STUDIO_SDK_DIR)
 # The three PUBLISHED entry points (package.json `exports`): `.`, `./host`,
 # `./testing`. Paths are relative to STUDIO_SDK_DIR (TypeDoc's cwd). The order
 # is the documenting order: a symbol several entry points export is documented

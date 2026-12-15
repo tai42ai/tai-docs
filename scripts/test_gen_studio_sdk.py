@@ -8,7 +8,7 @@ Runnable directly (the pinned TypeDoc toolchain under
 
 Also collectable by pytest.
 
-Four guarantees are asserted:
+Five guarantees are asserted:
 
 1. Checklist coverage — every required public export renders as a heading with a
    signature, and the table-bearing ones (components, interfaces, functions with
@@ -21,6 +21,8 @@ Four guarantees are asserted:
    symbol exported by two entry points is documented under the first one.
 4. Related types — a symbol's Related links include documented types from other
    packages it depends on.
+5. Symlinked checkout — a tai-studio checkout reached through a symlink still
+   yields one module per entry point.
 """
 
 from __future__ import annotations
@@ -169,7 +171,7 @@ def test_typedoc_runs_through_a_symlinked_studio_checkout(tmp_path: Path) -> Non
     """A tai-studio checkout reached through a symlink still yields one module per entry point."""
     real_sdk = tmp_path / "studio-checkout" / "packages" / "studio-sdk"
     (real_sdk / "src").mkdir(parents=True)
-    (real_sdk / config.TSCONFIG.name).write_text(
+    config.studio_sdk_tsconfig(real_sdk).write_text(
         '{"compilerOptions": {"strict": true, "skipLibCheck": true}, "include": ["src"]}\n', encoding="utf-8"
     )
     for entry_point in config.ENTRY_POINTS:
@@ -182,7 +184,7 @@ def test_typedoc_runs_through_a_symlinked_studio_checkout(tmp_path: Path) -> Non
     original_dir = config.STUDIO_SDK_DIR
     original_tsconfig = config.TSCONFIG
     config.STUDIO_SDK_DIR = config.studio_sdk_dir(workspace)
-    config.TSCONFIG = config.STUDIO_SDK_DIR / original_tsconfig.name
+    config.TSCONFIG = config.studio_sdk_tsconfig(config.STUDIO_SDK_DIR)
     try:
         project = collect.run_typedoc()
     finally:
