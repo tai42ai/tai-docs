@@ -1,6 +1,6 @@
 ---
 title: "Sandbox"
-description: "Install one sandbox provider — container-isolated or direct-on-host — and wire the engine, durability, and egress."
+description: "Install one sandbox provider — container-isolated or on the host in namespaces — and wire the engine, durability, and egress."
 icon: "box"
 ---
 
@@ -12,7 +12,7 @@ mode. The consuming agents keep one code path either way.
 | Provider | Package | Engine | Isolation |
 | --- | --- | --- | --- |
 | `sandbox-docker` | `tai42-sandbox-docker` | Docker Engine API over a configured mTLS endpoint | an isolated container per session |
-| `sandbox-local` | `tai42-sandbox-local` | the code runs directly on the host under `SANDBOX_LOCAL_ROOT` | **none** — direct on the host |
+| `sandbox-local` | `tai42-sandbox-local` | the code runs on the host in namespaces of its own, its disks under `SANDBOX_LOCAL_ROOT` | **none** — no container; the namespaces enforce the network tier |
 
 Each provider's full setup — its `<PREFIX>_*` settings and its engine
 contract — lives on its own plugin page under the [Plugins section](/plugins):
@@ -49,14 +49,22 @@ tai plugins install tai42-sandbox-docker
 
 ## Install and wire `sandbox-local`
 
-`sandbox-local` runs the agent's code directly on the host, with no isolation.
+`sandbox-local` runs the agent's code on the host, with no container: each session
+gets a user, network, mount and pid namespace of its own, kept by a small holder
+process, and its network tier is enforced there.
 
 ```bash
 tai plugins install tai42-sandbox-local
 ```
 
-- Name the `sandbox_module`, then set `SANDBOX_LOCAL_ROOT` to the host workspace
-  root. A persistent session lives at `<SANDBOX_LOCAL_ROOT>/<workspace_key>`.
+- Name the `sandbox_module` (`tai42_sandbox_local.provider`), then set
+  `SANDBOX_LOCAL_ROOT` to the host directory the provider keeps everything under. A
+  persistent session's two disks are `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.workspace`
+  and `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.home`.
+- The host needs the namespace tools (util-linux, iproute2, iptables and `pasta`)
+  and must allow unprivileged user namespaces for the server's user: the
+  [plugin page](/plugins/tai42/sandbox-local#host-prerequisites) lists every
+  prerequisite. A create on a host that lacks one is refused, naming it.
 - It provides isolation `none` **only** and rejects a `container` or `vm`
   isolation floor. A deployment that keeps the default
   `sandbox_isolation="container"` must lower the floor to `none` to run under it.
@@ -69,11 +77,13 @@ tai plugins install tai42-sandbox-local
   `docker run --init`, or an init as the entrypoint.
 
 <Warning>
-`sandbox-local` runs the code on the host with no isolation. The code holds the
-credentials the operator injects into the session and, under the default open
-egress, reaches the full host network. Lower `sandbox_isolation` to `none`
-deliberately, and tighten `sandbox_egress` if the workload does not need the
-internet.
+`sandbox-local` runs the code on the host as the server's own user, with no
+container. Its namespaces confine its network tier, its view of the host's
+processes and the provider's directories; the rest of the host's filesystem is in
+its reach. The code holds the credentials the operator injects into the session
+and, under the default open egress, reaches the internet. Lower
+`sandbox_isolation` to `none` deliberately, and tighten `sandbox_egress` if the
+workload does not need the internet.
 </Warning>
 
 <Note>
@@ -84,13 +94,13 @@ value is only recorded in session labels and never pulled. Any well-formed
 own digest, even though it is never used.
 </Note>
 
-### Running `claude_code` direct-on-host
+### Running `claude_code` under `sandbox-local`
 
 Running `claude_code` under `sandbox-local` requires the **operator** to install
 the Claude runtime on the host first — the `claude-agent-sdk` wheel (it bundles
 the Claude Code CLI, no separate Node.js) — because the shipped server image
 stays lean and only the container sandbox carries the runtime out of the box.
-`langchain_deep_agent` needs no extra runtime direct-on-host. Under
+`langchain_deep_agent` needs no extra runtime under `sandbox-local`. Under
 `sandbox-docker` both agents run from the pinned session image with nothing extra
 to install.
 
