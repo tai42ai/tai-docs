@@ -1,0 +1,224 @@
+---
+title: "The jq library"
+description: "Stored jq defs every jq program can call by name: the library files, a state template's own jq file, the one door that installs the files, and the checks that run before anything is written."
+icon: "book"
+---
+
+The **jq library** is a set of stored `.jq` files of top-level `def`s that every jq program
+the platform runs can call by name — a door expression, a preset map, a state binding, a
+[template jq](/concepts/states#template-jq) program. Write a helper once in the library and
+call it from any program instead of repeating it.
+
+## Where the library lives
+
+The library is the `.jq` files the [store](/concepts/storage-and-resources) holds under one
+fixed place, `jq-library/`. Nothing configures it. The place has two parts, each written by
+its own door:
+
+| Stored at | What it holds | Written by |
+|---|---|---|
+| `jq-library/files/<key>.jq` | the library files you upload, each under its own key | [`PUT /api/jq-library/files`](#install-the-library-files) |
+| `jq-library/state-templates/<name>.jq` | the one jq file a state template brings | [`PUT /api/state-templates/{name}`](#a-state-templates-jq-file) |
+
+The general store doors read these files like any other stored text (`tai storage read`,
+`tai templates get`), but they never write them: an upload or a delete through
+`/api/storage*`, `upload-template`, `delete-template` or `delete-template-dir` whose key is
+`jq-library` or lies under it is refused with a `400` that names the two library doors. So
+every file in the library, whether it arrives through one of those doors or a
+[backup restore](#in-a-backup), has passed the library's checks.
+
+Each file is rendered as a stored template before it is read, so a file may include another
+stored text. With no storage provider registered there is no stored library: programs see an
+empty one.
+
+## What a library file holds
+
+A library file is a run of top-level `def`s and nothing else:
+
+```jq
+def events_level_at_least($floor): .level >= $floor;
+def events_raised: events_level_at_least(3);
+```
+
+A program calls a def as it calls any jq function — `.events | map(select(events_raised))`.
+Before a program compiles, the platform puts in front of it only the library defs it can
+reach — the defs it names and, in turn, the defs those call — so a large library costs a
+small program nothing.
+
+The library is checked as one unit, and a file that breaks a rule refuses the whole
+library, naming the file and the def:
+
+- **A def reads only its arguments.** Every def must compile with no `$variable` declared.
+  A def that reads `$declarations`, `$input` or any other outside variable is refused
+  (`$declarations is not defined`); pass the value in as an argument instead —
+  `def tally($declarations): …` called as `tally($declarations)`. The
+  [jq variables](/concepts/jq-variables) a site binds exist at the call, not in the def.
+- **One def per name and arity across the whole library.** Def names are shared by every
+  uploaded file and every state template's file, so two defs with the same name and arity
+  are refused, naming both files. Give each set of defs its own name prefix (`text_…`,
+  `events_…`).
+- **The `tjq_` prefix is reserved.** It names the platform's template programs, so a def
+  whose name begins with `tjq_` is refused.
+- **No cycles, no modules.** Defs that call each other in a cycle are refused (a def may
+  call itself), and so are `import`, `include` and module references (`mod::f`).
+- **A bounded reach.** A def whose calls reach more than 1000 library defs is refused.
+
+## Install the library files
+
+`PUT /api/jq-library/files` makes the uploaded library files exactly the set you send. The
+body maps each file's key — a store key ending in `.jq`, relative to `jq-library/files/` — to
+its text:
+
+```json
+{
+  "files": {
+    "text/words.jq": "def text_shout: ascii_upcase + \"!\";\n",
+    "events/levels.jq": "def events_level_at_least($floor): .level >= $floor;\ndef events_raised: events_level_at_least(3);\n"
+  }
+}
+```
+
+The door checks every key (`400`), then makes one [checked write](#one-write-at-a-time):
+
+1. It reads the stored files and leaves out every file whose text is unchanged.
+2. It builds the library the store would hold — the files you send together with every state
+   template's file — and checks it as one unit. A library that breaks a rule is a `422` naming
+   the file and the def.
+3. Every stored state template's programs compile against that library; a template that no
+   longer compiles is a `422` naming it and its program.
+4. A stored file the set leaves out, and that a stored object names, is a `409` naming the
+   holders.
+5. Only then does it delete each stored file the set leaves out and write each file whose
+   text is new or changed. Every worker drops its loaded library in the same step, so the next
+   program on any worker reads the new one (see
+   [template-cache eviction](/concepts/worker-bus#template-cache-eviction-over-the-bus)).
+
+Nothing is written when any check refuses.
+
+The answer names what changed:
+
+```json
+{"data": {"written": ["events/levels.jq"], "deleted": ["old/helpers.jq"], "kept": 1, "fanout": {…}}}
+```
+
+`written` and `deleted` list keys, `kept` counts the files whose text was unchanged, and
+`fanout` is the per-worker eviction report, `null` when the set changes nothing (then
+nothing is written and no worker drops its library). Because the set is the unit, send every file each
+time: a file missing from the body is deleted. With no storage provider registered the door
+answers `501`.
+
+From the command line, `tai jq-library put --dir <tree>` sends every `*.jq` file under a
+directory, each keyed by its path relative to the directory:
+
+```bash
+tai jq-library put --dir ./jq
+```
+
+## A state template's jq file
+
+A [state template](/concepts/states#templates-and-attachments) can bring its own jq file of
+defs; its programs then call those defs by name. The template and its file install through one
+door, `PUT /api/state-templates/{name}`, with the body:
+
+```json
+{"document": {"kind": "state-template", "name": "counted", "template_jq": {…}}, "jq": "def counted_add($input): …;\n"}
+```
+
+`jq` is optional. The platform stores the file at `jq-library/state-templates/<name>.jq`, so
+its defs join the library and every program can call them, not only the template's own. A
+template program body is then a one-line call that hands the def the variables its site
+binds:
+
+```json
+"template_jq": {
+  "add": {"purpose": "update", "writes": [["items"]], "jq": {"content": "counted_add($input)"}},
+  "at_least": {"purpose": "input", "params": ["min"], "jq": {"content": "counted_at_least($params)"}}
+}
+```
+
+```jq
+def counted_add($input): [{op: "set_by_key", path: ["items"], key_field: "id", value: $input}];
+def counted_at_least($params): ((.items // []) | length) >= $params.min;
+```
+
+The door checks before it writes:
+
+- An existing name without `?replace=true` is a `409`.
+- The file is one [checked write](#one-write-at-a-time): the library with this file in place is
+  built and checked as one unit (`422` naming the file and def), and every other stored state
+  template's programs compile against it (`422` naming the template and its program).
+- The document is validated and its programs compile against that library, so a call to a def
+  the file does not define is a `422` (`counted_add/1 is not defined`).
+
+Nothing is written when any check refuses. Then the file is written, every worker drops its
+loaded library, and the document is stored. A replace without `jq` removes the template's file,
+and is refused while the document still calls the file's defs. `DELETE /api/state-templates/{name}`
+deletes the document and its file together. It is refused while the template is attached
+(`409`), while another library file or another stored state template calls a def the
+template's file defines (`422`), or while a stored object names the file (`409`); nothing is
+deleted then.
+
+`GET /api/state-templates/{name}` answers `{"document": …, "jq": …}`, with `jq` `null` when the
+template has no jq file, so a client that replaces a template can send its file back. In the
+Studio, a template upload takes the document and an optional `.jq` file; a replace with no `.jq`
+file chosen keeps the stored one unless *Remove its jq file* is ticked. From the command line,
+`tai state-templates put <name> --file <document.json> --jq <file.jq>` sends both.
+
+## One write at a time
+
+Every write of the library — `PUT /api/jq-library/files`, `PUT /api/state-templates/{name}`,
+`DELETE /api/state-templates/{name}`, and a backup restore — is one checked write, made under
+one lock that every worker of the fleet shares (the `jq-library`
+[fleet lock](/concepts/worker-bus#operational-knobs)). Two writes sent to two workers at the same
+moment run one after the other, and the second is checked against what the first stored, so
+no write is judged against a library another write is changing at the same time. A write waits for the lock at most
+`TAI_BUS_LOCK_WAIT_SECONDS` (120 by default) and is then refused with a `503` naming the lock.
+
+Under the lock, a write:
+
+1. reads the files stored now and drops each change that leaves a file as it is;
+2. builds the library the changes make and checks it as one unit;
+3. compiles every stored state template's programs against that library — a template whose
+   own file this write changes is compiled by the write itself — and refuses the write when
+   any of them no longer compiles, naming each such template and its program;
+4. refuses to delete a file a stored object names;
+5. deletes the removed files, then writes the new and changed ones, and every worker drops its
+   loaded library once.
+
+Only state templates are checked against the library a write makes. Other stored jq programs —
+hook conditions, route and preset expressions, state bindings, role conditions — are not: a
+write that removes or changes a def one of them calls is accepted, and that program then fails
+loudly each time it runs, with the error naming the missing def, until the def is restored or
+the program changed. A plugin that stores jq programs of its own can have them checked too, by
+registering a [jq library referee](/concepts/storage-and-resources#jq-library-referees).
+
+## In a backup
+
+A backup carries the library in its `jq_library` section as one unit: the uploaded library
+files and every state template with its jq file. They travel together because the library is
+checked only as the whole set of its files. The `storage` section leaves the `jq-library/` place
+out, and a restore refuses a `storage` entry under it.
+
+A restore writes the unit as one [checked write](#one-write-at-a-time): the library of every
+file is built and checked, every archived template's document is validated and its programs
+are compiled against it, and so are the programs of every stored template the restore does not
+install. `overwrite` writes every archived file and template; `skip` writes only those the server
+does not hold. Neither deletes a file or template the archive lacks. A refusal is one section
+error naming what broke — a file and def, or a template and its program — and nothing of the
+unit is written. See [Backup and restore](/operate/backup-and-restore).
+
+## Loading and reloading
+
+Each worker loads the library once, on the first program that needs it, and keeps it until
+a write reaches it: a library write, a write to a stored text a library file includes, or
+`tai templates clear-cache`. A stored library that fails its checks at
+load fails every
+jq program loudly, with the message that names the file and def, until a write repairs it.
+
+## See also
+
+- [jq variables](/concepts/jq-variables) — what each jq site binds, and so what a call can hand a def.
+- [States](/concepts/states#template-jq) — template jq programs and how a program is named.
+- [Storage and resources](/concepts/storage-and-resources) — the store the library files live in.
+- [HTTP API reference](/reference/api/index) — `PUT /api/jq-library/files`.
+- CLI reference — [`tai jq-library`](/reference/cli/jq-library) and [`tai state-templates`](/reference/cli/state-templates).

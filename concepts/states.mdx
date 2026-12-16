@@ -109,6 +109,17 @@ owns:
 }
 ```
 
+A template installs with `PUT /api/state-templates/{name}`, whose body is
+`{"document": <the document above>, "jq": "<the template's jq file>"}` — `jq` is optional
+(`?replace=true` overwrites an existing name). The jq file is the defs the template's programs
+call by name; it joins the [jq library](/concepts/jq-library#a-state-templates-jq-file), is
+checked with it before anything is written, and is deleted with the template.
+`GET /api/state-templates/{name}` answers the same shape, `{"document": …, "jq": …}`, with `jq`
+`null` when the template has no jq file. A plugin writes a template through the states facet,
+`tai42_app.states.put_template(doc, replace=…, jq=…)` and `delete_template(name)`, which run the
+same checks as the doors: `jq=None` stores no file, and a replace without one removes the file the
+template had.
+
 A state template is data and the store is generic: nothing in a template is a use-case
 feature — it is a mechanism any state can reuse. A `name` is a **slug** —
 `^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){0,62}$`, so no leading, trailing, or consecutive hyphens —
@@ -165,6 +176,22 @@ against a subject's record, each declaring a **`purpose`**:
   validated only for **structure** — that it resolves against the fragment — while the
   **write regime** (that a `writes` path lies under a declared-writable regime) is enforced at
   apply by the store guard.
+
+A program body is any jq, and it can call the [jq library](/concepts/jq-library)'s defs by
+name — the template's own jq file among them. A library def reads only its arguments, so a body
+that calls one hands it the variables above (`counted_add($input)`,
+`counted_at_least($params)`); the body is then a one-line call and the logic lives in the
+template's jq file.
+
+A body may also be a stored text, `{"id": "<stored id>"}`, rendered before it runs. A save
+renders and compiles every body — `declarations.check`, each `template_jq.<name>.jq`, each
+`reconcile.orphans|close|resolutions` — and refuses a template whose body does not render or
+compile. The same compile guards the stored texts afterwards: a write of a text a saved
+template's body reads (the body's own id, or a text it includes, extends or imports at any
+depth) recompiles that template with the new text and is refused (`409`, naming the template
+and its sites) when it fails, and a delete of such a text is refused while the template holds
+it. See [Templates are stored resources](/concepts/storage-and-resources#templates-are-stored-resources)
+for the refusal's shape.
 
 A program is named by reference, resolved by one rule wherever a reference is used — an
 evaluate or apply call over HTTP, MCP or the CLI, a binding validated or saved on a door or as
@@ -487,9 +514,10 @@ The preset [validate](/concepts/presets) dry run runs the same checks **without 
 and reports a refused binding as an invalid verdict; a store failure there is a `500` too,
 never an invalid verdict.
 
-In a backup restore the `states` section replays after `storage` (with `access_control` and
-`sub_mcp` between them) and before every section that restores a binding, so the states and templates a restored binding names exist
-by the time its definition is written.
+In a backup restore the state templates restore in the `jq_library` section, and the `states`
+section replays after it and before every section that restores a binding, so the states and
+templates a restored binding names exist by the time its definition is written (see
+[Restore order](/operate/backup-and-restore#restore-order)).
 
 ### The turn subject block
 
@@ -932,8 +960,8 @@ refuses loudly.
 |---|---|
 | `GET /api/state-templates` | list templates |
 | `GET /api/state-templates/{name}` | read a template |
-| `PUT /api/state-templates/{name}` | upload a template (`?replace=`) |
-| `DELETE /api/state-templates/{name}` | delete a template |
+| `PUT /api/state-templates/{name}` | upload a template and its jq file, body `{document, jq?}` (`?replace=`) |
+| `DELETE /api/state-templates/{name}` | delete a template and its jq file |
 | `POST /api/state-retention/prune` | prune expired records |
 
 Errors map to status: `501` when the store's database is unbound (a stable code
@@ -951,7 +979,8 @@ carrying the per-operation reconcile directives),
 (`eval` an input program, `apply` an update program), `erase`,
 `fold`, `writes`, `consumers`, `prune`, and `pending-saves` (`list`, `retry`,
 `discard`). `tai state-templates` manages template
-documents — `list`, `get`, `put`, `delete`. Record commands take
+documents — `list`, `get`, `put` (`--jq <file>` sends the template's jq file beside the
+document), `delete`. Record commands take
 `--target-kind`, `--target-name`, `--kind`, and `--key`; `apply`, `replace`, and
 `merge` read their JSON from `--data` or a `--file`. See the
 [CLI reference](/reference/cli).
