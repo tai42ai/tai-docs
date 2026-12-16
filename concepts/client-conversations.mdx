@@ -118,11 +118,27 @@ something to return. See the [bridge
 reference](/reference/conversation-bridge#route-targets-and-the-tool-programs) for the exprs
 in full.
 
-A `tool` target may also carry a
-[`state_binding`](/concepts/states#a-bindings-subject-and-scope), so the route injects a bound
-state's `input` values into the dispatch and applies its `update` afterward — a binding applies
-to tool targets (a registered preset or a plain tool). An `agent` target takes no binding: a
-route with `target_kind: agent` that carries a `state_binding` is refused at save (`400`).
+A route of any target kind may also carry a
+[`state_binding`](/concepts/states#a-bindings-subject-and-scope): the route injects a bound
+state's values into the turn's input before the turn and applies its updates over the turn's
+value after it ends cleanly. Around a `tool` turn (a registered preset or a plain tool) the
+injections write into the tool's arguments and the updates read the tool's result; a turn that
+parks on an `ask` applies no update while it is parked, and the updates apply once, when the
+resumed run ends. Around the turn of an `agent` or `session` target's session the injections write
+into the session's input `{text, attachments}`, which must still be a valid input after them, and
+the updates read the turn's value: its last answer's structured value where it gave one, else its
+text. An injection or update that fails ends the session's turn failed with the error
+`state_binding_failed`.
+
+A `tool` route maps the run's result to the reply **after** the run has ended. A reply the route
+cannot map resolves the turn as the `error` outcome. The run itself ended cleanly, so the
+binding's updates that apply on its result stand. Its updates flagged `on: "outcome"` are finished
+unmade: the turn landed without the run's reply, so there is no reply outcome to apply them on
+(see [A write on the reply's outcome](/concepts/states#a-write-on-the-replys-outcome)). A resumed
+run's result is mapped the same way when its reply is delivered, and a result the route cannot
+map resolves that turn as the `error` outcome too. A session sends its own replies as its turn
+runs, so on an `agent` or `session` route the updates flagged `on: "outcome"` apply with the first
+delivery status of the turn's replies, and are finished unmade when the turn sent none.
 
 A tool target need not answer in one synchronous step either. Like an agent
 target, its turn can async-park on an `ask` — pausing for a person's answer or
@@ -348,11 +364,16 @@ callback carries the `status` and `successor_id` with no answer text.
 A turn's own outcome is orthogonal: `answered`, `error`, `silent`, `merged`, or `superseded`
 — an `error` answer carries the failing target's own reply when its failure carries one,
 else the route's `reply_texts.error`, else the built-in line, and the platform never puts an
-internal detail into it ([failure replies](/reference/conversation-bridge#failure-replies)); `silent`,
-`merged`, and `superseded` carry no answer text at all, and `merged`/`superseded` name their
-`successor_id`. Delivery is retried
+internal detail into it ([failure replies](/reference/conversation-bridge#failure-replies)), and
+the thread's next turn reads that line as one of the exchanges [the target has not
+seen](#what-the-target-has-not-seen); `silent`, `merged`, and `superseded` carry no answer
+text at all, and `merged`/`superseded` name their `successor_id`. Delivery is retried
 with backoff; a permanently undelivered answer ends `failed` rather than
 disappearing.
+
+Each time a record lands in `provisional` or a terminal outcome, the platform also fires the
+[`conversations_delivery_status_changed`](/concepts/hooks#platform-events) event, so a hook can
+act on how the message ended.
 
 Late failures surface too: a channel can send a `2xx` and then a `failed`
 delivery-status webhook (a message rejected outside WhatsApp's 24-hour service
@@ -437,13 +458,10 @@ and on a multichannel route a due first-contact greeting still runs: it is prepe
 onto the otherwise-silent outcome, so **that** record ends `answered` and is delivered
 carrying the greeting text. A greeting owed on a turn that is then superseded — cancelled by
 a newer message or yielded by the turn body — is never dropped: it is carried to the successor
-turn and leads that turn's reply, on every door. Whether the suppressed inbound is **remembered** turns on
-the target's memory: a target that keeps thread memory — an agent that implements the
-thread-memory append — has it **appended to that memory**, so a later agent turn once
-the thread is back in `agent` mode reads it as prior context; a target with no thread
-memory — a `tool` target, or an agent without the append — skips the step, its
-transcript standing as the record. An append that fails is a loud `error` outcome, never
-a silent drop.
+turn and leads that turn's reply, on every door. The suppressed inbound is not lost to the
+target: once the thread is back in `agent` mode, the first turn the target runs is handed
+everything that happened on the thread without it — see [what the target has not
+seen](#what-the-target-has-not-seen).
 
 Three parties flip the switch:
 
@@ -474,13 +492,8 @@ sent, like a missing capability, with no notice to the end user. It is allowed i
 
 The record is marked `origin: "operator"` (a client turn's record is `origin:
 "client"`): it carries the operator's text as its `answer`, an empty `inbound_text`,
-and names the sending operator. For a target that **keeps thread memory** the text is
-appended to the thread's memory as an `assistant` reply — the same conditional append a
-suppressed inbound takes, mirroring how the agent's own answer enters memory — **before**
-the record is created, so a later agent turn reads the operator's reply as prior context;
-a target with no memory skips it. An append that fails is loud and no record is created.
-Memory stays continuous both ways: a manual-mode inbound the target never answered and the
-operator's own reply both sit in the thread the agent resumes on.
+and names the sending operator. The send writes that record and nothing else; the target
+reads the operator's message at its next turn, with the rest of what it has not seen.
 
 On a linked person's aggregated thread the reply returns to the address they last wrote
 from (a message the platform sent them does not count), or to an explicit `address` that
@@ -488,6 +501,37 @@ must be one of the person's. Sending is the
 door's **write** action — the same grant that creates a route — and an unauthenticated
 caller is refused (`501`), since an operator action must be attributable. See [operator
 messages and control mode](/reference/conversation-bridge#operator-messages-and-control-mode).
+
+### What the target has not seen
+
+A target is not the only one that speaks on a thread. A turn that fails sends the participant
+a failure line the target never wrote; a `manual`-mode message goes unanswered by the target
+or is answered by an operator; a pairing reply or a greeting on its own is the platform's
+line; a message the platform sends outside any turn reaches the participant directly. So a
+target that remembered only its own turns would answer a thread the participant never read
+— a "try again" after a failure line would read as a reply to the target's last answer.
+
+One rule covers every case, for every target: **at the start of each turn, the target is
+handed every exchange on the thread since its own last completed turn that it neither
+produced nor received.** A route moved to another target hands that target the whole thread,
+the old target's turns included. The thread's transcript is the record it is read from — each
+turn's record says which target it ran against and what it did to it (`target_action`). It
+carries what the participant could see and nothing more — a failed turn's internal error
+detail, which only an admin reads, never enters it.
+
+A `tool` target receives the list in the turn block
+as [`turn.unseen`](/reference/conversation-bridge#what-the-target-has-not-seen), oldest first:
+the participant's messages and, for each, what the participant read; it maps it like any other
+payload key. The session of an `agent` or `session` target is **caught up** instead: right
+before its turn on a route's message runs, the session is handed, with its input and oldest
+first, the lines of the address's thread it has not seen — a `user` line for each participant
+message that never reached it (one the route refused, a `manual`-mode message, one another target
+answered) and an `assistant` line for each text the participant read that the session did not
+write (a failure line, an operator's message, a send, another target's answer). Nothing the
+session wrote comes back to it. The message's record names the lines handed under
+`memory_appended`, so no later turn of that session is handed them again. A turn the session is
+not known to have run on the message — one stopped before it ran, or one a lost worker left —
+takes that record back, and the next turn is handed the message and the same lines.
 
 ## Watching a route's conversations
 
@@ -520,7 +564,10 @@ Each transcript record carries its `origin` — `client` for an inbound turn, `o
 for a by-hand reply, `send` for a message the platform sent on its own (a `notify_user`
 send, a question, a notice) — so an operator's messages and the platform's sends read as
 distinct from the target's answers. A send made during a turn carries that turn's
-`turn_message_id`. See [send records](/reference/conversation-bridge#send-records). From
+`turn_message_id`, and so does the record of a reply delivered after a parked run resumed,
+naming the turn that parked. In the admin read a turn's record also says which target it ran against
+(`target_kind`, `target_name`) and what the turn did to it (`target_action`), so a
+`manual`-mode message reads as distinct from a target's deliberate silence. See [send records](/reference/conversation-bridge#send-records). From
 the same Studio screen an operator can also flip the thread's [control
 mode](#control-mode-and-operator-messages) and compose a reply by hand.
 

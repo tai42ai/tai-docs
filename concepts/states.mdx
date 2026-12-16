@@ -66,6 +66,9 @@ subject resolves to:
 - `default_subject_kind` must be one of `subject_kinds`. It is the kind a door's
   **ambient** subject resolves to when no explicit kind is named (see
   [Doors](#doors)).
+- `schema` is any valid, object-rooted JSON Schema (draft 2020-12). It may be a bare
+  `{"type": "object"}` when the state's fields come from attached templates: a template
+  attached at `path: []` merges its properties into that root.
 - `retention_days` is optional: a positive integer, or unset to keep records
   forever.
 - A state `name` matches `^[a-z0-9][a-z0-9_-]*$` — no colon, because the write
@@ -119,6 +122,7 @@ Every section is typed:
 |---|---|
 | `parameters` | `{name: {schema, default?}}` — `default` is absent when the parameter has none (an explicit `null` is a default) |
 | `regimes` | `[{path, regime}]` — `path` is a list of non-empty keys or `"*"` (`[]` is the root); `regime` is `single`, `composing`, or `free` |
+| `reads` | `programs` or `free` (the default) — who may read the record subtree under each attachment; see [Reads](#reads) |
 | `trace` | `{enabled}` — a boolean, `false` when the template declares no switch |
 
 <Frame caption="A state template in the studio, each section shown typed.">
@@ -261,10 +265,11 @@ each must be a valid draft 2020-12 schema whose `$ref`s resolve by the rules abo
 breaking this is refused when it is saved, previewed or seeded.
 
 A consumer may register an **attach validator** on the states facet with
-`register_attach_validator`: given the state name, the template document, the attachment's
-declaration values, and the state's effective schema, it raises loudly to refuse an attach or a
-declarations write — it is consulted before every attach, every declarations write, and every
-template replace (once per live attachment).
+`register_attach_validator`: given the state name, the attachment's path (`[]` is the root), the
+template document, the attachment's declaration values, and the state's effective schema, it
+raises loudly to refuse an attach or a declarations write — it is consulted before every attach,
+every declarations write, and every template replace (once per live attachment, at that
+attachment's own path).
 
 ### Attach reconciliation
 
@@ -339,6 +344,27 @@ When a template's trace switch is enabled, the effective schema admits a `_trace
 object on every write under the attachment, and the platform stamps it (see
 [The audit trail](#the-audit-trail)).
 
+### Reads
+
+A template's `reads` is the read side of the regimes. With `reads: "programs"`, the record
+subtree under each attachment of the template is read only by the template's own `input`
+programs and changed only by its `update` programs. With `free`, the default, nothing limits who
+reads the subtree. The template document and its rendering carry the value; a `free` template
+omits the key.
+
+The rule holds per state, wherever on the state the template sits, and it is checked where a
+door binding meets the state:
+
+- A [binding](#saving-a-binding) on a preset, hook, schedule, or conversation config is refused
+  a custom `jq` input injection or update on a state that holds a `programs` template, or will
+  hold one once the binding's own `templates` are attached. It uses a `template_jq` injection or
+  update instead. The refusal names the state and the templates, for example: `state binding
+  update jq on state 'status' is refused: the state holds the programs template(s) ['utilities'],
+  read and changed only through its template's programs; use a template_jq update`.
+- Attaching a `programs` template, rewriting its attachment's declarations, or replacing the
+  template is refused while a stored door binding holds a custom `jq` slot on that state. The
+  binding being saved in the same request is judged by its new content, not its stored one.
+
 ## Doors
 
 Every door that can write a subject's document deposits one ambient
@@ -349,7 +375,7 @@ an async `ask` and resumed later rejoins the same attribution.
 
 | Door | What it supplies | Explicit subject |
 |---|---|---|
-| **Conversation turn** | door `conversation`; the route's target scope; candidates `{"thread": <thread id>}` always, plus `{"person": <person id>}` on a multichannel target; actor = the turn's attribution user id; the turn id and inbound id | a binding's `subject_expr` reads the `turn.subject` block; a tool takes a `subject` argument |
+| **Conversation turn** | door `conversation`; the route's target scope; candidates `{"thread": <thread id>}` always, plus `{"person": <person id>}` on a multichannel target; actor = the turn's attribution user id; the turn id and inbound id | a tool target's binding may read the `turn.subject` block from its input; on either target kind a binding with no `subject_expr` takes the thread; a tool takes a `subject` argument |
 | **Park → continuation** | the original turn's `StateContext`, stored whole beside the continuation identity and re-deposited when the run resumes | — |
 | **Hook fire** | door `hook`; the declared target and `{kind: key}`; actor = the hook's execution key | a hook's `tool_kwargs` may carry `subject` |
 | **Schedule fire** | door `schedule`; the job's `subject` under its target; actor `null` (the fire is anonymous) | the job's `subject` |
@@ -390,18 +416,47 @@ example) — resolves its subject with
 a jq `subject_expr` and gates itself with an optional jq `scope_expr`. Both mean the same
 on every door and every node:
 
-- **`subject_expr`** is **required** and non-empty, and yields a
+- **`subject_expr`** is optional. When present it is non-empty and yields a
   [subject reference](#subject-references): a full subject object
   `{target_kind, target_name, kind, key}`, a `{kind, key}` object, or a bare **key** string —
   for a bare key the `kind` is the state's declared subject kind; for a key or a `{kind, key}`
-  object the target is the run's ambient target. A `null` result, like a missing or empty
-  `subject_expr`, is refused (`422`), and so is a reference that does not resolve.
+  object the target is the run's ambient target. A present expression yielding `null` is
+  refused (`422`), and so is a reference that does not resolve. When omitted, the binding takes
+  the **omitted** reference: the ambient context's candidate for the state's declared subject
+  kind — on a conversation turn the thread, or the person on a multichannel target. A door with
+  no ambient context (a hook, a schedule, a direct preset run) refuses an omitted subject at run
+  time (`422`).
 - **`scope_expr`** is an optional **boolean** predicate over the run's inputs, evaluated
   first: `false` skips the state for that run — no input injections and no updates; a
   non-boolean is refused loudly; an absent expression means engaged.
+- **`on`**, on each update, says when the update applies: `"result"` (the default) over the
+  run's result once the run ends cleanly, or `"outcome"` once the turn's reply reaches its
+  first delivery outcome, with that outcome set on the program's input as `status` (see
+  [A write on the reply's outcome](#a-write-on-the-replys-outcome)).
 
-When a door dispatches a preset that carries its own binding, the **door's `scope_expr`
-wins** when present, else the preset's. A preset's own binding fires only when that preset
+An `on: "outcome"` update names a `template_jq` program, and a program that declares `params`
+must declare `status` among them: the platform sets `status` to the reply's delivery status, and
+the update's adapter builds every other declared key and leaves `status` out. A binding that flags
+a custom `jq` update with it, or names a program that declares `params` without `status`, is
+refused when it is saved. An outcome update applies on a conversation turn, or on a parked run
+that a conversation turn resumes. At run time the update is refused loudly when the run stages it
+(`OutcomeWriteRefusedError`); the run fails and none of the binding's updates apply — a binding's
+updates apply all or nothing:
+
+| Refusal | Why |
+| --- | --- |
+| The run is not a conversation turn — a hook, a schedule, a direct preset run — or carries no turn id | the run has no reply whose outcome could arrive: `a write on the reply's outcome needs a conversation turn; this run has no reply to deliver (door: <door>)`, with `, no turn` after the door when the turn id is missing |
+| The program's input is not an object | the platform cannot set `status` on it |
+| The program's input already carries `status` — an adapter that writes it | `status` is the platform's key for the outcome |
+| The program declares `params` but not `status` | the platform could not hand the outcome to it |
+| The input does not match the program's declared params, `status` counted as present | the input is complete only at the outcome, so it carries every other declared param and nothing undeclared |
+
+The expressions read the **run input**: the tool's arguments on a preset, hook, schedule or
+tool-route door; the session's input `{text, attachments}` on an agent or session route; the
+agent's run-tool input on a hook, preset or schedule over an agent.
+
+When a door dispatches a preset that carries its own binding, the **door's `scope_expr` and
+`subject_expr` win** when present, else the preset's. A preset's own binding fires only when that preset
 is the **outermost** dispatch; called as a sub-tool of another dispatch, its binding is a
 no-op.
 
@@ -470,7 +525,7 @@ reference.
 
 ## The builtin tools
 
-Four LLM-facing tools read and write the calling subject's document. Each resolves
+Five LLM-facing tools read and write the calling subject's document. Each resolves
 its subject from the ambient context, or from an explicit `subject` argument
 (`{target_kind, target_name, kind, key}`, or `{kind, key}` with the target taken
 from the context), by the same rule as a binding (see
@@ -483,9 +538,10 @@ state, kind, and door.
 | `state_replace(state, data, subject=None)` | replace the whole document |
 | `state_merge(state, patch, subject=None)` | shallow top-level merge of a patch |
 | `state_apply(state, ops, subject=None, op_id=None)` | apply a batch of path operations |
+| `state_apply_program(state, program, input=None, subject=None, op_id=None)` | apply the batch an `update` [template jq](#template-jq) program computes, with `input` bound as `$input`; the same rule and refusals as the record-level [HTTP door](#template-jq-1) |
 
 The tools supply only the consumer half of a write's provenance (their tool name,
-run, and — for `state_apply` — the idempotency `op_id`); the door, actor, and turn
+run, and — for `state_apply` and `state_apply_program` — the idempotency `op_id`; `state_apply_program` also records its program's name); the door, actor, and turn
 id are stamped by the platform, never derived by the tool.
 
 ## The audit trail
@@ -540,7 +596,7 @@ staged nothing and deferred nothing writes no save.
 `discard` drops the staging. A unit left open when its scope ends is discarded at
 teardown and the discard is logged.
 
-A committed or discarded unit refuses any further stage, savepoint, commit, discard, or
+A committed or discarded unit refuses any further stage, commit, discard, or
 deferred call with `StateUnitClosedError` (a `RuntimeError`).
 
 `defer_call(tool, arguments, *, run_id=None)` queues a tool call to run after the save's
@@ -548,13 +604,23 @@ records apply. The arguments must be plain JSON and the tool must exist, or the 
 at once with `DeferredCallRefusedError`. The call runs later under the identity, run attribution,
 state context, and trace the caller had when it deferred it, as an outermost tool dispatch (so
 authorization, retry policy, run recording, and tracing all apply), with the idempotency key
-`<save id>:<index>` in its extras under `tai42/idempotency_key`. A discarded unit, or a
-savepoint rolled back, drops the calls it deferred.
+`<save id>:<index>` in its extras under `tai42/idempotency_key`. A discarded unit drops the
+calls it deferred.
 
-A **savepoint** nests inside a unit: writes staged in the child scope are kept on a
-clean exit and dropped on an exception, rolling back only the child's writes and
-never the parent's. Savepoints nest to any depth, so a nested run rolls back its own
-writes within the enclosing unit.
+`stage(writes, *, on_outcome=())` also takes the writes to hold for the reply: each write in
+`on_outcome` is validated as a staged write is but neither projected nor applied. The unit holds
+it, and `commit` stores it in the same transaction as the pending save, to be applied when the
+turn's reply reaches its first delivery outcome (see
+[A write on the reply's outcome](#a-write-on-the-replys-outcome)). One `stage` call is all or
+nothing: a refused write, staged or held, leaves nothing of the call staged or held. `writes`
+may be empty when a call only holds. Each held write names an
+`update`-purpose template-jq program and carries an input object without the `status` key, which
+the platform sets. `defer_call_on_outcome(tool, arguments, *, run_id=None)` captures a call the
+same way `defer_call` does, to run when the reply reaches that outcome with the delivery status in
+its arguments under `status`; arguments that already carry `status` are refused. A held write and
+a held call are refused with `OutcomeWriteRefusedError` off a conversation turn. `commit` also returns the number of writes
+and calls it holds this way (`outcome_writes`, `outcome_calls`). A discarded unit drops them
+with the staging.
 
 The unit of work is a programmatic facet API for in-process consumers; it has no HTTP
 route.
@@ -580,7 +646,9 @@ reply, and every reader of its subjects waits for it, so a participant's next me
 own previous turn.
 
 **Who writes one.** A unit of work's commit, a door binding's updates on a tool call, and a
-parked run's deferred binding updates each write one pending save.
+parked run's deferred binding updates each write one pending save. The
+[writes a turn holds for its reply's outcome](#a-write-on-the-replys-outcome) are a pending save
+of their own, written by the same commit and applied once the reply lands.
 
 **Applying.** On the serving loop the save is applied in its own task right after the commit
 returns. Off it — a backend whose jobs run on their own loop, such as Celery — the records are
@@ -629,27 +697,117 @@ The scans over a whole state treat a held save in one of two ways:
 | `list_subjects`, `search`, `stats`, retention prune, attach, updating an attachment's declarations | skipped: the scan serves the committed records, logs a WARNING, and names the held saves in its `held` field |
 | re-declare (`PUT /api/states/{name}`) | counted: the held saves' records count as present, so a re-declare that would invalidate one, or remove a subject kind one writes, is refused (`409`, naming the saves); any other re-declare is accepted and names the held saves in `held` |
 
-A widening re-declare followed by a retry therefore repairs a save that failed on the
+A save [awaiting its reply's outcome](#a-write-on-the-replys-outcome), or held behind one, is
+waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that; a
+parked save holds no scan.
+
+A widening re-declare followed by a retry repairs a save that failed on the
 declaration. A tool rename is refused while any save is outstanding under the tool — pending,
-still running its deferred calls, or failed — and the refusal names each one. The sweep applies
-a pending save; a failed one needs a retry or a discard. The rename preview lists the same saves
+still running its deferred calls, failed, awaiting its reply's outcome, or parked — and the
+refusal names each one. The sweep applies a pending save; a failed one needs a retry or a
+discard, and a parked one waits for its turn's reply or a discard. The rename preview lists the same saves
 and applies nothing.
 
 ### Retry and discard
 
 | Method & path | Purpose |
 |---|---|
-| `GET /api/state-pending-saves` | list outstanding saves, newest first (`?status=` `outstanding` or `failed`, `?page_size=`, `?cursor=`), with the totals of outstanding and failed saves |
+| `GET /api/state-pending-saves` | list outstanding saves, newest first (`?status=` `outstanding`, `failed`, `awaiting_outcome` or `parked`, `?page_size=`, `?cursor=`), with the totals of outstanding, failed, `awaiting_outcome` and `parked` saves |
 | `POST /api/state-pending-saves/{id}/retry` | retry a failed save: its attempts reset and its records apply at once; answers its status after the records phase |
-| `DELETE /api/state-pending-saves/{id}` | discard a failed save: its writes and calls are never applied and its subjects are released |
+| `DELETE /api/state-pending-saves/{id}` | discard a failed save, or a write set held for its turn's reply (`awaiting_outcome` or `parked`): its writes and calls are never applied and its subjects are released |
 
-Only a failed save can be retried or discarded (`409` otherwise). A listed save carries its
-status (`pending`, `calls`, `running`, or `failed`), run, states, subjects, the calls it runs
-(kind and target), attempts, last error, failed phase, and times — never its record data or
+Only a failed save can be retried. Retrying any other save answers `409`, and a held one says
+why: `pending save {id} holds writes awaiting a reply's outcome; it is not failed`, or `pending
+save {id} holds writes of a parked turn; it is not failed`. A failed, `awaiting_outcome` or
+`parked` save can be discarded (`409` otherwise); an id that is gone answers `404`. A listed save
+carries its status (`pending`, `calls`, `running`, `failed`, `awaiting_outcome`, or `parked`), the
+delivery status a held save was released with (`landed_status`, null otherwise), run, states,
+subjects, the calls it runs (kind and target), attempts, last error, failed phase, and times
+(`created_at`, `failed_at`) — never its record data or
 call arguments. A discard is logged at WARNING with the principal who made it and writes an
 operator notification. The same three operations are MCP tools, and `tai states pending-saves
 list|retry|discard` on the command line (`discard` requires `--yes`). The
 [Studio's States screen](/studio/screens#states) shows them in its Pending saves card.
+
+### A write on the reply's outcome
+
+A binding update flagged `on: "outcome"` (see
+[A binding's subject and scope](#a-bindings-subject-and-scope)), and a write or call a unit of
+work holds the same way (`stage`'s `on_outcome`, `defer_call_on_outcome`, see
+[Unit of work](#unit-of-work)), is applied when the turn's reply reaches its **first announced
+delivery status** — `provisional` (the medium accepted it), `delivered`, `failed` (the medium
+refused it), or `silent` (a designed silence) — the same landings that fire the
+[`conversations_delivery_status_changed`](/concepts/hooks#platform-events) event. Once a status is
+recorded on the held writes, a later status of the same reply (a `delivered` after a
+`provisional`) changes nothing; a consumer that acts on every receipt uses a hook on that event.
+`outcome_unknown` is never handed to a held write: it belongs to a send record (a message sent
+apart from a turn's reply, by the run inside its turn or by an operator), never to a turn's reply
+record, and a send record settles nothing.
+
+**What it writes.** The update's subject and program are resolved in the turn, as for any update;
+its program's input carries one more key, `status`, the delivery status the reply landed in (a
+held call gets the same key in its arguments). Nothing of it is projected or applied while the
+run lasts, so a later step of the run does not read it.
+
+**Where it is held.** The unit commit stores the held writes and calls in the same transaction as
+the turn's pending save, as a pending save of their own in the status `awaiting_outcome`, keyed by
+the turn id. That save holds its subjects: each held write's subject, and the turn's own
+candidate subjects (its thread, and its person on a multichannel target). Every other turn's work
+on them waits for it as for any pending save: a turn, tool call, hook or schedule fire on those
+subjects waits at its start, and a read waits, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`.
+A wait that runs out raises `StatePendingSaveTimeoutError` (`503`) naming the held save, for
+example `subject agent/assistant/thread/t-001 still has pending save 42 after 30.0s`. Inside its own turn the save
+holds nothing: the turn's later steps and reads run without waiting for it. The held writes and
+calls are stored when the unit of work that holds them commits; once stored, they are released on
+the reply's first status, or finished unmade when the turn lands without its reply (below).
+
+**Applying.** The landing of the turn's reply record first records the status on the held
+writes and calls, then releases each held set — one per unit of work the turn committed, plus
+the sets moved in from a park — as its own ordinary pending save, in the order they were held, each
+applying on its own under the identity, attribution, state context, and trace the turn had: per-subject order, readers wait, retries, failures and
+their [holds](#held-subjects) as above. Each held write carries an `op_id` (one is stamped when the
+update supplies none), so a write applied twice — a re-driven turn, a crash between applying and
+clearing — lands once. A held write whose status is recorded but not yet applied is applied by
+the [sweep](#pending-saves).
+
+**A turn that lands without its reply.** A turn that ends as the `error` outcome, or whose
+message is merged into or superseded by a later turn, never delivers the run's reply: its held
+writes and calls are finished **unmade** — deleted, never applied — and counted in
+`tai42_state_outbox_outcome_unmade_total`.
+
+**A turn that parks.** A turn whose run parks on an `ask` lands with its reply still pending. Its
+held writes then turn `parked`: a parked save holds nothing up, so reads of its subjects see the
+record without it and a newer save on them applies past it. The writes wait for the reply of the
+resumed run, which settles them by how the run is resumed:
+
+| Resume | What happens to the parked writes |
+|---|---|
+| Driven with no receiver waiting for the outcome (an answer given at the answer door, an expiry, a redelivery) | the run resumes under the parked turn's own context; writes it holds join the same turn, and the completion that delivers its reply settles them all |
+| Driven with no receiver, and the run parks again | they stay parked, with what the drive held |
+| Adopted by a later turn that receives the run's outcome | once the park's continuation record is cleared they move to that turn, still parked, holding that turn's subjects as well, and that turn's reply settles them |
+| Adopted by a caller that is not a conversation turn | finished unmade: no reply record lands whose status could apply them |
+| The run is taken down or killed | finished unmade |
+
+A parked save is re-armed as `awaiting_outcome` when the turn that carries it commits its unit of
+work (re-armed after that commit's own save, so it applies after it) and when its reply record is
+about to be sent; from then on it holds its subjects as above.
+
+**Waiting for the outcome.** A held save whose reply has not landed is listed with the status
+`awaiting_outcome` or `parked` (see [Retry and discard](#retry-and-discard)); an operator lists
+the parked ones with `?status=parked`, and the list's `parked` total counts them. A held save is
+not failed, so a retry answers `409`; a discard drops it.
+
+**When settling fails.** What a failed settle does depends on where it runs:
+
+| Where | On failure |
+|---|---|
+| The landing of the turn's reply record (release, park or finish unmade), the re-arm when the reply record is about to be sent, and the park of a receiver-less resume that parks again | logged at ERROR with the turn id, counted in `tai42_state_outbox_outcome_release_failures_total`, and the step goes on: the writes stay as they were |
+| The move to the adopting turn, or the unmade finish, when a live receiver resolves the park | counted and raised to the receiver: its turn lands without the reply, and the park turn's writes stay as they were |
+| The unmade finish when the run is taken down or killed | counted and raised: the kill fails, its record stands, and it is delivered again |
+| The re-arm when the turn commits its unit of work | the commit fails and nothing of it is written; not counted in `tai42_state_outbox_outcome_release_failures_total` |
+
+Writes a failed settle leaves held stay listed under [Retry and discard](#retry-and-discard),
+and every wait on their subjects names them; an operator discards one that nothing will settle.
 
 ## Checking records
 
