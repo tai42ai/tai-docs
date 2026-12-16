@@ -118,23 +118,27 @@ something to return. See the [bridge
 reference](/reference/conversation-bridge#route-targets-and-the-tool-programs) for the exprs
 in full.
 
-A route of either kind may also carry a
+A route of any target kind may also carry a
 [`state_binding`](/concepts/states#a-bindings-subject-and-scope): the route injects a bound
-state's values into the run before it starts and applies its updates after it ends cleanly.
-Around a `tool` turn (a registered preset or a plain tool) the injections write into the tool's
-arguments and the updates read the tool's result. Around an `agent` turn the injections write into
-the agent's run input — the same fields the agent's run tool takes — and the updates read the value
-the agent run returns. A turn that parks on an `ask` applies no update while it is parked; the
-updates apply once, when the resumed run ends.
+state's values into the turn's input before the turn and applies its updates over the turn's
+value after it ends cleanly. Around a `tool` turn (a registered preset or a plain tool) the
+injections write into the tool's arguments and the updates read the tool's result; a turn that
+parks on an `ask` applies no update while it is parked, and the updates apply once, when the
+resumed run ends. Around the turn of an `agent` or `session` target's session the injections write
+into the session's input `{text, attachments}`, which must still be a valid input after them, and
+the updates read the turn's value: its last answer's structured value where it gave one, else its
+text. An injection or update that fails ends the session's turn failed with the error
+`state_binding_failed`.
 
-The route maps the run's result to the reply **after** the run has ended. A reply the route
-cannot map — or, on an `agent` route with no `reply_expr`, an empty answer — resolves the turn
-as the `error` outcome. The run itself ended cleanly, so the binding's updates that apply on its
-result stand. Its updates flagged `on: "outcome"` are finished unmade: the turn landed without
-the run's reply, so there is no reply outcome to apply them on (see
-[A write on the reply's outcome](/concepts/states#a-write-on-the-replys-outcome)). A resumed
+A `tool` route maps the run's result to the reply **after** the run has ended. A reply the route
+cannot map resolves the turn as the `error` outcome. The run itself ended cleanly, so the
+binding's updates that apply on its result stand. Its updates flagged `on: "outcome"` are finished
+unmade: the turn landed without the run's reply, so there is no reply outcome to apply them on
+(see [A write on the reply's outcome](/concepts/states#a-write-on-the-replys-outcome)). A resumed
 run's result is mapped the same way when its reply is delivered, and a result the route cannot
-map resolves that turn as the `error` outcome too.
+map resolves that turn as the `error` outcome too. A session sends its own replies as its turn
+runs, so on an `agent` or `session` route the updates flagged `on: "outcome"` apply with the first
+delivery status of the turn's replies, and are finished unmade when the turn sent none.
 
 A tool target need not answer in one synchronous step either. Like an agent
 target, its turn can async-park on an `ask` — pausing for a person's answer or
@@ -511,18 +515,23 @@ One rule covers every case, for every target: **at the start of each turn, the t
 handed every exchange on the thread since its own last completed turn that it neither
 produced nor received.** A route moved to another target hands that target the whole thread,
 the old target's turns included. The thread's transcript is the record it is read from — each
-turn's record says which target it ran against and what it did to it (`target_action`) — and
-the list arrives in the turn block
+turn's record says which target it ran against and what it did to it (`target_action`). It
+carries what the participant could see and nothing more — a failed turn's internal error
+detail, which only an admin reads, never enters it.
+
+A `tool` target receives the list in the turn block
 as [`turn.unseen`](/reference/conversation-bridge#what-the-target-has-not-seen), oldest first:
-the participant's messages and, for each, what the participant read. It carries what the
-participant could see and nothing more — a failed turn's internal error detail, which only an
-admin reads, never enters it. A `tool` target maps it like any other payload key; an agent
-that keeps thread memory also gets the list appended to that memory before its run, so it
-reads the handoff, the operator's replies, and any failure line as prior context — each
-exchange once, since the turn that appends them records which lines it appended
-(`memory_appended`) and a later turn appends only what no earlier turn of the same target
-recorded. An append that fails is a loud `error` outcome, never a
-silent drop, and the next turn tries again.
+the participant's messages and, for each, what the participant read; it maps it like any other
+payload key. The session of an `agent` or `session` target is **caught up** instead: right
+before its turn on a route's message runs, the session is handed, with its input and oldest
+first, the lines of the address's thread it has not seen — a `user` line for each participant
+message that never reached it (one the route refused, a `manual`-mode message, one another target
+answered) and an `assistant` line for each text the participant read that the session did not
+write (a failure line, an operator's message, a send, another target's answer). Nothing the
+session wrote comes back to it. The message's record names the lines handed under
+`memory_appended`, so no later turn of that session is handed them again. A turn the session is
+not known to have run on the message — one stopped before it ran, or one a lost worker left —
+takes that record back, and the next turn is handed the message and the same lines.
 
 ## Watching a route's conversations
 

@@ -232,11 +232,11 @@ the participant actually read rather than only its own last reply:
     {
       "id": "<record message_id>",
       "origin": "client",
-      "target_action": "started",
+      "target_action": "none",
       "target_kind": "agent",
       "target_name": "<the target>",
       "inbound": { "id": "<inbound id>", "kind": "message", "source": "<source>", "text": "<the participant's message>" },
-      "outcome": { "status": "error", "answer": "Sorry, something went wrong handling your message. Please try again.", "parts": null }
+      "outcome": { "status": "error", "answer": "This line is not available right now.", "parts": null }
     },
     {
       "id": "<record message_id>",
@@ -294,25 +294,24 @@ reached, and a `WARNING` names the route and the thread; the turn itself runs, a
 completes it is where the next list starts. A read that fails (the store is unreachable) ends
 the turn as a client-safe `error` outcome.
 
-Every target reads the list in `turn.unseen` — through `start_expr` as `.turn.unseen`,
+A `tool` target reads the list in `turn.unseen` — through `start_expr` as `.turn.unseen`,
 through `reply_expr` as `$turn.unseen`, or in the fixed `turn` kwarg. A reply delivered late
 (a parked run resumed out of band) is mapped with the same block, its list read at delivery
 time; that read is for the reply's mapping only: the target is handed what landed while its
-run was parked at its next turn. An **agent that keeps thread memory** — one that implements the contract's
-[`append_thread_messages`](/reference/python-sdk/contract-agent) — also gets the entries in
-that memory: before its run the bridge appends them once, in order, the participant's text as
-a `user` message for each entry whose turn neither started nor resumed the target, and each
-line the participant read as an `assistant` message. A failed turn that started the target adds
-only its `assistant` line, since the agent received the message as its run's input; a `taken`
-turn that delivered the target's own answer adds only its `user` line, since that answer is the
-target's own output. The turn that appends them records which lines it appended
-(`memory_appended`); a later turn appends only what no earlier turn of the same target
-recorded, so a turn that fails, is refused or is cancelled after its catch-up never makes the
-next turn append the same lines again, while the `turn.unseen` list itself still lists them.
-An append that fails ends the turn as a client-safe `error` outcome, never a silent drop, and
-records nothing; the next turn lists the same entries and appends them again. A failure to
-record the appended lines after the append ends the turn the same way, and the next turn
-appends those lines a second time.
+run was parked at its next turn.
+
+An `agent` or `session` target's session is **caught up** with the same read instead, for
+itself (`target_kind` `session`, `target_name` its id) on the thread of the address the message
+came from: right before its turn on a route's message runs, the session is handed with its input,
+oldest first, a `user` line with the participant's text for each entry whose turn did not start
+or resume the session, and an `assistant` line for each text the participant read that the
+session did not write. The session's own replies and asks are its own output, never handed
+back. The message's record names the lines handed under
+`memory_appended`; a later turn of the session is handed only what no earlier handing to it
+named, while `turn.unseen` itself still lists them. A turn the session is not known to have run
+on the message — one stopped before it ran, or one a lost worker left — has that record taken
+back, so the next turn is handed the message and the same lines. An input from any other door
+than a route has no thread and is handed none.
 
 ### Example: a Babelfish flow preset as a tool target
 
@@ -789,11 +788,11 @@ admin read only — what the turn did to the route's target:
 
 | Value | Meaning |
 | --- | --- |
-| `started` | The turn started the target's run with its message, whether or not the run completed. A tool dispatch the tool's own authorization refused counts as started and ends `error`. |
+| `started` | The turn started the target's run with its message, whether or not the run completed, or the session that took the message ran its turn on it. A tool dispatch the tool's own authorization refused counts as started and ends `error`. |
 | `resumed` | The turn's message resumed the target's parked run as its answer. |
 | `taken` | The turn delivered an outcome the target had already settled; the target received nothing of the turn. |
 | `none` | The turn ran without the target: a `manual`-mode turn, a pairing turn, a greeting-only turn, a turn refused or failed before the target was started, a turn shed at intake, a turn that only cancelled. |
-| `null` | A record that is not a turn (an operator's message, a send, the record of a reply delivered after a parked run resumed), a stranded turn the platform failed, or an `agent` turn cancelled by a newer message: what the target did is not known. A `tool` turn cancelled by a newer message records `started` when its tool had been started, `none` when it had not. |
+| `null` | A record that is not a turn (an operator's message, a send, the record of a reply delivered after a parked run resumed), a stranded turn the platform failed, or an `agent` or `session` turn cancelled by a newer message before a session took its message: what the target did is not known. A `tool` turn cancelled by a newer message records `started` when its tool had been started, `none` when it had not. |
 
 It is what tells a `manual`-mode message from a target's deliberate silence, both of which
 end `silent`, and what [`turn.unseen`](#what-the-target-has-not-seen) reads to find the
@@ -801,9 +800,11 @@ target's last completed turn. Three more facts of the turn are in the admin read
 
 | Field | Meaning |
 | --- | --- |
-| `target_kind`, `target_name` | The target the turn ran against: the route's target when a turn ran, and the parked turn's target on the record of a reply delivered after a parked run resumed. `null` on a record no turn ran for: a message no turn has run yet, a stranded turn the platform failed, an operator's message, a send, a turn cancelled by a newer message before it ran. |
+| `target_kind`, `target_name` | The target the turn ran against: the route's target when a turn ran, and the parked turn's target on the record of a reply delivered after a parked run resumed. On an `agent` or `session` route the record of a message a session took names that session (`target_kind` `session`, `target_name` its id), and so does every reply and ask of that session. `null` on a record no turn ran for: a message no turn has run yet, a stranded turn the platform failed, an operator's message, a send, a turn cancelled by a newer message before it ran. |
 | `unseen_pending` | The ids of the messages the turn's [`turn.unseen`](#what-the-target-has-not-seen) read listed as still pending; the next turn of the same target lists them again as they stand then. `[]` when the read left nothing pending; `null` on a record that is not a turn (the record of a late reply among them) and when the turn made no read (a `manual`-mode turn, a read that failed). |
-| `memory_appended` | The lines the turn appended to the thread memory of an agent that keeps one: the target whose memory received them (`target_kind`, `target_name`) and, under `lines`, each record's `message_id` mapped to the roles appended for it (`user`, `assistant`). `null` when the turn appended nothing (an agent owed nothing, a turn that did not reach the catch-up, a `tool` target, an agent without thread memory, every record that is not a turn). | A record whose inbound message brought an
+| `memory_appended` | The thread lines the turn handed to the session that took its message: that session (`target_kind`, `target_name`) and, under `lines`, each record's `message_id` mapped to the roles handed for it (`user`, `assistant`). `null` when the turn handed none (a session owed nothing, a turn not handed to a session, a `tool` target, every record that is not a turn). |
+
+A record whose inbound message brought an
 [ask-less form](/concepts/notifications#ask-less-forms) submission also publishes the
 structured object as **`inbound_form`**, in both projections, beside the rendered
 `inbound_text` that stays the message every consumer reads.
@@ -1212,10 +1213,10 @@ and leads that turn's reply, on every door.
 A turn that runs without the target records `target_action: "none"`, and the target is told of
 it at its next turn: the suppressed inbound, and any line the participant read in its place,
 reach the first turn the target runs as [`turn.unseen`](#what-the-target-has-not-seen)
-entries, in order — the same for a `tool` target and an agent. An agent that keeps thread
-memory also gets them appended to that memory before that run, so it reads them as prior
-context, each exchange once: the turn that appends them marks its record so no later turn
-appends them again. An [operator send](#operator-send) reaches the target the same way.
+entries, in order — the same for a `tool` target and an agent. An `agent` or `session`
+target's session is [caught up](#what-the-target-has-not-seen) with them before that turn, each
+exchange once: the turn that hands them marks its record so no later turn hands them again. An
+[operator send](#operator-send) reaches the target the same way.
 
 **Read** — `GET …/thread/mode?thread_id=` returns `{mode, source}`: `source` is
 `thread` when a per-thread override is set, `route` when the answer is the route's
@@ -1266,9 +1267,8 @@ The record is `origin: "operator"`: it carries the text as its `answer`, an empt
 `inbound_text`, never an `inbound_form` (an operator answers, it does not submit),
 and names the sending operator in `caller_principal`. The send writes that record and
 nothing else: the target reads the message at its next turn as a
-[`turn.unseen`](#what-the-target-has-not-seen) entry, and an agent that keeps thread memory
-gets it appended to that memory as an `assistant` message before that run, once, whatever
-that run's ending. The write runs
+[`turn.unseen`](#what-the-target-has-not-seen) entry, and an `agent` or `session` target's
+session is handed it as an `assistant` line before its next turn on the thread, once. The write runs
 under the thread's **per-thread FIFO** — the same lock in-flight turns take — so the send
 waits behind an in-flight turn on that thread and never interleaves its writes; a full queue
 is a loud, retriable `503`.

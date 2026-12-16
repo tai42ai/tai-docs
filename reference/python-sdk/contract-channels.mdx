@@ -23,9 +23,10 @@ medium assigned the send (empty when the medium exposes none), never a bool.
 Before either send, ``resolve_address`` gives the `ChannelAddress` the
 channel would send to, or raises `ChannelAddressError`.
 
-When the platform takes a delivered question down by a path that is not the channel's own
-forwarded reply, it hands the channel a `ChannelWithdrawal` through the channel's
-optional ``withdraw`` member, so the channel releases what it kept for that question.
+When a delivered question ends by a path that is not the channel's own forwarded reply, the
+platform hands the channel a `ChannelSettlement` through the channel's optional
+``settle`` member, so the channel releases what it kept for that question and settles what its
+medium shows of it.
 
 A channel whose medium limits free-form replies to a window after the client's last message
 reports that window as a `ReplyWindow` through its optional ``reply_window`` member.
@@ -220,24 +221,33 @@ on ``False``. It is fire-and-forget, carries no reply, and raises
 `ChannelDeliveryError` ONLY on a genuine send failure the caller logs, never
 for a transient it can ignore.
 
-A channel that keeps something per delivered question MAY also declare one OPTIONAL
-method, ``async def withdraw(self, withdrawal: ChannelWithdrawal) -> None`` — the same
-documented-member convention, NOT a Protocol method, read defensively with
-``getattr(channel, "withdraw", None)``. The platform calls it when it takes a delivered
-question down by a path that is not the channel's own forwarded reply (a cancel, an erase
-of the question's thread, route or person, an expiry). The channel releases EVERYTHING it
-reserved or cached for ``withdrawal.interaction_id`` at delivery — the per-address pending
-correlation and any per-interaction sidecar — resolving the address from
-``withdrawal.recipient`` and ``withdrawal.sender_identity`` exactly as its ``deliver``
-resolved ``delivery.recipient`` and ``delivery.sender_identity``. It
-MUST compare the stored interaction id and never drop a hold another ask now has on the
-same address. It MUST be idempotent and a no-op when nothing is held (expired, already
-forwarded, never reserved — a link-answered format reserves nothing). It touches no
-message on the medium: the question already sent stays where it is, and a late reply to
-it takes the inbound answer ladder's no-longer-pending path. It raises
-`ChannelDeliveryError` (``retryable=True`` for a transient store fault) only on a
-fault, never for "nothing to release". A channel that keeps nothing withdrawable omits the
-member (absent = nothing to release).
+A channel that keeps something per delivered question, or whose medium shows a question's state,
+MAY also declare one OPTIONAL method, ``async def settle(self, settlement: ChannelSettlement) ->
+None`` — the same documented-member convention, NOT a Protocol method, read defensively with
+``getattr(channel, "settle", None)``. The platform calls it for every end of a delivered
+question before the question's ``timeout_at`` that is not the channel's own forwarded reply — an
+answer at another door or at the question's own page, a cancel, a withdrawal, an erase of the
+question's thread, route or person — with ``settlement.end`` naming the end, ``answered`` or
+``withdrawn``, and ``settlement.timeout_at`` the question's deadline, the clock everything the
+channel keeps or writes for the question lapses with. The platform records what it owes in the
+write that ends the question and, once the delivery that reserved it has returned, calls until
+the channel accepted the call or the deadline passed, so the call MUST be idempotent and a no-op
+when nothing is held (already forwarded, settled, never reserved). A delivery that never returns
+— its worker lost inside the send — is never settled: what it reserved lapses with the
+question's ``timeout_at``. The channel releases EVERYTHING it reserved or cached for
+``settlement.interaction_id`` at delivery — the per-address pending correlation, any
+per-interaction sidecar or record — resolving the address from ``settlement.recipient`` and
+``settlement.sender_identity`` exactly as its ``deliver`` resolved ``delivery.recipient`` and
+``delivery.sender_identity``, and settles what its medium shows of the
+question. It MUST compare the stored interaction id and never drop a hold another ask now has on
+the same address. What a channel keeps for a delivered question lapses with the question's
+``timeout_at``, within the second (a hold is reserved for the whole seconds left, rounded up),
+so an expiry is each side's own clock: at or past the deadline nothing is owed and nothing is
+called. It touches no message already sent on the medium: the question sent stays where it is,
+and a late reply to it takes the inbound answer ladder's no-longer-pending path. It raises
+`ChannelDeliveryError` (``retryable=True`` for a transient store fault) only on a fault,
+never for "nothing to release". A channel that keeps nothing and shows nothing of a question
+omits the member.
 
 A channel whose medium allows a free-form reply only within a window after the client's
 last message MAY also declare one OPTIONAL method, ``async def reply_window(self, *,
@@ -400,8 +410,12 @@ class ChannelDelivery(BaseModel)
 
 One question handed to a channel for out-of-band delivery.
 
-``callback_url`` is the public ``/api/interactions/callback/{ticket}``
-answer sink; the channel arranges for the human's reply to reach it.
+``callback_url`` is where the human answers. For every format but
+``external`` it is the public ``/api/interactions/callback/{ticket}``
+answer sink, and the channel arranges for the human's reply to reach it.
+For ``external`` it is the page the human visits: the ask's own link,
+the callback URL itself for an ask with no link of its own, or the page
+of a session's question cards for a session's ask sent as a link.
 ``recipient`` is the OPTIONAL caller-requested address (chat id, phone
 number, ...): the channel plugin validates it against its operator-set
 allowlist and refuses to send to an unlisted address; when omitted the
@@ -592,6 +606,34 @@ channel — never silently downgraded.
 | `wording` | `Wording \| None` |
 
 
+## ChannelSettlement
+
+`tai42_contract.channels.settlement.ChannelSettlement`
+
+```python
+class ChannelSettlement(BaseModel)
+```
+
+One delivered question that ended: release what the channel kept for it and settle what its medium shows.
+
+``interaction_id``, ``recipient``, ``sender_identity`` and ``timeout_at`` are the facts the
+channel was handed at delivery: the id of the question, the address and the sending identity the
+`ChannelDelivery` carried (each ``None`` when the delivery named none, so the channel
+resolves its own default exactly as its ``deliver`` did) and the question's deadline. ``end`` is how the
+question ended: ``answered`` or ``withdrawn``.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `interaction_id` | `str` |
+| `recipient` | `str \| None` |
+| `sender_identity` | `str \| None` |
+| `timeout_at` | `datetime` |
+| `end` | `SettlementEnd` |
+
+
 ## ChannelTemplate
 
 `tai42_contract.channels.templates.ChannelTemplate`
@@ -625,31 +667,6 @@ code. A template with no runtime arguments carries no ``parameters``; a present
 | `parameters` | `dict[str, Any] \| None` |
 
 
-## ChannelWithdrawal
-
-`tai42_contract.channels.withdrawal.ChannelWithdrawal`
-
-```python
-class ChannelWithdrawal(BaseModel)
-```
-
-One delivered question the platform has taken down: release what the channel kept for it.
-
-``interaction_id``, ``recipient`` and ``sender_identity`` are the facts the channel
-reserved under at delivery: the id of the question and the address and sending identity
-the `ChannelDelivery` carried (each ``None`` when the delivery named none, so the
-channel resolves its own default exactly as its ``deliver`` did).
-
-**Attributes**
-
-| Attribute | Type |
-|---|---|
-| `model_config` | — |
-| `interaction_id` | `str` |
-| `recipient` | `str \| None` |
-| `sender_identity` | `str \| None` |
-
-
 ## Correlation
 
 `tai42_contract.channels.correlation.Correlation`
@@ -663,12 +680,13 @@ The per-address record a channel keeps while ONE parked ask awaits a reply.
 When ``ask`` is delivered on a medium whose reply arrives as a fresh
 inbound message (not a tap on a signed link), the channel stores this record
 against a channel-computed correlation key and, when the participant's next reply
-lands on that key, forwards it to ``callback_url`` (the delivery's public
-answer sink). ``interaction_id`` identifies the parked ask (carried into
-operator alerts, never re-derived); ``ttl_deadline`` is the tz-aware instant
-past which the pending ask is stale and the key may be reclaimed. One pending
-ask per address: a channel reserves the key before delivering and drops it
-once the reply is forwarded, withdrawn or expired.
+lands on that key, forwards it to ``callback_url`` (the delivery's, which for
+a format answered by reply is the public answer sink). ``interaction_id``
+identifies the parked ask (carried into operator alerts, never re-derived);
+``ttl_deadline`` is the tz-aware instant past which the pending ask is stale
+and the key may be reclaimed. One pending ask per address: a channel
+reserves the key before delivering and drops it once the reply is
+forwarded, the question is answered elsewhere or withdrawn, or it expires.
 
 **Attributes**
 
@@ -1039,6 +1057,15 @@ when it exposes no id).
 | `message_ids` | `list[str]` |
 
 
+## SettlementEnd
+
+`tai42_contract.channels.settlement.SettlementEnd`
+
+```python
+SettlementEnd = Literal['answered', 'withdrawn']
+```
+
+
 ## check_footer
 
 `tai42_contract.channels.options.check_footer`
@@ -1192,4 +1219,21 @@ Raises ``ValueError``.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `value` | `list[OptionSection] \| None` | — | — |
+
+
+## is_settlement_end
+
+`tai42_contract.channels.settlement.is_settlement_end`
+
+```python
+is_settlement_end(value: str) -> TypeIs[SettlementEnd]
+```
+
+Whether ``value`` is one of the ends a `ChannelSettlement` carries.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `value` | `str` | — | — |
 
