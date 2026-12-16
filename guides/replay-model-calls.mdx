@@ -1,0 +1,94 @@
+---
+title: "Record and replay model calls in tests"
+description: "Answer a test run's model calls from files instead of a live model."
+icon: "rotate-left"
+---
+
+Record the model calls of a run once, then run the same test again without calling a model.
+
+Two settings turn it on for a whole server: `MODEL_REPLAY_MODE` and `MODEL_REPLAY_DIR`. They cover every chat, embedding, and classifier call made through the kit's models, whichever tool, agent, or plugin makes it.
+
+## Choose a mode
+
+| `MODEL_REPLAY_MODE` | A recorded call | A call with no recording |
+| --- | --- | --- |
+| `off` (default) | calls the model | calls the model |
+| `record` | answers from its file | calls the model and records the answer |
+| `replay` | answers from its file | fails the call; the model is never called |
+
+`MODEL_REPLAY_DIR` names the recordings directory. `record` and `replay` both need it, and `replay` needs it to exist. A server reads both settings when it starts, so restart it to change them.
+
+## Record, then replay
+
+<Steps>
+  <Step title="Record a run you trust">
+    Start the server in `record` mode and run the test:
+
+    ```bash
+    MODEL_REPLAY_MODE=record
+    MODEL_REPLAY_DIR=/srv/recordings
+    ```
+  </Step>
+  <Step title="Keep the directory with your tests">
+    The recordings are plain JSON files that belong to you. Each call is one file, and an existing file is never rewritten.
+  </Step>
+  <Step title="Replay">
+    Start the server in `replay` mode over the same directory and run the test again:
+
+    ```bash
+    MODEL_REPLAY_MODE=replay
+    MODEL_REPLAY_DIR=/srv/recordings
+    ```
+  </Step>
+</Steps>
+
+To record a call again, delete its file and run in `record` mode.
+
+## What makes two calls the same
+
+A call matches a recording when all of these are equal:
+
+- the model id;
+- the exact input: for a chat call every message, the system prompt and tool results among them; for an embedding call the texts, and whether they were embedded as documents or as a query; for a classifier call the request;
+- every keyword passed with the call, such as the bound tools, the output schema, and the stop sequences;
+- for an embedding call, the model's settings that change its vectors, such as `dimensions`.
+
+A single changed character in a prompt is a different call. So is a date, a random id, or any other value that changes between runs: keep those fixed in a test you replay.
+
+Other settings of the model itself, such as its temperature, API key, base URL, and timeouts, are not compared. After you change the temperature, record again.
+
+## When a call has no recording
+
+In `replay` mode the call raises `ModelCallNotRecordedError`, and the server logs the same text:
+
+```text
+no recording for this call: kind chat, model 'gpt-4o-mini', key <key>; the request is written to /srv/recordings/misses/chat/<key>.json; MODEL_REPLAY_MODE=replay makes no live call (use record to collect it)
+```
+
+Compare the written request with the `request` of the recording you expected to match. The difference is what changed.
+
+## The files
+
+```text
+<MODEL_REPLAY_DIR>/
+  chat/<key>.json
+  embedding/<key>.json
+  classifier/<key>.json
+  misses/<kind>/<key>.json
+```
+
+A recording holds the request and the answer. A chat call the model refused because its input was too long is recorded too, and fails the same way on replay. Any other failed call leaves no file.
+
+Several servers can share one directory: when two record the same call, the first file stands and both answer from it.
+
+<Warning>
+  A recording holds prompts, messages, tool results, and answers word for word. Treat the directory, `misses` included, as you treat the conversations themselves. The model's API key is never written, but a credential inside a prompt is.
+</Warning>
+
+## Limits
+
+- A streamed answer arrives as one chunk in `record` and `replay` modes.
+- A call that returns several answers cannot be recorded; it raises `ModelReplayUnsupportedError`.
+- The [`claude_code` agent](/plugins/tai42/agents#claude-code) calls its vendor directly, so it refuses to run in either mode.
+
+The [settings reference](/reference/settings) lists both settings.

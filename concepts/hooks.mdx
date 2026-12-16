@@ -237,18 +237,34 @@ edit form, whose key field takes either form.
 ## Platform events
 
 The platform also fires topics of its own, for a background event an operator should hear
-about. A hook registered on such a topic fires exactly as it does for an external event, so a
-deployment routes the alert wherever it wants — a chat-line, a pager, a ticket. Among them:
+about or a consumer should act on. A hook registered on such a topic fires exactly as it does
+for an external event, so a deployment routes the alert wherever it wants — a chat-line, a
+pager, a ticket — or runs a tool on the outcome. The platform fires these topics:
 
 | Topic | Fired when | Payload |
 |---|---|---|
 | `interactions_ask_expired_unanswered` | an ask expires with no answer ([Interactions](/concepts/interactions)) | `interaction_id`, `group_id`, `channel`, `recipient`, `expired_at` |
 | `interactions_ask_expiry_abandoned` | a parked ask's keys aged out past its retention horizon before the expiry reaper reached it, so no `on_expiry` action ran and no door terminal was committed ([Interactions](/concepts/interactions#deadlines-and-retention)) | `interaction_id`, `expiry_at` |
+| `interactions_kill_abandoned` | the teardown of a run chain an ask's `kill` policy ends is given up: it was still failing past its give-up deadline, or its record aged out first, so no door terminal was committed ([Interactions](/concepts/interactions#deadlines-and-retention)) | `interaction_id`, `run_delivery_id` (`null` when the record had aged out) |
+| `interactions_outcome_dropped_untaken` | a waiting outcome no owner took is dropped past its retention horizon ([Asking the caller](/concepts/asking-the-caller#waiting-outcomes)) | `completion_id`, `interaction_id`, `run_delivery_id`, `subjects` (each of the last three `null` when the stored outcome no longer holds it) |
+| `interactions_delivery_failed` | the delivery of a question to a channel is given up for good (retries spent, a non-retryable error, or no time left); the question is pruned and the delivery error still raises ([Interactions](/concepts/interactions#delivering-to-a-channel)) | `channel`, `interaction_id`, `recipient`, `error` |
+| `interactions_answer_rejected` | the answer door rejects an answer a participant sent over a channel ([Interactions](/concepts/interactions#when-a-channel-reply-doesnt-match)) | `channel`, `interaction_id`, `client_address`, `our_identity`, `reason`, `field`, `retry_in_place`, `notice_owner` (`core`, `channel` or `none`: who told the participant), `policy` (`retry` or `bridge`) |
+| `interactions_callback_discarded` | a participant's answer is not forwarded to an ask's stored callback, because the callback's host or path is not the configured public base, the public base is unset, or the URL is malformed ([Interactions](/concepts/interactions#the-callback-url-and-its-pin)) | `channel`, `interaction_id`, `client_address`, `reason` (`host_mismatch`, `path_mismatch`, `public_base_unset` or `malformed_url`) |
+| `conversations_turn_failed` | a conversation turn fails, whether or not the participant is sent a line ([Failure replies](/reference/conversation-bridge#failure-replies)) | `message_id`, `thread_id`, `route_name`, `door`, `channel`, `client_address`, `inbound_kind`, `error` |
+| `conversations_delivery_status_changed` | a recorded outgoing message lands in a delivery outcome: `provisional` (the medium accepted it) or a terminal status (`delivered`, `failed`, `outcome_unknown`, `silent`, `shed`, `merged`, `superseded`). It fires once per write that lands an outcome, never on the steps on the way (`accepted`, `pending_delivery`, `sending`), so a message accepted and later confirmed fires twice. A message sent with no record (no route for its identity, or no conversations store) fires nothing ([The delivery lifecycle](/reference/conversation-bridge#the-delivery-lifecycle)) | `message_id`, `thread_id`, `person_id` (the linked person a person thread names, else `null`), `route_name`, `door`, `channel`, `our_identity`, `client_address`, `origin`, `sent_by`, `turn_message_id` (the turn this message answers: the turn's own `message_id` on its answer record, else the record's [`turn_message_id`](/reference/conversation-bridge#send-records)), `inbound_kind`, `status`, `provider_message_ids`, `error`. For a stored row that no longer decodes, only `message_id` and `status` are set, `error` is `"the stored record is unreadable"` and every other key is `null` |
+| `conversations_inbound_unrouted` | a reply arrives for an address with no bound conversation route ([Inbound platform events](/reference/conversation-bridge#inbound-platform-events)) | `channel`, `client_address`, `reason` |
+| `conversations_inbound_rejected` | a channel receives content it recognises but cannot bridge as a turn, and the participant is sent a notice instead ([Inbound platform events](/reference/conversation-bridge#inbound-platform-events)) | `channel`, `client_address`, `kind`, `reason` |
+| `conversations_inbound_media_ingested` | a file a participant sent is fetched and stored ([Inbound media](/reference/conversation-bridge#inbound-media)) | `channel`, `client_address`, `message_id`, `media_id`, `kind`, `size`, `sha256`, `mime`, `pending` (`true` while the file is bound to no message yet) |
+| `conversations_inbound_media_rejected` | a file a participant sent cannot be stored; it fires before the error raises ([Inbound media](/reference/conversation-bridge#inbound-media)) | `channel`, `client_address`, `message_id`, `kind`, `reason` |
+| `conversations_media_reap_failed` | the media reaper cannot delete a stored file past its retention, for any reason but the file being gone already; the file is kept for the next pass ([Storage](/operate/storage#inbound-media)) | `media_id` |
 | `states_outbox_save_failed` | a pending state save fails and holds its subjects ([States](/concepts/states#pending-saves)) | `save_id`, `run_id`, `phase` (`records` or `calls`), `subject_keys`, `error_kind`, `error` |
-| `hooks_run_failed` | a hook run is held as failed ([Kept and retried](#kept-and-retried)) | `run_id`, `topic`, `hook`, `attempts`, `acted`, `acted_ids`, `error_kind`, `error` |
+| `hooks_run_failed` | a hook run is held as failed ([Kept and retried](#kept-and-retried)); a failed run of a hook on this topic fires nothing more | `run_id`, `topic`, `hook`, `attempts`, `acted`, `acted_ids`, `error_kind`, `error` |
+| `monitoring_export_failed` | monitoring's dropped or failed record totals grew since the last alert ([Observe](/operate/observe#dropped-and-failed-records-are-counted-and-alerted)) | the growth of each total: `spans_dropped`, `spans_failed`, `export_failures`, `attributes_dropped`, `records_failed` |
 
-A failure to fire a platform event is logged at WARNING and never stops the work that raised
-it; the event's cause is already logged on its own.
+A failure to fire a platform event never stops the work that raised it; the event's cause is
+already logged on its own. The failure is logged at WARNING, and at ERROR for
+`hooks_run_failed` and `monitoring_export_failed`; a `monitoring_export_failed` alert that
+could not fire is raised again on the next pass.
 
 ## Managing hooks live
 

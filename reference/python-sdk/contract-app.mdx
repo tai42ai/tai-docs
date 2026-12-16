@@ -11,9 +11,8 @@ One ``Protocol`` per feature (see `tai42_contract.app.facets`), composed into
 a single ``TaiApp`` protocol that exposes them as namespaces (``app.tools``,
 ``app.agents``, ...). The app members are partitioned across the
 sub-protocols — each lives in exactly one, save the shared leaf names
-``store`` (``versioning`` + ``presets`` + ``tool_meta``), ``register``
-(``webhook_verifiers`` + ``channels`` + ``ownership`` + ``agent_kinds``) and ``get``
-(``webhook_verifiers`` + ``channels`` + ``agent_kinds``). The runtime forwarding handle is
+``store`` (``versioning`` + ``presets`` + ``tool_meta``) and ``register``/``get``
+(``webhook_verifiers`` + ``channels``). The runtime forwarding handle is
 ``tai42_app`` (see `tai42_contract.app.handle`).
 
 ## DEFAULT_LOCAL_PORT
@@ -190,43 +189,21 @@ async reload_failed_mcps(self) -> list[dict[str, Any]]
 Retry every MCP that failed to bind and return their statuses.
 
 
-#### bind_listed_mcps
+#### reprobe_failed_mcps
 
-`tai42_contract.app.facets.runtime.AppAdmin.bind_listed_mcps`
+`tai42_contract.app.facets.runtime.AppAdmin.reprobe_failed_mcps`
 
 ```python
-async bind_listed_mcps(self, titles: list[str]) -> list[dict[str, Any]]
+async reprobe_failed_mcps(self, titles: list[str]) -> list[dict[str, Any]]
 ```
 
-Bind each of ``titles`` from its kept listing, bound or failed before, and return their statuses.
+Re-probe those of ``titles`` that failed to bind, bind the recovered ones, and return their statuses.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `titles` | `list[str]` | — | — |
-
-
-#### list_entries_with_connection
-
-`tai42_contract.app.facets.runtime.AppAdmin.list_entries_with_connection`
-
-```python
-async list_entries_with_connection(self, titles: list[str], connection_id: str, principal: str | None) -> list[str]
-```
-
-List each managed entry of ``titles`` with connection ``connection_id`` as ``principal``; keep the answers.
-
-Returns the titles listed and kept. A failed listing fails that entry alone: it is logged, and
-recorded failed on this worker where no listing of it is kept.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `titles` | `list[str]` | — | — |
-| `connection_id` | `str` | — | — |
-| `principal` | `str \| None` | — | — |
 
 
 #### advertised_mcp_tools
@@ -283,56 +260,6 @@ live_manifest: dict[str, Any]
 ```
 
 The manifest currently live in this process.
-
-
-
-## AppAgentKinds
-
-`tai42_contract.app.facets.execution.AppAgentKinds`
-
-```python
-class AppAgentKinds(Protocol)
-```
-
-The agent-kind namespace (``app.agent_kinds``).
-
-### Members
-
-#### register
-
-`tai42_contract.app.facets.execution.AppAgentKinds.register`
-
-```python
-register(self, kind: AgentKind) -> None
-```
-
-Register ``kind``, an item's agent kind, from the import of the item's module.
-
-A declaration its registration refuses raises ``ValueError`` naming every refusal, which
-fails the import, so the plugin cannot load.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `kind` | `AgentKind` | — | — |
-
-
-#### get
-
-`tai42_contract.app.facets.execution.AppAgentKinds.get`
-
-```python
-get(self, name: str) -> AgentKind | None
-```
-
-The installed kind ``name``, or ``None`` where no installed item registers it.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `name` | `str` | — | — |
 
 
 
@@ -566,7 +493,7 @@ The channel registry namespace (``app.channels``) and inbound-answer ladder.
 register(self, name: str, channel: Channel) -> None
 ```
 
-Register a `Channel` under ``name`` and declare its door, ``channel:<name>``.
+Register a `Channel` under ``name``.
 
 A channel plugin calls this through the ``tai42_app`` handle when its
 import-only ``channel_modules`` entry loads. Registering a name already
@@ -580,30 +507,6 @@ malformed ``identity_hint`` (see `Channel`).
 |---|---|---|---|
 | `name` | `str` | — | — |
 | `channel` | `Channel` | — | — |
-
-
-#### declare_door
-
-`tai42_contract.app.facets.messaging.AppChannels.declare_door`
-
-```python
-declare_door(self, name: str, module: str) -> None
-```
-
-Declare channel ``name``'s door, ``channel:<name>``.
-
-The one declaration of a channel's door. `register` declares it, and every module of
-a channel plugin that registers a route under it calls this at its import, before its first
-registration, so the door exists whichever module a build imports first. ``module`` is the
-calling module's ``__name__``: the owner is the plugin its mount binding names, else the
-module's top-level package.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `name` | `str` | — | — |
-| `module` | `str` | — | — |
 
 
 #### get
@@ -888,14 +791,7 @@ The process config manager.
 class AppConnectors(Protocol)
 ```
 
-Registration of the installed connectors and the resolution of a connection at the moment of use.
-
-The three resolvers are the one place a connection is handed out: each refuses a connector no
-installed item ships, applies the one state rule (``connected`` used; ``expired`` refreshed and
-used, or refused where the refresh fails; ``revoked`` or ``error`` refused, the refusal naming
-whose connection it is), and raises
-`ConnectionRefusedByResolverError` with the text the
-person reads. Their result lives no longer than the act that asked.
+Registration and credential resolution for connector providers.
 
 ### Members
 
@@ -904,43 +800,20 @@ person reads. Their result lives no longer than the act that asked.
 `tai42_contract.app.facets.integrations.AppConnectors.register_connector`
 
 ```python
-register_connector(self, entry: InstalledConnector) -> None
+register_connector(self, descriptor: ProviderDescriptor) -> None
 ```
 
-Register an installed item's connector.
+Register a connector provider from its pure descriptor data.
 
-Called for every manifest ``connectors`` entry at boot/reload (a connector is pure data, so
-this is a plain call, not a decorator).
+Called for every manifest ``connectors`` entry at boot/reload, and by any
+code holding the handle (a connector is pure data, so this is a plain call,
+not a decorator).
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `entry` | `InstalledConnector` | — | — |
-
-
-#### register_connect_ask_step
-
-`tai42_contract.app.facets.integrations.AppConnectors.register_connect_ask_step`
-
-```python
-register_connect_ask_step(self, step: ConnectAskStep) -> None
-```
-
-Register a step a session's connect ask waits on before it is answered.
-
-Every connect flow that names a connect ask calls the steps in registration order, each under
-the flow's principal with the connection as written and the ask, once the connection is made;
-the first `ConnectAskHold` a step raises holds
-the answer, its text what the person reads. Any other raise fails the flow's request, the
-connection made and the ask open. Called at import by the module that needs the word, so
-every load registers it again.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `step` | `ConnectAskStep` | — | — |
+| `descriptor` | `ProviderDescriptor` | — | — |
 
 
 #### token_store
@@ -951,69 +824,41 @@ every load registers it again.
 token_store: ConnectorTokenStore
 ```
 
-The connection store (single-namespace, keyed by ``connection_id``).
+The connector token store (single-namespace, keyed by ``connection_id``).
 
 
-#### resolve_connection
+#### resolve_connection_auth
 
-`tai42_contract.app.facets.integrations.AppConnectors.resolve_connection`
-
-```python
-async resolve_connection(self, connector_id: str, principal: str, connection: str | None = None) -> ResolvedConnection
-```
-
-``principal``'s connection of ``connector_id``.
-
-A ``one`` connector: the principal's own (private) connection, whatever its state, else the
-deployment's shared one; ``connection`` is not read. A ``many`` connector: ``connection``
-names one of the principal's own or the shared ones; absent, exactly one is chosen and
-several are refused naming them.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `connector_id` | `str` | — | — |
-| `principal` | `str` | — | — |
-| `connection` | `str \| None` | `None` | — |
-
-
-#### resolve_shared_connection
-
-`tai42_contract.app.facets.integrations.AppConnectors.resolve_shared_connection`
+`tai42_contract.app.facets.integrations.AppConnectors.resolve_connection_auth`
 
 ```python
-async resolve_shared_connection(self, setting: str, connection_id: str) -> ResolvedConnection
+async resolve_connection_auth(self, connection_id: str, provider_id: str, sub_service: str) -> ResolvedConnectionAuth | None
 ```
 
-The connection ``setting`` names, which must be marked ``shared``.
+Resolve the credential a connection injects, for the CURRENT caller.
 
-Refused with no execution identity bound, before any lookup.
+The facade accessor an in-process plugin uses to read a skeleton-resolved
+credential (OAuth token / static env / static headers) without importing the
+skeleton — refreshing an expired OAuth token under the connection lock. Async
+because resolution performs I/O (the OAuth refresh under the connection lock);
+callers ``await`` it. Returns ``None`` when the connection injects nothing.
 
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `setting` | `str` | — | — |
-| `connection_id` | `str` | — | — |
-
-
-#### resolve_named_connection
-
-`tai42_contract.app.facets.integrations.AppConnectors.resolve_named_connection`
-
-```python
-async resolve_named_connection(self, connection_id: str, principal: str) -> ResolvedConnection
-```
-
-The connection a route names, which must be ``principal``'s own or the deployment's shared one.
+GUARANTEE (enforced by the skeleton implementation): (1) it RAISES a loud
+constant-message error when NO execution identity is bound — the fail-close
+raise fires as the awaited coroutine runs, BEFORE resolving, so an
+identity-less door never gets creds injected; and
+(2) ``connection_id`` is a REFERENCE supplied by operator settings, NEVER
+session-supplied, so a session can neither reach an identity-less door's
+creds nor name another connection. The contract carries no logic — the
+skeleton owns the fail-close enforcement.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `connection_id` | `str` | — | — |
-| `principal` | `str` | — | — |
+| `provider_id` | `str` | — | — |
+| `sub_service` | `str` | — | — |
 
 
 
@@ -1059,9 +904,8 @@ async accept(
 
 Accept one inbound channel message, persist it, and return its ``message_id`` (a uuid4).
 
-Routed to the ``channel:<channel>`` route matching ``(channel, our_identity)``; the
-turn runs as that route's ``runs_as`` key (the deployment, with access control off) and
-answers back over the same channel.
+Routed to the ``door=channel`` route matching ``(channel, our_identity)``; the
+turn runs as that route's execution key and answers back over the same channel.
 Idempotent on ``(channel, provider_message_id)`` — a redelivery returns the
 existing ``message_id`` and starts no second turn. Raises when no route matches.
 ``medium_message_id`` is the id the medium gives the message itself, the one a later
@@ -1475,7 +1319,6 @@ custom_route(
     name: str | None = None,
     include_in_schema: bool = True,
     *,
-    door: str,
     summary: str,
     tags: list[str],
     response_model: type[BaseModel] | None,
@@ -1499,11 +1342,6 @@ Register a Starlette handler AND its self-describing route metadata.
 The metadata is the single source of truth the OpenAPI 3.1 emitter and its
 coverage gate consume, so every registration MUST describe itself:
 
-* ``door`` — the registry name of the door the route is entered through
-  (required). A door the registry does not hold, or one whose declared
-  ``identity`` contradicts the route's resolved publicness (a public route
-  under a ``caller`` door, an authenticated route under a ``public`` door),
-  is a registration error.
 * ``summary`` — a one-line operation summary (required, non-empty).
 * ``tags`` — at least one OpenAPI tag grouping the route (required).
 * ``response_model`` — the pydantic model (any ``BaseModel``, ``RootModel``
@@ -1571,9 +1409,7 @@ coverage gate consume, so every registration MUST describe itself:
   defaults for a route outside the spec surface, whose behavioral metadata
   is never emitted. A route MAY also declare its own ``max_body_bytes`` (a
   per-route request body cap the app's request-body limit honours; default
-  ``None`` defers to the app cap) and the ``max_body_refusal`` text answered
-  past it, its ``request_media_types`` (the types its body is read as; default
-  ``None`` is JSON), its own ``rate_limit_family`` (the
+  ``None`` defers to the app cap), its own ``rate_limit_family`` (the
   rate-limit family the door charges; default ``None`` defers to the
   path-derived family) and its family's ``rate_limit_budget`` (a
   `RateLimitBudget`; default ``None`` defers to the app-wide default).
@@ -1590,7 +1426,6 @@ The handler's narrative docstring becomes the operation description.
 | `methods` | `list[str]` | — | — |
 | `name` | `str \| None` | `None` | — |
 | `include_in_schema` | `bool` | `True` | — |
-| `door` | `str` | — | — |
 | `summary` | `str` | — | — |
 | `tags` | `list[str]` | — | — |
 | `response_model` | `type[BaseModel] \| None` | — | — |
@@ -2043,11 +1878,12 @@ list.
 current_fire_identity(self) -> tuple[str, str] | None
 ```
 
-The bound execution identity as the ``(runs_as, fingerprint)`` pair a worker job carries, or ``None``.
+The ambient execution identity as the ``(user_id, fingerprint)`` pair a fire forwards, or ``None``.
 
-A backend task enqueued from a run carries this pair onto its worker job, so the job rebinds
-its submitter's identity through the builder; the fingerprint is ``""`` for an account. With
-access control off it is the deployment's own pair. ``None`` when no identity is bound.
+A background task tool dispatched from within a door fire forwards this pair onto its worker
+job so the deferred fire re-binds the SAME authority; ``None`` when no identity (or no
+per-mint fingerprint) is bound, so nothing is forwarded and the deferred fire fails closed on
+any credential seam rather than under a substituted principal.
 
 
 #### bound_execution_identity_for_fire
@@ -2055,55 +1891,24 @@ access control off it is the deployment's own pair. ``None`` when no identity is
 `tai42_contract.app.facets.messaging.AppInteractions.bound_execution_identity_for_fire`
 
 ```python
-bound_execution_identity_for_fire(self, runs_as: str | None, fingerprint: str | None, *, owner: str) -> AbstractAsyncContextManager[Any]
+bound_execution_identity_for_fire(self, execution_key: str, fingerprint: str) -> AbstractAsyncContextManager[Any]
 ```
 
-An ``async with`` binding a schedule fire's identity, as the ``schedule`` door.
+An ``async with`` binding ``execution_key``'s live-grant identity for a receiver-less door fire.
 
-A scheduled fire has no live caller: the schedule's job carries its ``runs_as`` key and
-per-mint ``fingerprint`` (none for a schedule created with access control off) and the worker
-binds them here; ``owner`` is the schedule's owner as it is at the fire, whose key it must be.
-With access control off the deployment's own identity is bound, whatever the job carries;
-with it on, the identity rebuilt from the key's live grants. Raises, the body never entered,
-when it cannot be bound: the fire does not run.
+A scheduled fire has no live caller, so the door stores the firing identity (the execution
+key's ``user_id`` and its per-mint ``fingerprint``) at create and binds it here at fire, so a
+run that async-parks can rebind its continuation and a ``to="caller"`` resume acts under the
+same authority. Homed beside the door's other kit-reachable seams so a backend plugin binds a
+scheduled fire's identity without importing the skeleton. Raises when the key no longer
+carries authority — the fire fails closed, never under a substituted principal.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `runs_as` | `str \| None` | — | — |
-| `fingerprint` | `str \| None` | — | — |
-| `owner` | `str` | — | — |
-
-
-#### continuation_job_frame
-
-`tai42_contract.app.facets.messaging.AppInteractions.continuation_job_frame`
-
-```python
-continuation_job_frame(
-    self,
-    runs_as: str | None,
-    fingerprint: str | None,
-    context: StateContext | None,
-) -> AbstractAsyncContextManager[Any]
-```
-
-An ``async with`` running a task's or a callback's worker job as the ``continuation`` door.
-
-Binds the identity the job carries from its submitter as `bound_execution_identity_for_fire`
-does, refused for the ``continuation`` door, and deposits ``context`` — the state context the
-job carries — under the ``continuation`` door, its candidates, thread and actor kept; a
-``None`` context deposits nothing. With access control on, a job carrying no identity fails
-with an internal error, never the door's refusal: its enqueue bypassed the capture.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `runs_as` | `str \| None` | — | — |
-| `fingerprint` | `str \| None` | — | — |
-| `context` | `StateContext \| None` | — | — |
+| `execution_key` | `str` | — | — |
+| `fingerprint` | `str` | — | — |
 
 
 #### resume_parked
@@ -2533,175 +2338,6 @@ The active monitoring backend (impl type behind the contract protocol).
 
 
 
-## AppOwnership
-
-`tai42_contract.app.facets.ownership.AppOwnership`
-
-```python
-class AppOwnership(Protocol)
-```
-
-The ownership registry and the one check every owned kind's doors ask (``app.ownership``).
-
-### Members
-
-#### register
-
-`tai42_contract.app.facets.ownership.AppOwnership.register`
-
-```python
-register(self, registration: OwnedKindRegistration) -> None
-```
-
-Register an owned kind's store; a key registered already raises ``ValueError``.
-
-A plugin registers its kind when its module is imported, as a channel registers.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `registration` | `OwnedKindRegistration` | — | — |
-
-
-#### check
-
-`tai42_contract.app.facets.ownership.AppOwnership.check`
-
-```python
-async check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None
-```
-
-Assert the acting principal may do ``act`` on ``record``, the record its kind's routes call ``name``.
-
-``feature`` is the role-gated feature tag the kind's routes sit under: a sharee reaches
-the record only while the principal's role reads that feature. The record's kind must
-be registered (``KeyError`` otherwise). Raises
-`RecordDisabledError` for a use of a disabled record,
-and for a sharee's read of one; `RecordOutOfReachError`
-for every other act the principal does not reach.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `record` | `OwnedRecord` | — | — |
-| `act` | `OwnershipAct` | — | — |
-| `name` | `str` | — | — |
-| `feature` | `str` | — | — |
-
-
-#### in_reach
-
-`tai42_contract.app.facets.ownership.AppOwnership.in_reach`
-
-```python
-async in_reach(self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]
-```
-
-The ``(key, record)`` pairs among ``keyed`` whose record the principal reads in a list, in their order.
-
-Its own, and the enabled ones shared with it while its role reads ``feature``.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `keyed` | `Iterable[tuple[K, R]]` | — | — |
-| `feature` | `str` | — | — |
-
-
-#### owners_write
-
-`tai42_contract.app.facets.ownership.AppOwnership.owners_write`
-
-```python
-owners_write(
-    self,
-    kind: OwnedKind,
-    name: str,
-    act: OwnershipAct,
-    *,
-    feature: str,
-    read: Callable[[], Awaitable[R]],
-) -> AbstractAsyncContextManager[R]
-```
-
-Hold the owner's ``act`` on ``kind``'s record ``name``; yield the record ``read`` answers under its lock.
-
-The record is read, the one check asked of it (``feature`` as `check` takes it) and
-its owner's standing read with the record locked against every other writer, and the
-``async with`` body makes the store write. ``read`` raises for a name no record holds.
-Raises the one check's refusals and `OwnerEndedError` for
-an owner that has ended, the body never entered.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `kind` | `OwnedKind` | — | — |
-| `name` | `str` | — | — |
-| `act` | `OwnershipAct` | — | — |
-| `feature` | `str` | — | — |
-| `read` | `Callable[[], Awaitable[R]]` | — | — |
-
-
-#### owners_upsert
-
-`tai42_contract.app.facets.ownership.AppOwnership.owners_upsert`
-
-```python
-owners_upsert(
-    self,
-    kind: OwnedKind,
-    name: str,
-    *,
-    feature: str,
-    read: Callable[[], Awaitable[R | None]],
-) -> AbstractAsyncContextManager[UpsertDecision[R]]
-```
-
-Hold a write naming ``kind``'s record ``name``; yield what it decided on the record ``read`` answers.
-
-``read`` answers ``None`` for a name no record holds: a create owned by the acting
-principal, under its standing (`OwnerUnboundError` when no
-principal acts). A record: its owner's edit, held as `owners_write` holds it. The
-yielded `UpsertDecision` carries the owner the write
-stores and the record read under the lock. The ``async with`` body makes the store write.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `kind` | `OwnedKind` | — | — |
-| `name` | `str` | — | — |
-| `feature` | `str` | — | — |
-| `read` | `Callable[[], Awaitable[R \| None]]` | — | — |
-
-
-#### owned_create
-
-`tai42_contract.app.facets.ownership.AppOwnership.owned_create`
-
-```python
-owned_create(self, kind: OwnedKind) -> AbstractAsyncContextManager[str]
-```
-
-Hold a request's create of a ``kind`` record; yield its owner, the acting principal.
-
-The ``async with`` body makes the store write under the owner's standing. Raises
-`OwnerUnboundError` when no principal acts and
-`OwnerEndedError` for an owner that has ended, the body
-never entered.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `kind` | `OwnedKind` | — | — |
-
-
-
 ## AppPresets
 
 `tai42_contract.app.facets.authoring.AppPresets`
@@ -3107,7 +2743,7 @@ require_sandbox(self) -> Sandbox
 
 Return the registered provider from the ONE raising acquisition chokepoint.
 
-Raise `SandboxUnavailableError` (naming ``TAI_MCP_SANDBOX`` and
+Raise `SandboxUnavailableError` (naming the manifest's
 ``sandbox_module``) when none is registered. EVERY consumer acquires through here.
 
 
@@ -3125,7 +2761,7 @@ This is the plugin-reachable READ of the SAME policy the skeleton binds to the k
 session-create chokepoint.
 
 Available REGARDLESS of whether a provider is registered (it reads operator
-config, not a provider). Mirrors the ``ask`` / ``resolve_connection``
+config, not a provider). Mirrors the ``ask`` / ``resolve_connection_auth``
 facade accessors that let an in-process plugin read a skeleton-resolved value
 without importing the skeleton; a consumer building a policied spec reads the
 network default and ``scrub_transcript`` here. Implemented in the skeleton,
@@ -3197,8 +2833,8 @@ place; a change that would remove or narrow a field while records exist raises
 `NonAdditiveRedeclareError` (erase the records
 first), and removing a subject kind still present in records raises
 `DeclarationInUseError`. Never a silent overwrite.
-The state's pending saves are applied first; a save held by a failed save counts as
-records present, so a re-declare that would refuse its document or remove a kind it
+The state's pending saves are applied first; a save held by a failed save or by a reply's
+outcome counts as records present, so a re-declare that would refuse its document or remove a kind it
 writes raises `DeclarationInUseError`, and an accepted one
 names it in ``held``.
 
@@ -3238,8 +2874,8 @@ async stats(self, name: str) -> dict[str, Any]
 
 Counts for a state — records, subjects by kind, consumers — for the listing.
 
-Counted over committed records; ``held`` lists the saves held by a failed save that the
-counts do not include (each a `HeldPendingSave` dump).
+Counted over committed records; ``held`` lists the saves held by a failed save or by a
+reply's outcome that the counts do not include (each a `HeldPendingSave` dump).
 
 **Parameters**
 
@@ -3502,7 +3138,29 @@ Attach ``template`` on ``state`` at ``body.path``, recomposing the effective sch
 Stores the resolved parameters and declarations. Runs every registered attach validator before the write; a
 raise refuses the door with the validator's message. Overlapping fragments raise
 `AttachConflictError`. Returns the saves held by a failed save
-whose subjects the validators and reconcilers read over their committed records.
+or by a reply's outcome whose subjects the validators and reconcilers read over their committed records.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `str` | — | — |
+| `template` | `str` | — | — |
+| `body` | `AttachBody` | — | — |
+
+
+#### check_attach
+
+`tai42_contract.app.facets.states.AppStates.check_attach`
+
+```python
+async check_attach(self, state: str, template: str, body: AttachBody) -> None
+```
+
+Admit the attach ``attach`` would perform, without writing.
+
+The same path, conflict, value, schema and attach-validator refusals, raised the same way;
+nothing when it would succeed.
 
 **Parameters**
 
@@ -3533,7 +3191,7 @@ Replace an attachment's declaration values, recomposing the effective schema bef
 Re-runs every registered attach validator and reconciler before the write.
 ``options`` is a per-operation directive bag passed to the reconcilers for THIS
 operation only, never stored or served back (``None`` is an empty bag). Returns the saves
-held by a failed save whose subjects were read over their committed records.
+held by a failed save or by a reply's outcome whose subjects were read over their committed records.
 
 **Parameters**
 
@@ -3682,13 +3340,8 @@ async eval_template_jq(self, state: str, subject: StateSubject, name: str, param
 
 Evaluate an ``input``-purpose ``template_jq`` program ``name`` for ``subject`` and return its value.
 
-The program's jq runs over the subject's record, ``params`` supplying
-its declared parameters. ``name`` resolves across the state's attached templates
-(unqualified → the declaring template; ``<attachment>.<name>`` → that attachment's
-template). An unknown name is a `StateNotFoundError`; an
-ambiguous unqualified name, an ``update``-purpose name, an undeclared param or an
-evaluation failure is a `ValueValidationError`. A read;
-no write is recorded.
+The batch of one: `eval_template_jq_batch` with the single call ``(name, params)``,
+under the same rules and refusals.
 
 **Parameters**
 
@@ -3698,6 +3351,38 @@ no write is recorded.
 | `subject` | `StateSubject` | — | — |
 | `name` | `str` | — | — |
 | `params` | `dict[str, Any]` | — | — |
+
+
+#### eval_template_jq_batch
+
+`tai42_contract.app.facets.states.AppStates.eval_template_jq_batch`
+
+```python
+async eval_template_jq_batch(self, state: str, subject: StateSubject, calls: Sequence[TemplateJqCall]) -> list[TemplateJqResult]
+```
+
+Evaluate every ``input``-purpose ``template_jq`` call in ``calls`` for ``subject``, results in call order.
+
+One admission of ``subject`` on ``state``; one resolution of every call's ``name`` on one
+version snapshot of the state's attachments (unqualified → the declaring template;
+``<template>.<name>`` → that template); one read of the subject's record — every program
+runs over that one read, each over its own attachment's subtree with its own ``args`` as
+the single ``$params`` object (every declared key present, a value may be null). An
+unknown name is a `StateNotFoundError` naming the state and
+the program; an ambiguous unqualified name or an ``update``-purpose name is a
+`ValueValidationError` naming the state and the program; a
+missing or undeclared ``args`` key, or an evaluation failure, is a
+`ValueValidationError` naming the program, its template and
+the reason. A refused call refuses the whole batch. Empty ``calls`` returns ``[]``. A
+read; no write is recorded.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `str` | — | — |
+| `subject` | `StateSubject` | — | — |
+| `calls` | `Sequence[TemplateJqCall]` | — | — |
 
 
 #### apply_template_jq
@@ -3782,7 +3467,7 @@ the block is open the unit is the ambient unit every facet read of a staged subj
 served from (read-your-writes within the scope, the store's committed document to every
 other scope). The caller ``commit``s or ``discard``s the unit; a unit left unresolved when
 the block exits (a clean exit or a raised exception) is discarded at teardown and the
-discard is logged. Nested runs join the outermost unit through `StateUnit.savepoint`.
+discard is logged.
 
 
 #### erase
@@ -3855,8 +3540,8 @@ async list_subjects(
 A keyset page of subjects for ``state`` (optionally one ``kind``).
 
 ``{"subjects": [...], "next_cursor": <cursor|None>, "held": [...]}`` — served over committed
-records; ``held`` lists the saves held by a failed save whose subjects show their last
-applied data (each a `HeldPendingSave` dump).
+records; ``held`` lists the saves held by a failed save or by a reply's outcome whose
+subjects show their last applied data (each a `HeldPendingSave` dump).
 
 **Parameters**
 
@@ -3942,7 +3627,7 @@ One keyset page of ``state``'s stored records checked against its current effect
 
 Pages like `list_subjects` (optionally one ``kind``): ``checked`` is how many records
 the page read and ``items`` are ONLY those that do not fit, each with every reason. ``held``
-names the saves held by a failed pending save whose subjects were skipped. An undeclared
+names the saves held by a failed save or by a reply's outcome whose subjects were skipped. An undeclared
 ``state`` is a `StateNotFoundError`.
 
 **Parameters**
@@ -3974,7 +3659,7 @@ One keyset page of the audit trail for ``subject``, newest first.
 
 The ``items`` (each a write with its completed origin and touched paths) plus the
 ``next_cursor`` that pages the trail like ``list_subjects``/``search`` page
-theirs (``None`` when the page is not full).
+theirs (the last row's id when the page is full, else ``None``).
 
 **Parameters**
 
@@ -3996,7 +3681,7 @@ async prune_expired(self) -> PruneResult
 
 Delete records past their state's ``retention_days`` and return the per-state deletion counts.
 
-A subject held by a failed pending save keeps its record; the held saves are named in
+A subject held by a failed save or by a reply's outcome keeps its record; the held saves are named in
 ``held``.
 
 
@@ -4010,7 +3695,7 @@ context(self) -> StateContext | None
 
 The ambient `StateContext` the current door deposited.
 
-``None`` outside a door, where a write is refused.
+``None`` outside a door (an ``api`` write completes from the request principal instead).
 
 
 #### register_consumer_lister
@@ -4084,10 +3769,11 @@ register_attach_validator(self, validator: AttachValidator) -> None
 Register a data-dependent attach validator.
 
 A plugin calls this through the ``tai42_app`` handle when its module loads. The
-validator receives the state name, the template document, an attachment's declaration
-values, and the state's effective schema, and RAISES to refuse; it runs before every ``attach``,
-``update_attachment_declarations`` and ``put_template(replace=True)`` write, so a
-consumer's checks fire at the platform's declarations doors, the States page
+validator receives the state name, the attachment's path, the template document, the
+attachment's declaration values, and the state's effective schema, and RAISES to refuse;
+it runs before every ``attach``, ``update_attachment_declarations`` and
+``put_template(replace=True)`` write (a replace once per live attachment, at its own
+path), so a consumer's checks fire at the platform's declarations doors, the States page
 included.
 
 **Parameters**
@@ -4214,6 +3900,71 @@ Record, into the yielded set, the id of every stored template a render inside th
 
 A by-id render's whole locale fallback chain and every ``{% include %}`` /
 ``{% extends %}`` / ``{% import %}`` target, at any depth. Blocks nest; each records.
+
+
+#### mark_not_backed_up
+
+`tai42_contract.app.facets.execution.AppStorage.mark_not_backed_up`
+
+```python
+mark_not_backed_up(self, prefix: str) -> None
+```
+
+Declare that every object under ``prefix`` is left out of backups.
+
+``prefix`` is a canonical directory key followed by ``/``; any other value raises
+``ValueError``. Declaring the same prefix again is a no-op. Declarations last one
+serving epoch: declare from a startup handler and a reload handler, like a rename
+referee.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `prefix` | `str` | — | — |
+
+
+#### not_backed_up_prefixes
+
+`tai42_contract.app.facets.execution.AppStorage.not_backed_up_prefixes`
+
+```python
+not_backed_up_prefixes(self) -> frozenset[str]
+```
+
+The prefixes declared through `mark_not_backed_up` in this epoch.
+
+
+#### mark_unlisted
+
+`tai42_contract.app.facets.execution.AppStorage.mark_unlisted`
+
+```python
+mark_unlisted(self, prefix: str) -> None
+```
+
+Declare that every object under ``prefix`` is left out of the storage and template listings.
+
+An unlisted object is still read, downloaded, stat-ed and deleted by its id.
+``prefix`` follows the same rule as ``mark_not_backed_up``, and declarations
+last one serving epoch.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `prefix` | `str` | — | — |
+
+
+#### unlisted_prefixes
+
+`tai42_contract.app.facets.execution.AppStorage.unlisted_prefixes`
+
+```python
+unlisted_prefixes(self) -> frozenset[str]
+```
+
+The prefixes declared through `mark_unlisted` in this epoch.
 
 
 #### register_template_delete_referee
@@ -4520,28 +4271,6 @@ refused with `UndeclaredPauseError`.
 | `key` | `str` | — | — |
 
 
-#### run_kind
-
-`tai42_contract.tools.AppTools.run_kind`
-
-```python
-async run_kind(self, key: str) -> ToolRunKind
-```
-
-The run kind an outermost dispatch of ``key`` starts.
-
-The ``TOOL_META_RUN_KIND`` the tool registered under ``key`` declares, else the first declaration
-of its ``parent_tool`` chain (a preset, an extension branch), else ``"tool"``; read as
-`pauses` reads a pause declaration. An unknown name answers ``"tool"`` (its own dispatch
-surfaces the not-found).
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `key` | `str` | — | — |
-
-
 #### remove_tool
 
 `tai42_contract.tools.AppTools.remove_tool`
@@ -4818,7 +4547,7 @@ register_detach_referee(self, provider: StateTemplateDetachReferee) -> None
 
 Register a `StateTemplateDetachReferee` consulted before a state-template detach.
 
-A holder of door bindings that name templates (e.g. a plugin's state bindings, or the
+A holder of door bindings that name templates (e.g. a plugin's own state bindings, or the
 platform's own preset/route/hook/schedule bindings) calls this through the
 ``tai42_app`` handle when its module loads. Every registered referee is asked for the
 ``(state, template)`` on a detach and on the detach preview; it answers holders and
@@ -4955,7 +4684,7 @@ get(self, name: str) -> WebhookVerifier
 
 Fetch a registered verifier by name; raise loudly on an unknown name.
 
-Resolution happens when a verifier is bound to a public webhook route, so
+Resolution happens when a verifier is bound to a public webhook door, so
 an unknown name surfaces at bind time as a loud failure, never a
 silently-unverified door.
 
@@ -4996,13 +4725,10 @@ besides ``success_status``; each is emitted as its own success response.
 | `success_status` | `int` |
 | `additional_success_statuses` | `tuple[int, ...]` |
 | `max_body_bytes` | `int \| None` |
-| `request_media_types` | `tuple[str, ...] \| None` |
-| `max_body_refusal` | `str \| None` |
 | `rate_limit_family` | `str \| None` |
 | `rate_limit_budget` | `RateLimitBudget \| None` |
 | `holds_writer_exit` | `bool` |
 | `answers_leaving` | `bool` |
-| `answers_completion_owed` | `bool` |
 
 
 ## HostedUiPaths
@@ -5114,17 +4840,6 @@ agents: AppAgents
 ```
 
 Agent registration and access.
-
-
-#### agent_kinds
-
-`tai42_contract.app.TaiApp.agent_kinds`
-
-```python
-agent_kinds: AppAgentKinds
-```
-
-Agent-kind registration and lookup.
 
 
 #### backends
@@ -5389,17 +5104,6 @@ compute: AppCompute
 ```
 
 CPU-bound work in worker processes.
-
-
-#### ownership
-
-`tai42_contract.app.TaiApp.ownership`
-
-```python
-ownership: AppOwnership
-```
-
-Owned-kind registration and the one ownership check.
 
 
 
