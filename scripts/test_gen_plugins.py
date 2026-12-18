@@ -367,7 +367,7 @@ def test_write_outputs_prunes_delisted_plugin(tmp_path, monkeypatch) -> None:
 
 
 def test_hand_authored_page_survives_prune(tmp_path, monkeypatch) -> None:
-    """A HAND_AUTHORED_PAGES entry (the descriptor-authoring guide) is NOT a
+    """A HAND_AUTHORED_PAGES entry (an authoring guide) is NOT a
     generated plugin page and must survive prune_stale_outputs — guards against a
     keep-set regression silently deleting a hand-committed page under plugins/."""
     plugins_dir = tmp_path / "plugins"
@@ -393,6 +393,13 @@ def test_hand_authored_page_survives_prune(tmp_path, monkeypatch) -> None:
         assert (plugins_dir / name).exists(), f"hand-authored {name} was pruned"
     assert gen_plugins.HAND_AUTHORED_PAGES  # the set is non-empty (there is a page to protect)
     print("  prune: hand-authored pages survive, generated pages pruned")
+
+
+def test_every_top_level_guide_under_plugins_is_hand_authored() -> None:
+    """Each page directly under plugins/ but the landing is a hand-authored guide the prune keeps."""
+    guides = {page.name for page in gen_plugins.PLUGINS_DIR.glob("*.mdx")} - {"index.mdx"}
+
+    assert guides <= gen_plugins.HAND_AUTHORED_PAGES
 
 
 def main() -> int:

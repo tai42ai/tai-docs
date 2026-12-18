@@ -48,6 +48,7 @@ OUT_FILE = DOCS_ROOT / "reference" / "capability-map.mdx"
 DOCS_JSON = DOCS_ROOT / "docs.json"
 
 sys.path.insert(0, str(SCRIPT_DIR))
+from mdx_cells import code_cell, mdx_cell  # noqa: E402
 from registry import load_registry  # noqa: E402
 
 MONOREPO_TREE = "https://github.com/tai42ai/tai42/tree/main"
@@ -73,10 +74,6 @@ _HTTP_METHODS = ("get", "post", "put", "patch", "delete")
 
 class MapError(RuntimeError):
     """A loud generation failure — exit nonzero, write nothing."""
-
-
-def _cell(text: str) -> str:
-    return str(text).replace("|", "\\|").replace("{", "&#123;").replace("}", "&#125;")
 
 
 def _anchor(name: str) -> str:
@@ -106,8 +103,8 @@ def source_cell(module: str | None) -> str:
     top = module.split(".", 1)[0]
     member = CORE_MEMBERS.get(top)
     if member:
-        return f"[`{_cell(module)}`]({MONOREPO_TREE}/{member})"
-    return f"`{_cell(module)}`"
+        return f"[{code_cell(module)}]({MONOREPO_TREE}/{member})"
+    return code_cell(module)
 
 
 # --------------------------------------------------------------------------- #
@@ -134,14 +131,14 @@ def render_http_api(openapi: dict) -> list[str]:
     lines = ["## HTTP API", ""]
     for tag in sorted(by_tag):
         lines += [
-            f"### {_cell(_titleize(tag))}",
+            f"### {mdx_cell(_titleize(tag))}",
             "",
             "| Operation | What it does | Docs | Source |",
             "|---|---|---|---|",
         ]
         for cap, summary, _ in sorted(by_tag[tag]):
             lines.append(
-                f"| `{_cell(cap)}` | {_cell(summary)} | [API]({DOC_HTTP_API}) | [operations]({OPERATIONS_URL}) |"
+                f"| {code_cell(cap)} | {mdx_cell(summary)} | [API]({DOC_HTTP_API}) | [operations]({OPERATIONS_URL}) |"
             )
         lines.append("")
     return lines
@@ -153,8 +150,8 @@ def render_plugins(listings: list[dict]) -> list[str]:
     for listing in sorted(listings, key=lambda x: (x["namespace"], x["name"])):
         doc = f"/plugins/{listing['namespace']}/{listing['name']}"
         lines.extend(
-            f"| `{_cell(item['name'])}` | {_cell(item['description'])} | "
-            f"[{_cell(listing['name'])}]({doc}) | {source_cell(item.get('module'))} |"
+            f"| {code_cell(item['name'])} | {mdx_cell(item['description'])} | "
+            f"[{mdx_cell(listing['name'])}]({doc}) | {source_cell(item.get('module'))} |"
             for item in listing["items"]
         )
     lines.append("")
@@ -171,7 +168,7 @@ def render_settings(groups: list[dict]) -> list[str]:
         label = f"{base} ({group['module']})"
         doc = f"{DOC_SETTINGS}#{_anchor(group['name'])}"
         lines.append(
-            f"| `{_cell(group['name'])}` | {_cell(label)} | [Settings]({doc}) | {source_cell(group['module'])} |"
+            f"| {code_cell(group['name'])} | {mdx_cell(label)} | [Settings]({doc}) | {source_cell(group['module'])} |"
         )
     lines.append("")
     return lines
@@ -187,11 +184,11 @@ def render_agents_extensions(agents: list[dict], extensions: list[dict]) -> list
     lines += ["| Capability | What it does | Docs | Source |", "|---|---|---|---|"]
     for agent in sorted(agents, key=lambda a: a["name"]):
         lines.append(
-            f"| `{_cell(agent['name'])}` | {_cell(agent.get('description', ''))} | [Agents]({DOC_AGENTS}) | — |"
+            f"| {code_cell(agent['name'])} | {mdx_cell(agent.get('description', ''))} | [Agents]({DOC_AGENTS}) | — |"
         )
     for ext in sorted(extensions, key=lambda e: e["name"]):
         label = f"{_titleize(ext['name'])} ({ext['kind']})"
-        lines.append(f"| `{_cell(ext['name'])}` | {_cell(label)} | [Extensions]({DOC_EXTENSIONS}) | — |")
+        lines.append(f"| {code_cell(ext['name'])} | {mdx_cell(label)} | [Extensions]({DOC_EXTENSIONS}) | — |")
     lines.append("")
     return lines
 
