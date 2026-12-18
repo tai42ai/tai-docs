@@ -114,7 +114,7 @@ sees a byte-identical payload, and the default no-expr kwargs stay the fixed
 `{message, sender, our_identity, channel, route, turn}` either way — a route maps the form deliberately or not at all.
 The values are bounded as transport (serialized size and nesting) and **never validated against
 the form's schema** — participant-shaped data a tool target checks itself. The record
-publishes the same object as `inbound_form` on both the admin and caller-safe reads.
+publishes the same object as `inbound_form` on both the whole record and the caller-safe read.
 
 The payload also carries a **`params`** object when the inbound entry supplied one —
 a web channel's [link parameters](/plugins/tai42/channel-web#link-parameters) captured
@@ -284,8 +284,8 @@ aggregated thread the list spans every route the person writes on.
 | `outcome` | What the participant read: `status` (`answered`, `error`, `silent`, `merged`, `superseded`, or `null` while pending), `answer` (the text), and `parts` (a [rich answer](/concepts/client-conversations#rich-multi-message-answers)'s parts), each `null` when there is none. |
 
 An entry carries only what the caller-safe read of its record publishes: the record's `error`
-— the admin-only internal detail of a failed turn — never enters it, since the target runs as
-the route's key, not as an admin.
+— the internal detail of a failed turn, which only the route's owner reads — never enters it,
+since the target runs as the route's key, not as its owner.
 
 The list is read with a bounded walk of the thread, spending the same scan budget a
 transcript search does. When the budget runs out before the target's own last completed turn —
@@ -765,26 +765,29 @@ route. An authorized writer may address **any** existing thread of the route by
 
 | HTTP | CLI | Scope |
 | --- | --- | --- |
-| `GET /api/conversations/{route_name}/messages/{message_id}` | `tai conversations get-message <route> <id>` | Read grant. |
-| `GET /api/conversations/messages/failed` | `tai conversations failed` | Admin only. |
+| `GET /api/conversations/{route_name}/messages/{message_id}` | `tai conversations get-message <route> <id>` | The route's owner and sharees; on an API-door route, the thread's own principal. |
+| `GET /api/conversations/messages/failed` | `tai conversations failed` | The routes the caller owns or is shared. |
 | `GET /api/conversations/{route_name}/threads` | `tai conversations threads <route>` | The route's owner and sharees. |
 | `GET /api/conversations/{route_name}/messages/search?q=` | `tai conversations search <route> --q …` | The route's owner and sharees. |
-| `GET /api/conversations/{route_name}/transcript?thread_id=` | `tai conversations transcript <route> <thread>` | Read grant. |
+| `GET /api/conversations/{route_name}/transcript?thread_id=` | `tai conversations transcript <route> <thread>` | The route's owner and sharees; on an API-door route, the thread's own principal. |
 
-The single-record door is a plain authed read gated by the **conversations read
-grant**: a holder reads any record on the route, whichever door it arrived through. An
-admin read returns the full record (including `error`, the turn's internal detail, and the
-delivery bookkeeping such as `pending_receipt`); a non-admin read returns a caller-safe
-projection that withholds `error` and the delivery bookkeeping — the turn ran as the
-**route's** key, not the reader's. A record on another route (or missing) is a `404` — a
-wrong-route or unknown address, never an authorization verdict.
+The single-record door and the transcript are read by the **route's readers**, as the route
+itself is — its owner, and, while the route is enabled, the principals it is shared with whose
+role allows conversations — and, on an API-door route, by the principal the record's thread
+names: the caller that posted it, reading what it posted and was answered. Being an
+administrator opens them to nobody else. The route's owner reads the full record (including
+`error`, the turn's internal detail, and the delivery bookkeeping such as `pending_receipt`);
+every other reader reads a caller-safe projection that withholds `error` and the delivery
+bookkeeping — the turn ran as the **route's** key, its owner's. A caller who reads neither the
+route nor the thread gets the route's own `404`, whatever the message id; to a reader, a
+record on another route (or missing) is a `404`.
 
 Every record carries an `origin` — `client` for an inbound message's turn, `operator`
 for a message an operator sent into the thread [by
 hand](#operator-messages-and-control-mode), `send` for a message the platform sent to a
-participant on its own (see [send records](#send-records)) — published in both the admin
-and the caller-safe projections. A turn's record also carries **`target_action`**, in the
-admin read only — what the turn did to the route's target:
+participant on its own (see [send records](#send-records)) — published in both the whole
+record and the caller-safe projection. A turn's record also carries **`target_action`**, in the
+whole record only — what the turn did to the route's target:
 
 | Value | Meaning |
 | --- | --- |
@@ -796,7 +799,7 @@ admin read only — what the turn did to the route's target:
 
 It is what tells a `manual`-mode message from a target's deliberate silence, both of which
 end `silent`, and what [`turn.unseen`](#what-the-target-has-not-seen) reads to find the
-target's last completed turn. Three more facts of the turn are in the admin read only:
+target's last completed turn. Three more facts of the turn are in the whole record only:
 
 | Field | Meaning |
 | --- | --- |
@@ -821,13 +824,16 @@ listing carries a nonzero `unreadable` you can act on rather than a silent gap.
 
 **A record whose route was deleted still stands.** A conversation record accepted while its
 route was being removed is kept and delivered, and carries `route_missing: true` in both the
-admin and caller-safe reads. Because its thread indexes were never written, no transcript
+whole record and the caller-safe read. Because its thread indexes were never written, no transcript
 names it — the flag is how you recognise such an orphaned-route record rather than assuming it
 was lost, and the platform logs the orphaned record loudly when it is created. A send record
 that completes or ends while its route is being removed is kept the same way, with
 `route_missing: true`, and no transcript names it.
 
-The failed-delivery listing spans every route and caller, so it is admin-only.
+The failed-delivery listing lists the failed records of the routes the caller reads — its own,
+and the enabled ones shared with it while its role allows conversations — a record of a route it
+owns whole, one of a route shared with it as the caller-safe projection. An administrator who
+owns and is shared no route lists none.
 
 ### The thread listing
 
@@ -887,8 +893,8 @@ parameters` a non-integer or sub-1 `page_size`, naming it under `fields`; `401` 
 (`tai conversations search <route> --q …`) returns every record on the route whose inbound
 text or answer **contains** `q`, across all its threads, newest-active thread first. It is
 read by the route's readers, as the thread listing is; each item is the record as the
-transcript serves it — the **whole record** to an admin, the caller-safe projection to anyone
-else. `q` is REQUIRED and non-blank.
+transcript serves it — the **whole record** to the route's owner, the caller-safe projection
+to a sharee. `q` is REQUIRED and non-blank.
 
 | Query | Default | Meaning |
 | --- | --- | --- |
@@ -917,7 +923,7 @@ and a query value is decoded exactly once whatever it holds.
 | `q` | *(none)* | Keep only records whose inbound text or answer **contains** this substring. |
 
 The answer is `{items, total, page_size, next_cursor, order, truncated}`, its items the
-same answer records the single-record door serves — whole records for an admin, the
+same answer records the single-record door serves — whole records for the route's owner, the
 caller-safe projection otherwise.
 
 <Note>
@@ -928,15 +934,14 @@ reads as an **empty page**, never a `404` — the unknown-thread `404` below is 
 thread the index does not hold at all.
 </Note>
 
-The transcript is a plain authed read gated by the **conversations read grant** — a
-holder reads any thread on the route, whichever door its messages arrived through: an
-API-door thread, a linked person's `bridge:@person:{person_id}` thread, or a channel
-thread alike. The thread listing and the message search, which span every caller and
-address on the route, are read by the route's owner and sharees instead; the failed-delivery
-listing, spanning every route, is admin-only.
+The transcript is read by the route's readers, whichever door its messages arrived through,
+and an API-door thread also by the principal its id names. A linked person's
+`bridge:@person:{person_id}` thread and a channel thread name no principal, so the route's
+readers alone read them; a person thread's transcript spans the person's routes the caller
+reads, the named route among them.
 
-A `404` here is an **addressing** verdict, never an authorization one: an unknown
-thread, an expired one, or a `route_name` that does not route at all. A missing or blank
+A `404` here is an unknown or expired thread, or the route's own `404` for a route out of
+the caller's reach, the same whether the name routes or not. A missing or blank
 `thread_id`, an unknown `order`, or a non-integer or sub-1 `page_size` is `422 invalid query
 parameters`, naming it under `fields`; a `cursor` no page returned is `400`; a caller without the
 read grant is `403`; no backend is `501`.
@@ -963,7 +968,7 @@ out and is not recorded.
 | `turn_message_id` | The `message_id` of the turn this message answers. On a send, the turn the send was made in, set only when the send went to that turn's own participant; it is what marks a send made inside a turn. The record of a reply delivered after a parked run resumed carries it too, naming the turn that parked (`null` when the run was bound to no turn). `null` on a send outside a turn and on an operator's message. |
 | `ask` | On an ask: `interaction_id`, `answer_format`, `sensitive`, `attempts` and `timed_out_attempts`. The caller-safe projection keeps `sensitive` only. |
 | `ask_reply` | The participant's reply over the channel: `answer`, `answered_at`, `medium_message_id` and `reply_to` (the message the reply [quoted](#replies-to-an-earlier-message), or `null`). The caller-safe projection keeps `answer` and `reply_to`. |
-| `sends` | Admin only: one entry per part sent, `{part, chars, provider_message_ids}`. |
+| `sends` | The whole record only: one entry per part sent, `{part, chars, provider_message_ids}`. |
 
 A send lands in the thread an inbound message from the same participant would use, and may
 start it; a later message from them continues it. A completed send is placed by the address
@@ -982,7 +987,7 @@ Message search (`q`) also matches the text of an `ask_reply` answer.
 
 A participant record carries `inbound_reply_to`: the message it
 [quoted](#replies-to-an-earlier-message) as `{message_id, status, text}`, or `null`. Both
-the admin and the caller-safe view serve it. Operator, send and event records never carry
+the whole record and the caller-safe view serve it. Operator, send and event records never carry
 one.
 
 ## Forgetting a thread
@@ -1355,8 +1360,8 @@ recording that send. When it does, the receipt is **parked** on the record — t
 acknowledged normally, so the provider does not redeliver in a loop — and applied the moment
 the send completes, moving the record straight to its `delivered` or `failed` outcome. If the
 send itself reaches a failure terminal first, the sender's verdict wins and the parked receipt
-is dropped with a logged warning. An in-flight record holding a receipt shows it in the admin
-record view under `pending_receipt`.
+is dropped with a logged warning. An in-flight record holding a receipt shows it in the whole
+record, the route owner's read, under `pending_receipt`.
 
 **Sends to one participant go out in the order they were sent.** On a channel that confirms
 delivery by receipt (WhatsApp and Twilio), a send that returns has only been accepted for later
@@ -1415,7 +1420,7 @@ and the platform sends that reply exactly as the target wrote it.
      try again."`
 
   On a live turn the internal detail is kept in the record's `error` field, for the
-  admin read door only. A failure delivered when a parked run resumes keeps no `error`
+  route owner's read only. A failure delivered when a parked run resumes keeps no `error`
   detail on its record. The thread's next turn reads the line the participant read — never
   the detail — in [`turn.unseen`](#what-the-target-has-not-seen).
 - **Rate-cap slow-down** — `"You are sending messages faster than I can answer.
@@ -1585,7 +1590,7 @@ a deep-agent sub-agent calls. The rules:
   privilege.
 
 A denied run does not crash the turn: it becomes a client-safe `error` outcome, its
-detail retained for the admin read door.
+detail retained for the route owner's read.
 
 **Signed-callback posture.** An `api` route's `callback_url` is optional; when set it
 must be absolute **HTTPS** — an `http://` or relative URL is rejected at create, with
