@@ -6,7 +6,7 @@ icon: "chart-line"
 
 Collect metrics and traces from a running server, and enumerate its runs.
 
-The runtime records what runs. Tool and agent runs produce traces; aggregate counts and latencies roll up into metrics; a platform-side runs index enumerates every preset run. You query all three from the CLI. A monitoring backend plugin persists and serves the metrics and traces; the `monitor` extension traces a standalone tool call as one span.
+The runtime records what runs. Tool runs, model calls and session turns produce traces; aggregate counts and latencies roll up into metrics; a platform-side runs index enumerates every run. You query all three from the CLI. A monitoring backend plugin persists and serves the metrics and traces; the `monitor` extension traces a standalone tool call as one span.
 
 ## Query metrics
 
@@ -16,32 +16,30 @@ Query aggregate metrics over a time range. `--from` and `--to` take an ISO insta
 tai obs metrics --from 7d --granularity day
 ```
 
-## List and read traces
+## List runs and read their traces
 
 <Steps>
   <Step title="List runs">
-    List observability runs, or download the filtered list with `--export`.
+    List the runs you read from the platform's [runs index](#list-runs-without-the-vendor), or download the filtered list with `--export`.
 
     ```bash
-    tai traces list
+    tai runs list
     ```
   </Step>
   <Step title="Read one trace">
-    Get one run's full trace, or download it as JSON with `--export`.
+    Get one run's full trace by the `traceId` its row carries, or download it as JSON with `--export`.
 
     ```bash
-    tai traces get <run-id>
+    tai traces get <trace-id>
     ```
   </Step>
 </Steps>
 
-Narrow the list to one subject with the [identity
-dimensions](#the-identity-dimensions) the runtime stamps: `--user`, `--session`,
-and `--version` filter to one person, one conversation thread, or one preset
-version.
+Narrow the list with `--preset`, `--version`, `--principal`, `--session`, `--interaction`,
+`--outcome` and a `--from`/`--to` start-time range:
 
 ```bash
-tai traces list --user person_7f3a --from 7d
+tai runs list --principal person_7f3a --from 2026-01-01T00:00:00Z
 ```
 
 ## Reading traces
@@ -147,19 +145,23 @@ default) is refused with `413`, never cut.
 
 ## List runs without the vendor
 
-The platform keeps its own **runs index**: one row per registered-preset run,
-persisted in the platform's own Postgres — so a deployment enumerates its runs
-without reaching for the monitoring backend at all. Each row carries the
-run id, the preset name and version, the run's [attribution](#attribute-a-run-and-roll-up-cost)
-user and session, its outcome, its start/end window, and the monitoring
+The platform keeps its own **runs index** in the platform's own Postgres, so a
+deployment enumerates its runs without reaching for the monitoring backend at all.
+It writes one row per run: the outermost dispatch of a tool — of kind `tool` or
+`model-call` — and each session turn (`turn`). Each row carries the run id, its kind,
+the [door](/concepts/doors) it entered through, the principal and the key it acted as,
+the tool it dispatched, the preset name and version where the dispatch was a registered
+preset's, a turn's session and turn number, its outcome, its start/end window, the cost
+and tokens it reported, its attempts, the connections it used, and the monitoring
 `traceId` as a deep link into the full trace.
 
 ```bash
-tai runs list --preset support --outcome error
+tai runs list --preset assistant --outcome error
 ```
 
-Filter by `--preset`, `--version`, `--user`, `--session`, `--interaction`,
-`--outcome`, and a `--from`/`--to` start-time range; the same filters ride
+You read your own runs whole, and a run of a preset you read that is another
+principal's as its facts only (kind, door, preset, outcome, cost, times); a
+restricted key reads the runs it acted as, and nothing else. The same filters ride
 `GET /api/runs` as query params. Outcomes are `running`, `success`, `error`,
 `parked`, and `aborted` — a cancelled run records `aborted`, never `error`, and a
 crash-interrupted run stays honestly `running` with no end time.
@@ -176,16 +178,17 @@ included (an inline resume opens no row of its own). The list is empty when the 
 resumed nothing.
 
 Rows are kept forever by default. Set `TAI_RUNS_INDEX_RETENTION_DAYS` and call
-the prune on a cadence to bound the table:
+the prune on a cadence to bound the table; a row of a session that exists lives with
+the session and is kept, whatever its age:
 
 ```bash
 tai runs prune
 ```
 
 <Note>
-Only a **registered preset** run lands in the index, stamped once at the
-outermost dispatch — a nested sub-preset adds no second row, and a raw tool call
-none. The index is fail-safe: a store outage never breaks a run.
+A row is written once at the outermost dispatch: a nested dispatch is part of its
+outermost run and adds no row of its own. The index is fail-safe: a store outage
+never breaks a run.
 </Note>
 
 ## One run, one trace
@@ -370,8 +373,8 @@ before the first model or tool span opens, not attached to the later spans
 alone. That lets you **group** cost and tokens by identity when you
 query traces: per-delivery attribution, with no tenant system and no
 per-tenant isolation — attribution only. Metrics aggregate over a time range
-alone — `tai obs metrics` takes no identity filter, so slice by identity on the
-trace list and roll the cost up from there.
+alone — `tai obs metrics` takes no identity filter, so slice by identity in the
+monitoring backend's traces and roll the cost up from there.
 
 There is **no cost-aggregation module**. Cost aggregation is a tool or a view built
 over these attributed traces: the platform ships the generic attribution enabler,
@@ -395,11 +398,6 @@ them to its native trace dimensions:
   onto the trace's native version dimension. Only the **outermost** preset
   stamps: a nested sub-preset never pollutes the root identity, and a draft run
   carries no preset stamp at all.
-
-The run list filters by exactly those dimensions: `GET /api/observability/runs`
-takes `user`, `session`, and `version` params, plus any number of
-`meta.<key>=<value>` params — each one a string-equality clause on the trace's
-metadata.
 
 <Warning>
 That identity is personal data, and it lands in **your** monitoring backend — so
@@ -547,25 +545,9 @@ serves and maps its own vocabulary onto the neutral one:
 
 - `get_observation(trace_id, observation_id)` returns one observation with its full
   input and output — the call references resolve through.
-- `list_capability()` returns a `ListCapability`: the `OrderBy.field` values
-  `list_traces` serves, and for each sort the `MonitoringFilter` field names it cannot
-  combine with. `list_traces` raises `MonitoringReadNotServedError` for a sort or a
-  combination outside it; the same error answers a measure or dimension outside
-  `metrics_capability()`. `MonitoringReadNotSupportedError` is only for a backend
-  that cannot read at all.
-- `export_traces(from_timestamp=…, to_timestamp=…, max_rows=…, filter_=…, order_by=…)`
-  returns, in one read, the run summaries `list_traces` would page through, in its
-  order: at most `max_rows + 1` rows, so more than `max_rows` means more runs match. It
-  takes the same window, filter and sort as `list_traces` and raises the same errors; a
-  bound the backend cannot read past raises `MonitoringReadTooBroadError`. The run
-  export reads through it.
-- `max_page_size()` returns the largest `limit` one `list_traces` call accepts; a
-  larger `limit` raises `ValueError`.
 - Each `MonitoringObservation` carries a `kind` (`LLM`, `TOOL`, `CHAIN` or `EVENT`)
   mapped from the backend's own observation type, and the `input_tokens`,
   `output_tokens` and `total_tokens` the producer reported.
-- Each `MonitoringTraceSummary` carries the trace's own `input` and `output`; the
-  platform bounds them for the run list.
 - `list_spans_in_window` selects steps by the producers' marker, never by span
   names: a record whose metadata `tai42.step_role` is `grouping`, `sub_step` or
   `internal` is never an item, and neither is a model call nor an event.
