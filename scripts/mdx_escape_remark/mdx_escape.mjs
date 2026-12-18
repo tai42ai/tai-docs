@@ -62,13 +62,53 @@ function escapeCell(text) {
   return table.children[1].children.map(write).join(' | ')
 }
 
-function writeCodeSpan(text) {
-  return write({type: 'inlineCode', value: text})
+// A code span renders a line ending as a space, and a blank line would end it: each line ending is one space.
+function inlineCodeOf(text) {
+  return {type: 'inlineCode', value: text.replace(/\r\n|\r|\n/g, ' ')}
 }
 
-// A cell is one line, and a code span renders a line ending as a space: each line ending is one space.
+function describe(nodes) {
+  return nodes
+    .map(node => {
+      const value = node.value === undefined ? '' : ` ${JSON.stringify(node.value)}`
+      return node.type + value + (node.children ? `(${describe(node.children)})` : '')
+    })
+    .join(', ')
+}
+
+// Some values cannot be held by a code span in that place on the site's reader.
+function readBack(written, code, readInPlace) {
+  const {read, phrasing} = readInPlace(written)
+  if (phrasing.length === 1 && phrasing[0].type === 'inlineCode' && phrasing[0].value === code.value) return written
+  const value = JSON.stringify(code.value)
+  throw new Error(`no code span reads back as ${value} here: ${JSON.stringify(written)} reads as ${describe(read)}`)
+}
+
+// A prose span stands alone as one paragraph.
+function readProseSpan(written) {
+  const blocks = fromMarkdown(written, READING).children
+  return {read: blocks, phrasing: blocks.length === 1 && blocks[0].type === 'paragraph' ? blocks[0].children : []}
+}
+
+// A cell's span stands inside a table row, as the row's one cell.
+function readCellSpan(written) {
+  const blocks = fromMarkdown(CELL_ROW_BEFORE + written + CELL_ROW_AFTER, READING).children
+  const rows = blocks.length === 1 && blocks[0].type === 'table' ? blocks[0].children.slice(1) : []
+  const [row] = rows
+  return {
+    read: rows.length > 0 ? rows : blocks,
+    phrasing: rows.length === 1 && row.children.length === 1 ? row.children[0].children : []
+  }
+}
+
+function writeCodeSpan(text) {
+  const code = inlineCodeOf(text)
+  return readBack(write(code), code, readProseSpan)
+}
+
 function writeCodeCell(text) {
-  return write({type: 'tableCell', children: [{type: 'inlineCode', value: text.replace(/\r\n|\r|\n/g, ' ')}]})
+  const code = inlineCodeOf(text)
+  return readBack(write({type: 'tableCell', children: [code]}), code, readCellSpan)
 }
 
 // The text split at its fenced blocks: the stretches outside them at even indices, the blocks at odd.

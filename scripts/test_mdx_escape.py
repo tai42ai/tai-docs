@@ -213,6 +213,37 @@ def test_code_span_in_prose_keeps_its_pipe_and_raw_characters(value: str, expect
     assert mdx_code_span(value) == expected
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a\n\nb", "`a  b`"),
+        ("a\r\n\r\nb", "`a  b`"),
+        ("a\nb", "`a b`"),
+    ],
+)
+def test_code_span_in_prose_is_one_line_each_line_ending_one_space(value: str, expected: str) -> None:
+    """A prose code span is one line: each line ending is one space, as a code span renders it; no blank line in it."""
+    assert mdx_code_span(value) == expected
+
+
+def test_code_cell_keeps_an_even_backslash_run_before_a_pipe() -> None:
+    """Two backslashes before a pipe are written as three, which the table reads back as two and the pipe."""
+    assert mdx_code_cell("a\\\\|b") == "`a\\\\\\|b`"
+
+
+@pytest.mark.parametrize("value", ["a\\|b", "a\\\\\\|b", ""])
+def test_code_cell_the_site_cannot_read_back_raises(value: str) -> None:
+    """A value no table cell's code span reads back as raises: an odd backslash run before a pipe, the empty value."""
+    with pytest.raises(ValueError, match="reads back"):
+        mdx_code_cell(value)
+
+
+def test_code_span_the_site_cannot_read_back_raises() -> None:
+    """The empty value is no code span in prose: it raises."""
+    with pytest.raises(ValueError, match="reads back"):
+        mdx_code_span("")
+
+
 def test_escaper_without_node_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no ``node`` on the ``PATH`` the escaper is not started: the call raises."""
     monkeypatch.setattr(mdx_escape.shutil, "which", lambda _name: None)
