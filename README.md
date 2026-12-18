@@ -65,11 +65,12 @@ They are confirmed on the deploy preview, not in `mint dev`.
 The reference sections are generated from source so they cannot drift from the
 code. The generators live in `scripts/` and run in the tai42 monorepo's
 environment, where `tai42_contract`, `tai42_kit`, `tai42_cli`, and `tai42_skeleton` resolve.
-Regenerate all nine from a monorepo checkout beside this one:
+Regenerate all ten from a monorepo checkout beside this one:
 
 ```bash
 cd ../tai42/core/skeleton
 uv run python ../../../tai-docs/scripts/gen_openapi.py    # openapi.json (HTTP API)
+uv run python ../../../tai-docs/scripts/gen_doors.py      # concepts/doors.mdx (the door registry)
 uv run python ../../../tai-docs/scripts/gen_cli.py        # reference/cli/*.mdx
 uv run python ../../../tai-docs/scripts/gen_sdk.py        # reference/python-sdk/*.mdx
 uv run python ../../../tai-docs/scripts/gen_studio_sdk.py # reference/studio-sdk/*.mdx
