@@ -115,14 +115,38 @@ The packages a prepared environment installs on its base image, per package mana
 class PreparedEnvironmentRef(BaseModel)
 ```
 
-The ref a provider returns for a prepared environment, which a session spec then names.
+The name of a prepared environment, which a session spec carries.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
+| `model_config` | — |
 | `cache_key` | `str` |
-| `ref` | `str` |
+
+
+## ProviderCapabilities
+
+`tai42_contract.sandbox.capabilities.ProviderCapabilities`
+
+```python
+class ProviderCapabilities(BaseModel)
+```
+
+The facets a provider offers; one it does not offer is refused at create, never downgraded.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `tiers` | `frozenset[SandboxNetwork]` |
+| `egress_allow_list` | `bool` |
+| `internal_cidrs` | `bool` |
+| `isolation` | `frozenset[SandboxIsolation]` |
+| `caps` | `bool` |
+| `create_env` | `bool` |
+| `environment` | `SandboxEnvironmentCapability \| None` |
 
 
 ## Sandbox
@@ -140,12 +164,8 @@ durable workspace disks, prepares environments once, and reaps expired sessions.
 core depends only on this interface and stays sandbox-agnostic; concrete providers
 implement it and register via ``@tai42_app.sandboxes.register_sandbox``.
 
-The provider owns the lifetime of every session object it returns: on the worker that
-created it, it holds a strong reference to each one from `create_session` until the
-session ends (`sleep_session`, `destroy_session`, `reap` or
-`recover_orphans`), and `get_session` there returns that same object. A consumer
-may therefore hold a returned session by weak reference and rely on the provider keeping it
-alive until the session ends.
+A session belongs to its ledger row, never to the worker that created it: a handle on any
+worker is built from the row, every act of it works there, and each act reads the row anew.
 
 ### Members
 
@@ -159,10 +179,18 @@ async create_session(self, spec: SandboxSessionSpec) -> SandboxSession
 
 Create a session from ``spec`` or REJECT it with `SandboxSpecRejectedError`.
 
-Over a key whose row is ``asleep`` the create is the wake, the new spec applied; over a
-``creating`` or ``running`` row it is refused with `SandboxWorkspaceHeldError`,
-whatever the row's durability, and an ephemeral spec over a persistent row is refused in
-every state. The provider holds the returned object until the session ends.
+A spec the operator's policy refuses, or one that needs a facet the provider does not
+offer, is rejected first, whatever holds its key. The key then decides what the create is.
+Over a ``creating`` or ``running`` row it is refused at once with
+`SandboxWorkspaceHeldError`, whatever its spec asks. Over an ``asleep`` row it is
+the wake: the compute comes up over the kept disks with the new spec applied. Over no row
+it is a new session, over the key's kept disks where they stand. An ephemeral spec over an
+``asleep`` row or kept disks is refused with `SandboxDurabilityChangeError`, and kept
+disks that are not the session's own with `SandboxDiskLostError`.
+
+A spec naming a prepared environment that is not ready is refused at once with
+`SandboxEnvironmentNotReadyError`. A create another worker took over raises
+`SandboxCreateTakenOverError`. A create that raises keeps the disks.
 
 **Parameters**
 
@@ -179,11 +207,11 @@ every state. The provider holds the returned object until the session ends.
 async get_session(self, session_id: str) -> SandboxSession
 ```
 
-Fetch a session by its ledger id: on the worker holding it, the object `create_session` returned.
+The handle of the session ``session_id``, rebuilt from its ledger row on any worker.
 
-Raise `SandboxSessionNotFoundError` if the ledger holds no such row. A held session
-the read finds its row no longer serves is ended; a failed kill of its execs raises
-`SandboxActsFailedError`.
+Raise `SandboxSessionNotFoundError` if the ledger holds no such row, and a
+`SandboxError` naming the row where the provider cannot read what the row records
+of its compute.
 
 **Parameters**
 
@@ -214,6 +242,8 @@ async sleep_session(self, session_id: str) -> None
 Stop the session's compute and keep its disks; the row becomes ``asleep``.
 
 Idempotent on an ``asleep`` row; a gone row raises `SandboxSessionNotFoundError`.
+An ephemeral session is refused with `SandboxEphemeralSleepError`, a ``creating``
+row with `SandboxSessionBeingCreatedError`.
 
 **Parameters**
 
@@ -230,10 +260,12 @@ Idempotent on an ``asleep`` row; a gone row raises `SandboxSessionNotFoundError`
 async destroy_session(self, session_id: str, remove_workspace: bool = True) -> None
 ```
 
-End the session's compute and every exec in it, releasing its object.
+End the session's compute and every exec in it, and remove its row.
 
-With ``remove_workspace`` its disks go too; without, they are kept (the reaper's form). Idempotent on an
-already-gone session.
+With ``remove_workspace`` its disks go too; without, a persistent session's are kept.
+Idempotent on an already-gone session; a create still under way is refused with
+`SandboxSessionBeingCreatedError`. A destroy that removed the disks while another
+worker woke the session raises, and can be run again.
 
 **Parameters**
 
@@ -253,7 +285,7 @@ async remove_workspace(self, workspace_key: str) -> None
 
 Remove the kept disks of a key no ledger row holds.
 
-Idempotent; refused with `SandboxWorkspaceHeldError` while a row holds the key.
+Idempotent; refused with `SandboxWorkspaceHeldBySessionError` while a row holds the key.
 
 **Parameters**
 
@@ -270,10 +302,10 @@ Idempotent; refused with `SandboxWorkspaceHeldError` while a row holds the key.
 async reap(self) -> list[str]
 ```
 
-End every session whose ``ttl_seconds`` is a number and whose ``expires_at`` passed.
+Sleep or destroy every ``running`` session whose ``expires_at`` passed.
 
-The disks are kept and each ended session's object released; a session with no TTL is
-never reaped. Returns the ended ids. A failed act raises `SandboxActsFailedError`
+A persistent session is slept, an ephemeral one destroyed; a session with no TTL is never
+reaped. Returns the ids acted on. A failed act raises `SandboxActsFailedError`
 after the last item, every act tried.
 
 
@@ -287,8 +319,8 @@ async recover_orphans(self) -> list[str]
 
 Reconcile the ledger's rows with the provider's labelled objects, each case one act.
 
-Returns a descriptor of each act; it logs none. A failed act raises
-`SandboxActsFailedError` after the last item, every act tried.
+Each act is logged at warning, naming its object; returns a descriptor of each. A failed act
+raises `SandboxActsFailedError` after the last item, every act tried.
 
 
 #### prepare_environment
@@ -299,7 +331,7 @@ Returns a descriptor of each act; it logs none. A failed act raises
 async prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef
 ```
 
-Prepare ``environment`` once and return its ref; a second call with its key returns the cached ref.
+Prepare ``environment`` once and return its name; a second call with its key prepares nothing.
 
 **Parameters**
 
@@ -332,26 +364,15 @@ Remove each prepared environment past its retention that no session row names; r
 A failed act raises `SandboxActsFailedError` after the last item, every act tried.
 
 
-#### network_tiers
+#### capabilities
 
-`tai42_contract.sandbox.base.Sandbox.network_tiers`
-
-```python
-network_tiers: list[SandboxNetwork]
-```
-
-The network tiers this provider enforces as the contract means them.
-
-
-#### enforces_egress_allow_list
-
-`tai42_contract.sandbox.base.Sandbox.enforces_egress_allow_list`
+`tai42_contract.sandbox.base.Sandbox.capabilities`
 
 ```python
-enforces_egress_allow_list: bool
+async capabilities(self) -> ProviderCapabilities
 ```
 
-Whether this provider enforces the deployment's egress allow-list on an ``egress`` session.
+The facets this provider offers as they stand now; a create refuses a spec asking for another.
 
 
 #### exec_default_timeout_seconds
@@ -407,6 +428,23 @@ A group of the same class over ``excs``, so a split or a subgroup stays a failur
 
 
 
+## SandboxCreateTakenOverError
+
+`tai42_contract.sandbox.errors.SandboxCreateTakenOverError`
+
+```python
+class SandboxCreateTakenOverError(SandboxError)
+```
+
+A create whose claim another worker took before its session was running: a failure, the disks kept.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `workspace_key` | — |
+
+
 ## SandboxDirEntry
 
 `tai42_contract.sandbox.models.SandboxDirEntry`
@@ -432,7 +470,7 @@ One entry of a workspace directory, as ``list_dir`` reports it.
 `tai42_contract.sandbox.models.SandboxDirEntryKind`
 
 ```python
-SandboxDirEntryKind = Literal['file', 'directory', 'symlink', 'other']
+SandboxDirEntryKind = Literal['file', 'dir']
 ```
 
 
@@ -444,7 +482,7 @@ SandboxDirEntryKind = Literal['file', 'directory', 'symlink', 'other']
 class SandboxDiskLostError(SandboxRefusedError)
 ```
 
-A wake over a disk whose marker is missing or names another id: the disk is not the session's own.
+A create over kept disks where a marker is missing or names another id: the disk is not the session's own.
 
 ``disk`` is ``workspace`` or ``home``; ``marker_id`` the id the marker carries, ``None`` where
 there is no marker.
@@ -464,6 +502,86 @@ there is no marker.
 ```python
 SandboxDurability = Literal['ephemeral', 'persistent']
 ```
+
+
+## SandboxDurabilityChangeError
+
+`tai42_contract.sandbox.errors.SandboxDurabilityChangeError`
+
+```python
+class SandboxDurabilityChangeError(SandboxSpecRejectedError)
+```
+
+An ephemeral spec over a workspace key whose durable disks stand: a session asleep on them, or disks kept.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `workspace_key` | — |
+
+
+## SandboxEnvironmentCapability
+
+`tai42_contract.sandbox.capabilities.SandboxEnvironmentCapability`
+
+```python
+class SandboxEnvironmentCapability(BaseModel)
+```
+
+How a provider prepares an environment: its form, and what a definition may ask of it.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `form` | `SandboxEnvironmentForm` |
+| `apt` | `bool` |
+| `custom_image` | `bool` |
+
+
+## SandboxEnvironmentForm
+
+`tai42_contract.sandbox.capabilities.SandboxEnvironmentForm`
+
+```python
+SandboxEnvironmentForm = Literal['image', 'directory', 'volume']
+```
+
+
+## SandboxEnvironmentNotReadyError
+
+`tai42_contract.sandbox.errors.SandboxEnvironmentNotReadyError`
+
+```python
+class SandboxEnvironmentNotReadyError(SandboxRefusedError)
+```
+
+A create naming a prepared environment that is not ready: never prepared, removed or still being prepared.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `cache_key` | — |
+
+
+## SandboxEphemeralSleepError
+
+`tai42_contract.sandbox.errors.SandboxEphemeralSleepError`
+
+```python
+class SandboxEphemeralSleepError(SandboxRefusedError)
+```
+
+A sleep of an ephemeral session, which has no disk that outlives its compute.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `session_id` | — |
 
 
 ## SandboxError
@@ -662,6 +780,23 @@ SandboxNetwork = Literal['none', 'internal', 'egress']
 ```
 
 
+## SandboxNotADirectoryError
+
+`tai42_contract.sandbox.errors.SandboxNotADirectoryError`
+
+```python
+class SandboxNotADirectoryError(SandboxRefusedError)
+```
+
+A listing, or a directory's get or put, at a workspace ``path`` that is something else than a directory.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `path` | — |
+
+
 ## SandboxNotATarStreamError
 
 `tai42_contract.sandbox.errors.SandboxNotATarStreamError`
@@ -814,20 +949,6 @@ id: str
 This session's ledger id, minted by the platform.
 
 
-#### workspace_path
-
-`tai42_contract.sandbox.base.SandboxSession.workspace_path`
-
-```python
-workspace_path: str
-```
-
-The provider's ABSOLUTE root path for THIS session's workspace.
-
-Also carried on `SandboxSessionInfo`. Anchors the workspace-relative
-resolution of ``cwd`` / ``path`` (see the module path contract).
-
-
 #### info
 
 `tai42_contract.sandbox.base.SandboxSession.info`
@@ -849,12 +970,9 @@ async touch(self) -> None
 
 Refresh ``expires_at`` by the session's ttl — a keep-alive turn.
 
-Refused with `SandboxSessionHasNoTtlError` on a session with no TTL, with
-`SandboxSessionNotFoundError` on a row that is not ``running``, and with
-`SandboxSessionNotHeldError` on a handle whose runtime session this worker does not
-hold — one `Sandbox.get_session` built from the row alone, or a held session its row
-no longer serves, which is then ended; a failed kill of its execs raises
-`SandboxActsFailedError`.
+Refused with `SandboxSessionHasNoTtlError` on a session with no TTL and with
+`SandboxSessionNotFoundError` on a session whose row is gone, which the call never
+writes back.
 
 
 #### destroy
@@ -873,6 +991,23 @@ End this session: `Sandbox.destroy_session` on its id.
 |---|---|---|---|
 | `remove_workspace` | `bool` | `True` | — |
 
+
+
+## SandboxSessionBeingCreatedError
+
+`tai42_contract.sandbox.errors.SandboxSessionBeingCreatedError`
+
+```python
+class SandboxSessionBeingCreatedError(SandboxRefusedError)
+```
+
+A sleep or a destroy of a session whose create is still under way.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `workspace_key` | — |
 
 
 ## SandboxSessionHasNoTtlError
@@ -939,21 +1074,22 @@ No live session has the requested id.
 | `session_id` | — |
 
 
-## SandboxSessionNotHeldError
+## SandboxSessionNotRunningError
 
-`tai42_contract.sandbox.errors.SandboxSessionNotHeldError`
+`tai42_contract.sandbox.errors.SandboxSessionNotRunningError`
 
 ```python
-class SandboxSessionNotHeldError(SandboxRefusedError)
+class SandboxSessionNotRunningError(SandboxRefusedError)
 ```
 
-A runtime act on a session whose runtime session this worker does not hold.
+An exec or a files verb on a session whose compute is not up: its row is ``creating`` or ``asleep``.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `session_id` | — |
+| `state` | — |
 
 
 ## SandboxSessionSpec
@@ -987,7 +1123,7 @@ or its prepared environment, one of the two, and a persistent spec names its
 | `isolation` | `SandboxIsolation \| None` |
 | `cpu` | `float \| None` |
 | `memory_mb` | `int \| None` |
-| `home_path` | `str \| None` |
+| `home_path` | `str` |
 | `ttl_seconds` | `int \| None` |
 | `labels` | `dict[str, str]` |
 
@@ -1067,6 +1203,25 @@ The interactive iterator's final item, carrying the exec's exit code.
 | `output_bytes_dropped` | `int` |
 
 
+## SandboxTarMemberOutsideWorkspaceError
+
+`tai42_contract.sandbox.errors.SandboxTarMemberOutsideWorkspaceError`
+
+```python
+class SandboxTarMemberOutsideWorkspaceError(SandboxRefusedError)
+```
+
+A directory ``put_file`` with a tar member that lands outside the workspace or is named by an absolute path.
+
+Refused before anything of the tar is unpacked.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `member` | — |
+
+
 ## SandboxUnavailableError
 
 `tai42_contract.sandbox.errors.SandboxUnavailableError`
@@ -1101,6 +1256,24 @@ A verb of the contract a provider lacks answers with this refusal, never a silen
 | `provider` | — |
 
 
+## SandboxWorkspaceHeldBySessionError
+
+`tai42_contract.sandbox.errors.SandboxWorkspaceHeldBySessionError`
+
+```python
+class SandboxWorkspaceHeldBySessionError(SandboxRefusedError)
+```
+
+A removal of a workspace whose key a ledger row holds, whatever the row's state.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `workspace_key` | — |
+| `session_id` | — |
+
+
 ## SandboxWorkspaceHeldError
 
 `tai42_contract.sandbox.errors.SandboxWorkspaceHeldError`
@@ -1109,18 +1282,13 @@ A verb of the contract a provider lacks answers with this refusal, never a silen
 class SandboxWorkspaceHeldError(SandboxRefusedError)
 ```
 
-A ledger row holds the workspace key the call names, so the call is refused.
-
-The message names the row's state: ``a session is up on workspace <key>`` over a
-``creating`` or ``running`` row, ``a session is asleep on workspace <key>`` over an
-``asleep`` row.
+A create over a workspace key whose session is ``creating`` or ``running``.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `workspace_key` | — |
-| `state` | — |
 
 
 ## SessionSandbox
@@ -1133,10 +1301,27 @@ class SessionSandbox(ABC)
 
 The narrowed handle a kind receives: it runs code and moves files, and nothing else.
 
+Every exec and every files verb on a session that is not ``running`` is refused with
+`SandboxSessionNotRunningError`.
+
 It carries none of the session's lifecycle (``touch``, ``destroy``, ``info``, ``id``):
 those are the platform's acts.
 
 ### Members
+
+#### workspace_path
+
+`tai42_contract.sandbox.base.SessionSandbox.workspace_path`
+
+```python
+workspace_path: str
+```
+
+The provider's ABSOLUTE root path for THIS session's workspace.
+
+Also carried on `SandboxSessionInfo`. Anchors the workspace-relative
+resolution of ``cwd`` / ``path`` (see the module path contract).
+
 
 #### policy
 
@@ -1229,12 +1414,19 @@ Write ``data`` to the workspace ``path``; with ``directory``, ``data`` is a tar 
 Refused before the transfer starts: past the put-file bound with
 `SandboxPutFileBoundError`, a path outside the workspace with
 `SandboxPathOutsideWorkspaceError`, and a path at the platform's marker — alone or
-as a tar entry — with `SandboxPlatformPathError`. With ``directory``, ``data`` that
-is no tar stream is refused with `SandboxNotATarStreamError` before anything is
-unpacked. A put at a directory is refused with
+as a tar member — with `SandboxPlatformPathError`. A put at a directory is refused with
 `SandboxIsADirectoryError`; a path under a file, or at something that is not a regular
-file — with ``directory``, not a directory — with `SandboxRefusedError`. A put at a
-symbolic link writes what it resolves to.
+file, with `SandboxRefusedError`. A put at a symbolic link writes what it resolves to.
+
+With ``directory``, a path at something that is not a directory is refused with
+`SandboxNotADirectoryError`, ``data`` that is no tar stream with
+`SandboxNotATarStreamError`, a member that lands outside the workspace or is named by
+an absolute path with `SandboxTarMemberOutsideWorkspaceError`, and one that is no
+directory, regular file, symbolic link or fifo, a hard link among them, with
+`SandboxRefusedError`, each before anything is unpacked. A symbolic-link member is
+written with its target as given; one whose own name ends in ``.`` or ``..``, and one named
+where a directory stands, is refused with `SandboxRefusedError` before anything is
+unpacked.
 
 **Parameters**
 
@@ -1259,7 +1451,8 @@ Raise `SandboxFileNotFoundError` when ``path`` does not
 exist, and `SandboxIsADirectoryError` when, without
 ``directory``, ``path`` is a directory; any other read failure raises the base
 `SandboxError` with the real message. A ``path`` at something that is not a regular
-file — with ``directory``, not a directory — is refused with `SandboxRefusedError`.
+file is refused with `SandboxRefusedError`; with ``directory``, one at something that is
+not a directory with `SandboxNotADirectoryError`.
 A symbolic link at or on ``path`` is read as what it resolves to. The containment and marker
 refusals are `put_file`'s; a directory's tar never carries the marker.
 
@@ -1282,7 +1475,7 @@ async list_dir(self, path: str) -> list[SandboxDirEntry]
 The entries of the workspace directory ``path``, the platform's marker never among them.
 
 Raise `SandboxFileNotFoundError` when ``path`` does not exist, and
-`SandboxRefusedError` when it is not a directory.
+`SandboxNotADirectoryError` when it is not a directory.
 
 **Parameters**
 
