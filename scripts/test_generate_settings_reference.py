@@ -355,6 +355,18 @@ def test_provides_module_group_appears(tmp_path: Path) -> None:
     print("  provides-module settings group: registered")
 
 
+def test_reference_plugins_leaves_out_the_agents_package_in_name_order() -> None:
+    """The reference reads every discovered plugin but ``tai42-agents``, sorted by distribution name."""
+    infos = {
+        name: _plugin_settings.PluginInfo(dist_name=name, top_level=name.replace("-", "_"), spec=None, modules=())
+        for name in ("tai42-tools-zeta", "tai42-agents", "tai42-channel-alpha")
+    }
+
+    selected = generate_settings_reference.reference_plugins(infos)
+
+    assert [info.dist_name for info in selected] == ["tai42-channel-alpha", "tai42-tools-zeta"]
+
+
 def test_own_package_module_not_found_aborts(tmp_path: Path) -> None:
     """A missing module INSIDE the plugin's own top-level package is a real
     breakage and aborts the run loudly."""
