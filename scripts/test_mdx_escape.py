@@ -8,6 +8,7 @@ Runnable from this project::
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import mdx_escape  # noqa: E402
 from mdx_escape import escape_mdx_text, map_outside_code_fences, mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
@@ -312,3 +314,39 @@ def test_table_cell_address_link_keeps_its_escaped_pipe() -> None:
 def test_code_cell_wraps_value_and_escapes_pipe() -> None:
     """A code cell is one backtick span with ``|`` escaped and ``<``/``{`` raw."""
     assert mdx_code_cell("list[str] | None <x> {y}") == "`list[str] \\| None <x> {y}`"
+
+
+def test_escaper_without_node_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no ``node`` on the ``PATH`` the escaper is not started: the call raises."""
+    monkeypatch.setattr(mdx_escape.shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError, match="no `node` on PATH"):
+        mdx_escape._escaper.__wrapped__()
+
+
+def test_escaper_without_its_parser_installed_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With the parser's packages not installed the escaper is not started: the call raises."""
+    monkeypatch.setattr(mdx_escape, "_ESCAPER_DIR", tmp_path)
+    with pytest.raises(RuntimeError, match="parser is not installed"):
+        mdx_escape._escaper.__wrapped__()
+
+
+def test_escaper_exiting_before_its_reply_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An escaper process that exits without a reply fails the call with its exit code."""
+    process = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.readline(); sys.exit(3)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    monkeypatch.setattr(mdx_escape, "_escaper", lambda: process)
+    try:
+        with pytest.raises(RuntimeError, match="exited with code 3 before it replied"):
+            escape_mdx_text("a <b>")
+    finally:
+        mdx_escape._stop(process)
+
+
+def test_escaper_error_reply_raises() -> None:
+    """A request the escaper refuses fails the call with the escaper's error, never returns the text."""
+    with pytest.raises(ValueError, match="unknown operation"):
+        mdx_escape._ask("no-such-operation", "a <b>")
