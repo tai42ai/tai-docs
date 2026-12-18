@@ -1,124 +1,106 @@
 ---
 title: "One bot, many skills"
-description: "Point a conversation route at a relay deep agent that delegates each message to a specialist sub-agent."
+description: "Point a conversation route at an agent template whose skills cover every subject, so each client address gets one session that uses them all."
 icon: "sitemap"
 ---
 
-Give a single WhatsApp number, Telegram bot, or Slack app many skills by routing it
-to a **deep agent** that relays each message to a specialist sub-agent. The bridge
-wiring is unchanged from the other how-tos — only the agent behind the route
-changes.
+One number or chat line can answer many kinds of question. Give an
+[agent template](/concepts/sessions#the-agent-template) the skills those questions need,
+point a conversation route at it, and every client address gets its own
+[session](/concepts/sessions) of that template. The session reads every skill and calls
+the platform tools the template allows. The bridge wiring is the same as in the other
+how-tos; only the template behind the route changes.
 
-## Why a deep agent
+## Why a template with skills
 
-An agent-target conversation route runs one **registered** agent by name, and its
-turn is that agent's `astream`. To fan a single conversation out to several skills,
-the routed agent must be able to delegate — which is exactly what a
-[deep agent](/concepts/deep-agents) does: it plans and calls **sub-agents** as its
-skills.
+An agent-target route opens one session for each client address, owned by the principal
+of the route's `runs_as` key, on that address's first message. Every later message from
+the address is an input to the same session, so it keeps the conversation. What the
+session can do comes from its template: its kind runs the turns, its `skills` are the
+folders the engine reads, and its `tools` are the platform tools the engine may call.
+So one template that lists every skill gives one bot every skill.
 
-The plain `tools_agent` cannot: its input schema omits `subagents` and rejects them
-loudly (`extra="forbid"`, plus a defense-in-depth raise on both faces). Reach for a
-deep agent when one bot needs many skills.
+The `claude_code` [kind](/concepts/sessions#what-a-kind-is) reads a template's skills
+under `.claude/skills/` in the session's workspace. For what a `claude_code` session needs
+to sign in and run, see [`claude_code`](/guides/use-the-ready-made-agents#claude_code-an-agent-kind-run-in-a-session).
 
-## Configure the specialists
+## Write the skills
 
-The only thing you author is the **roster of specialists** — each a name, a
-`description` the relay agent routes on, a `system_prompt`, and the `tools` that
-specialist may use. This is a `DeepSubAgentSpec` roster:
+A template names each skill one of two ways
+([a template's skills](/concepts/sessions#a-templates-skills)):
 
-```json
-[
-  {
-    "name": "account",
-    "description": "Questions about the user's account and profile.",
-    "system_prompt": {"content": "You are the account specialist. Answer only account questions."},
-    "tools": ["lookup_account"]
-  },
-  {
-    "name": "tech-support",
-    "description": "Troubleshooting a device or connection.",
-    "system_prompt": {"content": "You are the technical-support specialist. Walk the user through fixes."},
-    "tools": ["run_diagnostic"]
-  }
-]
+- **A folder of your own stored files**, `{name, source}`: every stored file under
+  `source/` that you may read, written as `<name>/` when the session is built.
+- **An installed skill**, `{name, item}`: a `skill` item an administrator installed
+  through the [marketplace](/concepts/marketplace#the-skill-kind). `tai agents skills`
+  lists the installed skills.
+
+Upload one folder per skill. For the `claude_code` kind, each folder holds the skill's
+`SKILL.md`:
+
+```bash
+tai storage upload skills/account/SKILL.md --file ./account/SKILL.md
+tai storage upload skills/tech-support/SKILL.md --file ./tech-support/SKILL.md
 ```
 
-Bake that roster into a small deep-agent-backed agent registered under a route-able
-name. The agent is a thin authored wrapper — the roster is its whole configuration:
+A template's folders are pinned when it is saved: the save lists the files under each
+`source/` that you may read, and a folder with none is refused
+(`no stored file under <source>`). Upload the files first, then save the template.
 
-```python relay_agent.py
-from tai42_agents.langchain_deep_agent.agent import DeepAgent
-from tai42_agents.langchain_deep_agent.tool_spec import DeepSubAgentSpec
-from tai42_contract.agent import Agent
-from tai42_contract.app import tai42_app
-from tai42_contract.template import TemplatedText
+## Create the template
 
-_SPECIALISTS = [
-    DeepSubAgentSpec(
-        name="account",
-        description="Questions about the user's account and profile.",
-        system_prompt=TemplatedText(content="You are the account specialist. Answer only account questions."),
-        tools=["lookup_account"],
-    ),
-    DeepSubAgentSpec(
-        name="tech-support",
-        description="Troubleshooting a device or connection.",
-        system_prompt=TemplatedText(content="You are the technical-support specialist. Walk the user through fixes."),
-        tools=["run_diagnostic"],
-    ),
-]
+List the skills, the instructions and the tools the skills call:
 
-_deep = DeepAgent()
-
-
-@tai42_app.agents.agent("relay")
-class RelayAgent(Agent):
-    tool_name = "relay"
-    tool_description = "Relay that routes each message to a specialist sub-agent."
-    ToolInput = DeepAgent.ToolInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **_: object) -> str:
-        return await _deep.run(user_message=user_message, thread_id=thread_id, subagents=_SPECIALISTS)
+```bash
+tai agents create front-desk --template '{
+  "kind": "claude_code",
+  "instructions": "Answer each message with the skill that fits it. Answer briefly.",
+  "skills": [
+    {"name": "account", "source": "skills/account"},
+    {"name": "tech-support", "source": "skills/tech-support"}
+  ],
+  "tools": ["lookup_account", "run_diagnostic"]
+}'
 ```
 
-<Note>
-A deep agent nests **one level** of sub-agents — a sub-agent may not itself declare
-sub-agents. Each specialist's `tools` are ordinary client tools the deployment has
-loaded, so the specialist can only use what the turn's execution key is also allowed
-to run.
-</Note>
+`tools` takes tool names or trailing-`*` patterns, or `all-readable` for every tool you
+may read. Leave it out and the session gets the deployment default,
+`TAI_AGENTS_DEFAULT_TOOLS`. A tool call is still authorized by the session's key, so the
+session can only use what that key is also allowed to run.
 
-## Load it and route to it
+To open the template to others, share it ([`tai agents share`](/reference/cli/agents)).
+Sharing does not change which key a route's sessions run as.
 
-Name the module under `agents[]` — importing it registers `relay` — and enable the
-[deep-agent module](/concepts/deep-agents) it builds on.
+## Route to it
 
-```yaml manifest.yml
-agents:
-  - title: langchain-deep-agent
-    module: tai42_agents.langchain_deep_agent
-    include: [langchain_deep_agent]
-  - title: relay
-    module: myapp.relay_agent
-```
-
-Point any conversation route at `relay` — the channel and execution-key wiring is
-exactly as in the other guides:
+Point a conversation route at the template. `--target-kind` defaults to `agent`. The
+channel and execution-key wiring is exactly as in the other guides, and `--runs-as` must
+name a key of the route's owner:
 
 ```bash
 tai conversations create chat-line \
-  --door channel:twilio --target-name relay --runs-as chat-bot \
+  --door channel:twilio --target-name front-desk --runs-as chat-bot \
   --identity whatsapp:+14155238886
 ```
 
-Now one number answers account and tech-support questions, each handled by its
-specialist, with one shared conversation thread per client.
+Now one number answers account and tech-support questions. Each client address has one
+session that uses both skills, and a linked person's addresses share one session. When
+that session ends, the address's next message opens a new one, and so does a route that
+now names another template. The sessions count against the
+[limits](/concepts/sessions#the-limits-a-person-meets) of the key's principal, who sees
+them in their own session list. When a message is refused because of the state of its
+session, route or key, the sender gets the route's `unavailable` reply ("This line is not
+available right now.").
+
+To shape what the session receives, or what each final message sends back, set the
+route's `start_expr` and `reply_expr`; see
+[the programs of a session's turn](/concepts/client-conversations#agent-session-and-tool-targets).
 
 ## See also
 
-- [Deep agents](/concepts/deep-agents) — the sub-agent model.
-- [Author an agent](/guides/author-an-agent) — the authoring surface used above.
-- [WhatsApp to an agent](/guides/whatsapp-to-agent) — the full channel + key setup.
-- [Client conversations](/concepts/client-conversations) — how a route runs its
-  agent.
+- [Sessions](/concepts/sessions): templates, skills, kinds and limits.
+- [Author a skill plugin](/plugins/authoring-skill-plugins): ship a skill once for every
+  template.
+- [WhatsApp to an agent](/guides/whatsapp-to-agent): the full channel and key setup.
+- [Client conversations](/concepts/client-conversations): how a route opens and feeds a
+  session.
