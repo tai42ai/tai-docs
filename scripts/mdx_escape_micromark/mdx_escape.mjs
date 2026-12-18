@@ -1,6 +1,6 @@
 // Escapes Markdown text for the MDX pages of the site: the text is read as the Markdown it is and written back
 // with the site's own Markdown writer and its MDX, GFM and math extensions, which escape whatever MDX would read
-// differently.
+// differently, plus the declarations those extensions lack (`SAFE_WRITING`).
 //
 // Reads one JSON request per line on stdin, `{"op": "text" | "cell" | "code_cell" | "fences", "text": "..."}`,
 // and writes one JSON reply per line on stdout, `{"result": ...}` or `{"error": "..."}`.
@@ -12,12 +12,32 @@ import {fromMarkdown} from 'mdast-util-from-markdown'
 import {gfmFromMarkdown, gfmToMarkdown} from 'mdast-util-gfm'
 import {mathToMarkdown} from 'mdast-util-math'
 import {mdxToMarkdown} from 'mdast-util-mdx'
-import {toMarkdown} from 'mdast-util-to-markdown'
+import {defaultHandlers, toMarkdown} from 'mdast-util-to-markdown'
 import {gfm} from 'micromark-extension-gfm'
 import {mdxMd} from 'micromark-extension-mdx-md'
 
 const READING = {extensions: [gfm(), mdxMd()], mdastExtensions: [gfmFromMarkdown()]}
-const WRITING = {extensions: [gfmToMarkdown(), mdxToMarkdown(), mathToMarkdown()]}
+// What follows a shortcut reference can join it into another construct; the collapsed form reads the same and
+// cannot be joined.
+function writtenCollapsed(handle) {
+  const writeCollapsed = (node, parent, state, info) =>
+    handle(node.referenceType === 'shortcut' ? {...node, referenceType: 'collapsed'} : node, parent, state, info)
+  writeCollapsed.peek = handle.peek
+  return writeCollapsed
+}
+
+const SAFE_WRITING = {
+  // MDX reads a line opening with `import ` or `export ` as ESM.
+  unsafe: [
+    {atBreak: true, character: 'i', after: 'mport '},
+    {atBreak: true, character: 'e', after: 'xport '}
+  ],
+  handlers: {
+    linkReference: writtenCollapsed(defaultHandlers.linkReference),
+    imageReference: writtenCollapsed(defaultHandlers.imageReference)
+  }
+}
+const WRITING = {extensions: [gfmToMarkdown(), mdxToMarkdown(), mathToMarkdown(), SAFE_WRITING]}
 // A cell's text is read where it stands, inside a table row.
 const CELL_ROW_BEFORE = '| a |\n| - |\n| '
 const CELL_ROW_AFTER = ' |'
@@ -32,10 +52,12 @@ function escapeText(text) {
   return write(fromMarkdown(text, READING))
 }
 
-// A backslash before a pipe of the text escapes the backslash, so the pipe after it ends the cell: the row's
-// cells are written apart by the delimiter the writer puts between cells.
+// A cell is one line: its whitespace runs are one space. A backslash before a pipe of the text escapes the
+// backslash, so the pipe after it ends the cell: the row's cells are written apart by the delimiter the writer
+// puts between cells.
 function escapeCell(text) {
-  const [table] = fromMarkdown(CELL_ROW_BEFORE + text.replaceAll('|', '\\|') + CELL_ROW_AFTER, READING).children
+  const line = text.split(/\s+/).filter(Boolean).join(' ')
+  const [table] = fromMarkdown(CELL_ROW_BEFORE + line.replaceAll('|', '\\|') + CELL_ROW_AFTER, READING).children
   return table.children[1].children.map(write).join(' | ')
 }
 

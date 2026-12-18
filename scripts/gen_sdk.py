@@ -264,7 +264,7 @@ def render_params_table(func: Function, param_docs: dict[str, str]) -> str:
         typ = mdx_code_cell(p.annotation) if p.annotation is not None else "—"
         default = mdx_code_cell(p.default) if p.default is not None else "—"
         desc = mdx_table_cell(normalize_rst(param_docs.get(p.name, ""))) or "—"
-        rows.append(f"| `{p.name}` | {typ} | {default} | {desc} |")
+        rows.append(f"| {mdx_code_cell(p.name)} | {typ} | {default} | {desc} |")
     if not rows:
         return ""
     header = "| Parameter | Type | Default | Description |\n|---|---|---|---|\n"
@@ -293,7 +293,7 @@ def render_attrs_table(cls: Object) -> str:
         labels = getattr(member, "labels", set()) or set()
         typ = mdx_code_cell(member.annotation) if getattr(member, "annotation", None) is not None else "—"
         note = " *(property)*" if "property" in labels else ""
-        rows.append(f"| `{name}`{note} | {typ} |")
+        rows.append(f"| {mdx_code_cell(name)}{note} | {typ} |")
     if not rows:
         return ""
     header = "| Attribute | Type |\n|---|---|\n"

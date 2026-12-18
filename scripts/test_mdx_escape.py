@@ -116,6 +116,31 @@ def test_fragment_written_without_a_line_ending() -> None:
     assert escape_mdx_text("") == ""
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("import the file first", "&#x69;mport the file first"),
+        ("Set it:\n\nexport FOO=bar\n\ndone", "Set it:\n\n&#x65;xport FOO=bar\n\ndone"),
+        ("import y from 'z'", "&#x69;mport y from 'z'"),
+    ],
+)
+def test_line_opening_with_an_esm_keyword_kept_prose(text: str, expected: str) -> None:
+    """MDX reads a line opening with ``import`` or ``export`` and a space as ESM, so its first letter is escaped."""
+    assert escape_mdx_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[a]: http://z\n\n[a]http://h/<x>", "[a]: http://z\n\n[a][][http://h/](http://h/)\\<x>"),
+        ("[a]: http://z\n\n[a]\\: b", "[a]: http://z\n\n[a][]: b"),
+    ],
+)
+def test_shortcut_reference_kept_a_reference_whatever_follows(text: str, expected: str) -> None:
+    """A shortcut reference is written collapsed: a link or a colon after it cannot join it into another construct."""
+    assert escape_mdx_text(text) == expected
+
+
 def test_map_outside_code_fences_reads_every_fence_form() -> None:
     """The transform reaches the text around a tilde fence and never the fence."""
     assert map_outside_code_fences("a <x>\n~~~\nb\n~~~\nc", str.upper) == "A <X>\n~~~\nb\n~~~\nC"

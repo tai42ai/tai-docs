@@ -73,7 +73,7 @@ def escape_mdx_text(text: str) -> str:
 
 def mdx_table_cell(text: str) -> str:
     r"""Return Markdown ``text`` as one MDX table cell: one line, escaped, every ``|`` as ``\|``."""
-    return _ask("cell", " ".join(str(text).split()))
+    return _ask("cell", str(text))
 
 
 def mdx_code_cell(value: object) -> str:

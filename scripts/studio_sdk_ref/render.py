@@ -114,7 +114,7 @@ def render_params_table(sig: dict) -> str:
         default_cell = mdx_code_cell(str(default)) if default is not None else "—"
         optional = " *(optional)*" if (p.get("flags") or {}).get("isOptional") else ""
         desc = mdx_table_cell(render_comment_text(p.get("comment"))) or "—"
-        rows.append(f"| `{name}`{optional} | {typ} | {default_cell} | {desc} |")
+        rows.append(f"| {mdx_code_cell(name)}{optional} | {typ} | {default_cell} | {desc} |")
     if not rows:
         return ""
     header = "| Parameter | Type | Default | Description |\n|---|---|---|---|\n"
@@ -140,7 +140,7 @@ def render_members_table(iface: dict, heading: str) -> str:
         else:
             type_text = type_str(member.get("type"))
             desc = mdx_table_cell(render_comment_text(member.get("comment")))
-        rows.append(f"| `{name}{optional}` | {mdx_code_cell(type_text)} | {desc or '—'} |")
+        rows.append(f"| {mdx_code_cell(name + optional)} | {mdx_code_cell(type_text)} | {desc or '—'} |")
     if not rows:
         return ""
     header = f"| {heading} | Type | Description |\n|---|---|---|\n"
@@ -242,7 +242,7 @@ def _render_enum_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tup
     if summary:
         parts.append(escape_mdx_text(summary) + "\n")
     rows = [
-        f"| `{member.get('name')}` | {mdx_code_cell(type_str(member.get('type')))} | "
+        f"| {mdx_code_cell(member.get('name'))} | {mdx_code_cell(type_str(member.get('type')))} | "
         f"{mdx_table_cell(render_comment_text(member.get('comment'))) or '—'} |"
         for member in refl.get("children", []) or []
     ]
