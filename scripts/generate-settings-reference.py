@@ -56,6 +56,7 @@ try:
     from tai42_skeleton.app.route_registry import load_api_routes
 
     from _plugin_settings import _all_settings_subclasses, discover_plugins, import_plugin_settings
+    from mdx_cells import code_cell, mdx_cell
 except ImportError as exc:  # pragma: no cover - environment guard
     print(
         f"generate-settings-reference: the tai42_skeleton/tai42_kit packages are not "
@@ -209,27 +210,6 @@ def audit_secrets(groups: list[dict]) -> None:
             file=sys.stderr,
         )
         raise SystemExit(1)
-
-
-def mdx_cell(text: str) -> str:
-    """Escape a value for safe inclusion in a plain-text MDX table cell."""
-    return (
-        str(text)
-        .replace("|", "\\|")
-        .replace("{", "&#123;")
-        .replace("}", "&#125;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
-
-
-def code_cell(text: str) -> str:
-    """Wrap a value in an inline code span for an MDX table cell.
-
-    Inside a code span MDX leaves ``{``/``}``/``<``/``>`` literal, so only the
-    table delimiter ``|`` needs escaping.
-    """
-    return "`" + str(text).replace("|", "\\|") + "`"
 
 
 # Default factories that build an empty container are literal defaults, as is a

@@ -44,26 +44,9 @@ PAGE = DOCS_ROOT / "concepts" / "config-and-secrets.mdx"
 START_MARKER = "{/* GENERATED:gated-features-table START */}"
 END_MARKER = "{/* GENERATED:gated-features-table END */}"
 
+sys.path.insert(0, str(SCRIPT_DIR))
 
-def mdx_cell(text: str) -> str:
-    """Escape a value for safe inclusion in a plain-text MDX table cell."""
-    return (
-        str(text)
-        .replace("|", "\\|")
-        .replace("{", "&#123;")
-        .replace("}", "&#125;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
-
-
-def code_cell(text: str) -> str:
-    """Wrap a value in an inline code span for an MDX table cell.
-
-    Inside a code span MDX leaves ``{``/``}``/``<``/``>`` literal, so only the
-    table delimiter ``|`` needs escaping.
-    """
-    return "`" + str(text).replace("|", "\\|") + "`"
+from mdx_cells import code_cell, mdx_cell  # noqa: E402
 
 
 def render_table() -> str:

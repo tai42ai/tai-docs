@@ -28,6 +28,7 @@ DOCS_ROOT = SCRIPT_DIR.parent
 GUIDE = DOCS_ROOT / "guides" / "standard-toolbox.mdx"
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from mdx_cells import mdx_cell  # noqa: E402
 from registry import load_registry  # noqa: E402
 
 # The package whose tools/extensions ARE the standard toolbox.
@@ -41,18 +42,6 @@ END_MARKER = "{/* GENERATED:toolbox-table END */}"
 # Human labels for the kind column, in stable section order.
 KIND_LABELS = {"tool": "Tool", "extension": "Extension"}
 _KIND_RANK = {kind: i for i, kind in enumerate(TOOLBOX_KINDS)}
-
-
-def mdx_cell(text: str) -> str:
-    """Escape a value for safe inclusion in an MDX table cell."""
-    return (
-        str(text)
-        .replace("|", "\\|")
-        .replace("{", "&#123;")
-        .replace("}", "&#125;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
 
 
 def toolbox_rows(listings: list[dict]) -> list[dict]:
