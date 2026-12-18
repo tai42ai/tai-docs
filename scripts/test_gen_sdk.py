@@ -28,6 +28,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import gen_sdk  # noqa: E402
+import sdk_mdx  # noqa: E402
 import sdk_pages  # noqa: E402
 
 
@@ -152,7 +153,7 @@ def test_setext_heading_in_prose_becomes_bold() -> None:
     body.
     """
     text = "Intro paragraph.\n\nMy Heading\n----------\nBody text here.\n"
-    out = gen_sdk.mdx_escape_prose(text)
+    out = sdk_mdx.normalize_rst(text)
     assert "**My Heading**" in out, "setext heading not folded to bold"
     assert "----------" not in out, "setext underline line not dropped"
     assert "**My Heading**\n\nBody text here." in out, "no blank line between heading and body"
@@ -162,7 +163,7 @@ def test_setext_heading_in_prose_becomes_bold() -> None:
 def test_thematic_break_after_blank_line_preserved() -> None:
     """A dash rule that follows a blank line is a thematic break, left as is."""
     text = "Paragraph one.\n\n---\n\nParagraph two.\n"
-    out = gen_sdk.mdx_escape_prose(text)
+    out = sdk_mdx.normalize_rst(text)
     assert "\n---\n" in out, "thematic break after a blank line must be preserved"
     assert "**" not in out, "a thematic break must not become bold text"
     print("  thematic break after blank line: preserved")
@@ -171,7 +172,7 @@ def test_thematic_break_after_blank_line_preserved() -> None:
 def test_setext_underline_inside_fence_preserved() -> None:
     """A dash line inside a fenced code block is verbatim, never a heading."""
     text = "Example:\n\n```\nHeading\n-------\n```\n"
-    out = gen_sdk.mdx_escape_prose(text)
+    out = sdk_mdx.normalize_rst(text)
     assert "```\nHeading\n-------\n```" in out, "fenced dash line must pass through verbatim"
     assert "**Heading**" not in out, "a fenced dash line must not be folded to bold"
     print("  setext underline inside fence: preserved")
