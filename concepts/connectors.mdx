@@ -1,118 +1,155 @@
 ---
-title: "Connectors"
-description: "OAuth connections to outside apps."
+title: "Connections and connectors"
+description: "Accounts at outside services: the connector an installed item ships, the connection a principal makes with it, and the settings beside them."
 icon: "plug"
 ---
 
-A connector is an OAuth connection to an outside app. It binds a running server to
-a third party — Google, Atlassian, and others — and manages the token exchange and
-storage so a tool can call an authenticated API without ever handling raw
-credentials.
+A **connection** is an account at an outside service — an OAuth grant, a pasted API key
+or bot token — held by the principal who made it. A **connector** is the recipe an
+installed plugin item ships for making a connection. Installing the item is an
+administrator's act, once per deployment; connecting an account is any principal's,
+to a service an installed item carries.
 
-## The provider-agnostic engine
+## Settings against connections
 
-The connector engine is provider-agnostic. The domain and wire models and the
-provider ABCs live in the contract; the skeleton owns the runtime — the OAuth
-flow, the token store, the resolver, and the stdio glue.
+A value's kind decides its home:
 
-A provider is one **descriptor** — a `ConnectorDescriptor` — declaring the
-provider's id, its OAuth or no-auth mode, the env var names that hold its client
-credentials, its sub-services and their scopes and MCP endpoints, and an `icon_url`
-brand mark. The `icon_url` must be an `https://` URL (the same rule the plugin
-descriptor's `icon` follows), so the catalog serves it verbatim with no bundled
-asset to host. See the [ConnectorDescriptor
-reference](/reference/python-sdk/contract-connectors) for the full schema.
+| Value | Home | Set by |
+| --- | --- | --- |
+| What the deployment itself is or pays for — a database password, a signing key, a storage bucket, the vendor app an administrator registers, a deployment-paid model key | a **setting**: typed, set at install, edited on the plugin's settings page, never personal | an administrator |
+| An account at an outside service, secret or not | a **connection**: an [owned record](/concepts/ownership) | the principal who connects; an administrator for a shared one |
 
-Providers come from the server [manifest](/concepts/manifest)'s `connectors`
-list. A [marketplace](/concepts/marketplace) install of a connector patches one
-descriptor into that list; you can also add one by hand. The server registers
-each listed descriptor at boot and on every reload — there is no import
-side-effect and no code to install, so a whole OAuth integration is just a
-manifest entry.
+A setting never names a principal's connection. The one exception is the deployment's
+**shared** connection, below: a kind's connections setting may name only shared
+connections, and each one is checked against the connection store every time the
+setting is resolved.
 
-## Tokens resolved at call time
+## The connector
 
-A managed connection is referenced from the manifest by its provider and
-sub-service; the actual credential is resolved at call time, per outbound request.
-The resolver serves a healthy, still-fresh token on the hot path without locking,
-and only takes a lock to refresh a stale one — so replicas racing an expired token
-converge on one refresh.
+An item of a kind that may carry a personal capability — an `mcp-server`, a `tool`, a
+`channel` or an `agent-kind` — may ship a `connector` block in its `tai-plugin.yml`. An
+infrastructure item carries none: its install is refused if it declares one. The
+block is a `ConnectorDescriptor`: the connector's `id`, the **ways** it offers to
+connect, and its sub-services — the remote MCP servers or entry points its connections
+reach. See the [ConnectorDescriptor reference](/reference/python-sdk/contract-connectors)
+for the full schema.
 
-The resolved credential is injected on the right channel for the transport: an
-`Authorization: Bearer` header for HTTP, or the `_meta` token field for a stdio
-MCP server. A connection can also be no-auth-with-config, in which case configured
-values are injected as headers or environment instead of a token.
+Each way has an `id`, a `label`, and a credential: `oauth` (a sign-in — its issuer,
+scopes and endpoints, never a client) or `form` (the fields the person fills, each
+marked secret or not; a pasted token is a form with one secret field). A connection
+holds exactly one way's values, and records the way it was made under. A connector
+declares at most one `oauth` way. An `agent-kind` item's connector — the person's own
+sign-in for the kind's engine — may also list each way's **hosts**: the hosts a session
+running under a connection of that way may reach, expanded from the connection's
+non-secret field values at each session create (see
+[the sandbox's network reach](/concepts/sandbox#network-reach)).
 
-## Where tokens live
+The connectors the installed items ship are the manifest's `connectors` list, written
+by the install. The server registers each one at boot and on every reload, so listing
+and resolving connectors reads the in-memory registry and never the database.
 
-The token store keeps tokens in Redis as a cache and Postgres as the source of
-truth. It comes up **only when its database is configured** — the [named
-database](/concepts/config-and-secrets#named-databases) the core `skeleton`
-component binds to, on with a non-empty `TAI_DATABASE_<NAME>_PG_PASSWORD` — the
-same presence gate every other database-backed feature uses. That gate is what
-turns connectors on for a deployment; absent it, connectors are off and startup
-never opens Postgres for them. With the database configured and none reachable,
-startup fails loudly.
+### The vendor app
 
-The **provider catalog is not loaded from the database**. The server registers
-each descriptor in the [manifest](/concepts/manifest)'s `connectors` list through
-its `register_connector` seam at boot and on every reload, so listing and
-resolving providers reads the in-memory registry and never touches Postgres. Only
-the token store, above, uses the database.
+An OAuth sign-in needs a client registered at the vendor. Where the sign-in service
+gives none by itself, an administrator registers the **vendor app** — its client id and
+secret — through the marketplace's routes:
 
-## Connection health
+| Method & path | Purpose |
+| --- | --- |
+| `GET /api/marketplace/items/{item}/connectors/{connector}/vendor-app/discovery` | the sign-in services the connector lists, the redirect URI an app must allow, and whether a client is set |
+| `PUT /api/marketplace/items/{item}/connectors/{connector}/vendor-app` | store the vendor app; the secret goes only to the sealed client store |
+| `GET /api/marketplace/items/{item}/connectors/{connector}/vendor-app` | its client id, method and issuer, and whether a secret is set |
+| `DELETE /api/marketplace/items/{item}/connectors/{connector}/vendor-app` | remove it; connections already made stay their owners' |
 
-A connection carries a health state, so a token that has stopped refreshing or a
-connection that needs re-authorising surfaces as a clear, typed condition rather
-than a silent failure at call time. Reconnect-required and refresh-failing states
-raise their own errors. A successful reconnect re-probes, on every worker, the
-connection's entries that its lapsed credential had knocked out, so their tools
-return at once rather than at the background re-probe's next pass.
+The vendor app is a setting of the deployment with one home, bound to the sign-in
+service that issued it. A connector names no client environment variable.
+
+## The connection
+
+A connection is a personal thing: its owner's own, never borrowed and reached by no other
+principal. It carries its connector, its way, its credential kind (`oauth` or `form`),
+the sub-services it enables, and a **state**: `connected` (used), `expired` (refreshed
+at its next use), or `revoked` and `error` (refused until its owner reconnects it).
+
+A connector's **cardinality** comes from its item's kind:
+
+- **`one`** — a principal holds one connection of the connector.
+- **`many`** — a principal may hold several, each identified by its id and shown by its
+  account identity.
+
+### The shared fallback
+
+An administrator may mark their own connection the deployment's **shared** one of its
+connector. It is shared with the whole deployment or not at all. It is the fallback for a
+principal who has **no** connection of that connector: a principal's own connection,
+whatever its state, is never passed over for the shared one. For a `one` connector, an
+administrator's share of another connection replaces the shared one: its grant is
+revoked at the vendor and the record goes back to its owner as a private, `revoked`
+connection.
+
+### Resolved at the moment of use
+
+The connection a call uses is resolved when the call is made, for the acting principal:
+
+- For a `one` connector, the principal's own connection decides; only a principal with
+  none takes the deployment's shared one. With neither, the call is refused:
+  `no connection for <connector>: <principal> has none and the deployment shares none`.
+- For a `many` connector, the call may name one of the principal's own connections or a
+  shared one; with none named, exactly one candidate is used and several are refused,
+  naming them.
+- A connector no installed item ships is refused: `connector <connector> is not installed`.
+
+The resolver serves a healthy, still-fresh token on the hot path without locking, and
+only takes a lock to refresh a stale one. The credential is injected on the right
+channel for the transport: an `Authorization: Bearer` header for HTTP, or the `_meta`
+token field for a stdio MCP server; a form connection's values go as headers or
+environment as its fields declare.
+
+### Where connections live
+
+The connection store keeps connections in Redis as a cache and Postgres as the source of
+truth, each connection one encrypted record. It comes up **only when its database is
+configured** — the [named database](/concepts/config-and-secrets#named-databases) the
+core `skeleton` component binds to, on with a non-empty
+`TAI_DATABASE_<NAME>_PG_PASSWORD`. Absent it, connections are off and startup never
+opens Postgres for them; with the database configured and none reachable, startup fails
+loudly.
 
 ## The tools a connection mounts
 
-A connection's MCP entry mounts every tool its server lists until a pick is saved.
-The pick is the entry's `include` / `exclude` (the Studio's Connectors pick step or
-`tai mcp pick`), and a reconnect keeps it: the connector rewrites the rest of the
-entry and leaves the selection as it is.
+A connection's MCP entry mounts every tool its server lists until a pick is saved. The
+pick is the entry's `include` / `exclude` (the Studio's pick step or `tai mcp pick`), and
+a reconnect keeps it.
 
 ## Engine settings
 
-The engine's own settings apply to every connector, not to any one provider. A
-provider adds only its own client credentials (the `CONNECTORS_<PROVIDER>_*` env
-var names its descriptor declares); these `CONNECTORS_*` keys are shared:
+The engine's own settings apply to every connector:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `CONNECTORS_KEK` | unset | Base64 32-byte key encrypting stored tokens (AES-GCM). Required — the engine raises when it needs to encrypt or decrypt and this is missing or malformed. |
-| `CONNECTORS_STATE_HMAC_KEY` | unset | Base64 key of at least 32 bytes signing the OAuth `state`. Required. |
-| `CONNECTORS_REDIRECT_URI_ALLOWLIST` | empty | Comma-separated origins allowed to receive the callback. Empty rejects every connect flow — there is no implicit fallback. |
-| `CONNECTORS_OAUTH_BRIDGE_URL` | unset | Shared bridge origin, when the callback does not live on this deployment. It must also appear in the allowlist or every connect flow fails closed. |
-| `CONNECTORS_MAX_SESSION_TTL` | 180 days | Longest a stored connection stays valid — an inactivity cap, reset on every successful use or refresh. |
+| `CONNECTORS_KEK` | unset | Base64 32-byte key encrypting stored connections (AES-GCM). Required before any connection is stored. |
+| `CONNECTORS_KEK_PREVIOUS` | unset | Comma-separated base64 32-byte keys connections may still be encrypted under while a key rotation completes; used only to decrypt. |
+| `CONNECTORS_STATE_HMAC_KEY` | unset | Base64 key of at least 32 bytes signing the OAuth `state`. Required before a connect flow starts. |
+| `CONNECTORS_REDIRECT_URI_ALLOWLIST` | empty | Comma-separated origins allowed as OAuth redirect origins. Empty refuses every connect flow. |
+| `CONNECTORS_MAX_SESSION_TTL` | 180 days | How long a connection lives without being used or refreshed; each use restarts it. |
+| `CONNECTORS_CLIENT_NAME` | `Tai` | The name an authorization server shows on its consent screen. |
+| `CONNECTORS_CLIENT_ID_DOCUMENT` | `true` | Whether the platform offers its client-identity document to authorization servers that support it. |
 
-The `CONNECTORS_KEK` and `CONNECTORS_STATE_HMAC_KEY` are key material: they are kept
-out of logs and are refused inside a settings profile. The origin a provider registers
-with must appear in `CONNECTORS_REDIRECT_URI_ALLOWLIST`, and it must be https for
-anything but a local host.
+The `CONNECTORS_KEK` and `CONNECTORS_STATE_HMAC_KEY` are key material: they are kept out
+of logs and are never part of a settings profile. After a key rotation,
+`tai connections reencrypt-tokens` rewrites every stored connection under the current key.
 
 ## Managing connections
 
-Drive the OAuth lifecycle from the CLI:
-
 ```bash
-tai connectors providers      # list the registered providers
-tai connectors connections    # list live connections
-tai connectors connect <provider>
-tai connectors reconnect <id>
-tai connectors disconnect <id>
+tai connections connectors            # the installed services with a connector, and their ways
+tai connections connect <connector>   # connect an account under one of its ways
+tai connections list                  # your connections
+tai connections reconnect <id>
+tai connections share <id>            # an administrator's own connection: the deployment's shared one
+tai connections disconnect <id>
 ```
 
-<Note>
-The platform documents connectors at the platform level. A specific provider's
-setup — its scopes, redirect URIs, and environment — lives in that connector's
-own repository, reachable from the [Plugins section](/plugins).
-</Note>
-
-See the [Connect an account guide](/guides/connect-an-oauth-provider) for
-the end-to-end flow and the [HTTP API reference](/reference/api/index) for the
-connector routes.
+See [Connect an account](/guides/connect-an-oauth-provider) for the end-to-end flow,
+[`tai connections`](/reference/cli/connections) for every command, and the
+[HTTP API reference](/reference/api/index) for the `/api/connections` routes.
