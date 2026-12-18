@@ -11,7 +11,8 @@ Guarantees: header + install line + permissions table + per-item anchors render;
 image references rewrite to the committed path; the canonical validator refuses
 unsafe third-party mdx; a non-raster image is refused; an unmapped first-item kind
 is a loud failure naming it; an empty enumeration is a loud nonzero exit; the nav
-group is built grouped by first-item kind.
+group is built grouped by first-item kind, a ``skill`` listing under "Skills" after
+"Agents" and an ``agent-kind`` listing under "Agents".
 """
 
 from __future__ import annotations
@@ -266,6 +267,55 @@ def test_build_nav_group_by_kind() -> None:
     print("  nav: grouped by first-item kind in fixed order")
 
 
+def _skill_spec() -> dict:
+    """A skill plugin: one ``skill`` item whose block names its folder."""
+    return {
+        "spec_version": 1,
+        "namespace": "tai42",
+        "name": "skill-demo",
+        "display_name": "Demo skill",
+        "package": "tai42-skill-demo",
+        "description": "A demo skill.",
+        "premium": False,
+        "permissions": {"network": False, "subprocess": False, "filesystem": False},
+        "provides": [
+            {"kind": "skill", "name": "demo", "description": "Write demos.", "skill": {"path": "skills/demo"}},
+        ],
+    }
+
+
+def _agent_kind_spec() -> dict:
+    """An agents plugin whose first item is an ``agent-kind``."""
+    spec = _spec(first_kind="agent-kind")
+    spec["name"] = "agents-demo"
+    return spec
+
+
+def test_skill_listing_files_under_skills_after_agents() -> None:
+    skill_plan = gen_plugins.process_listing(_skill_spec(), _files(body="Body.\n"))
+    agents_plan = gen_plugins.process_listing(_agent_kind_spec(), _files(body="Body.\n"))
+
+    assert skill_plan["group"] == "Skills"
+    page = skill_plan["pages"]["plugins/tai42/skill-demo"]
+    assert "<Info>`Skill` plugin · listing `tai42/skill-demo`</Info>" in page
+    assert "`Skill` — Write demos." in page
+
+    labels = [sub["group"] for sub in gen_plugins.build_nav_group([skill_plan, agents_plan])["pages"][1:]]
+    assert labels == ["Agents", "Skills"]
+    print("  nav: a skill listing files under Skills, after Agents")
+
+
+def test_agent_kind_listing_files_under_agents() -> None:
+    plan = gen_plugins.process_listing(_agent_kind_spec(), _files(body="Body.\n"))
+
+    assert plan["group"] == "Agents"
+    page = plan["pages"]["plugins/tai42/agents-demo"]
+    assert "<Info>`Agent kind` plugin · listing `tai42/agents-demo`</Info>" in page
+    assert "`Agent kind` — Do a thing." in page
+    assert "`Extension` — Wrap a tool." in page
+    print("  nav: an agent-kind listing files under Agents")
+
+
 # --- prune -----------------------------------------------------------------
 
 
@@ -360,6 +410,8 @@ def main() -> int:
     test_unmapped_first_item_kind_fails_loud()
     test_sniff_raster()
     test_build_nav_group_by_kind()
+    test_skill_listing_files_under_skills_after_agents()
+    test_agent_kind_listing_files_under_agents()
     print("test_gen_plugins: OK (run under pytest for the monkeypatch case)")
     return 0
 
