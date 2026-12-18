@@ -155,24 +155,91 @@ its process group past its own exit, at its deadline and by `kill()`, file
 transfer, workspace-path resolution, the consumer-label round trip, the TTL reap,
 and the loud rejection of a spec the provider cannot honor.
 
-## Durability
+## Disks and sleep
 
-Durability is one tier on the session spec: `durability: "ephemeral" |
-"persistent"`. An ephemeral session's workspace dies with the session. A
-persistent session binds a durable workspace volume (`tai-sbx-<workspace_key>`)
-provisioned at the distribution layer — a PVC on Kubernetes, a named volume in
-Compose — that survives the session and its reap.
+Durability is one tier on the session spec: `durability: "ephemeral" | "persistent"`.
+An ephemeral session has one disk that dies with the session. A persistent session has
+two durable disks, both named from its `workspace_key`: the workspace, mounted at
+`/workspace` (`tai-sbx-<workspace_key>`), and the home, mounted at the spec's
+`home_path`, the image user's home (`tai-sbx-<workspace_key>.home`). The names are
+logical: each provider maps them to its own objects. File transfer and listing reach
+`/workspace` only; no verb serves the home.
 
-There is no platform "git tier": taking data off-box for backup is a consumer's
-own action with its own credentials. The deployment side of durability lives on
+A persistent session can **sleep**: `sleep_session` stops the compute — the container,
+the pod, the process group — and keeps both disks. A create over the same key later is
+the **wake**: the compute comes up over the kept disks with the new spec applied. The
+create that makes the disks writes a marker, `.tai42-session`, at each disk's root, and a
+wake reads both before anything runs; a missing or foreign marker refuses the wake with
+the cause (`workspace lost: no marker`, `home lost: marker of <id>`, …), never a fresh
+disk in silence.
+
+`destroy_session` ends the compute and every command still running in it; with
+`remove_workspace` it removes both disks, without it keeps them (the reaper's form).
+`remove_workspace` removes the kept disks of a key no session holds. A session's
+`ttl_seconds` is its reap deadline when it is a number; `null` leaves its lifetime to the
+consumer that owns it, and the reaper never touches it.
+
+There is no platform "git tier": taking data off-box for backup is a consumer's own
+action with its own credentials. The deployment side of durability lives on
 [operate/sandbox](/operate/sandbox).
+
+## Network reach
+
+Each network tier means one thing on every provider, and a provider that cannot honour
+it refuses the spec:
+
+| Tier | Reach |
+| --- | --- |
+| `none` | loopback, the resolver, the engine hosts and the session's own way hosts; nothing else |
+| `internal` | the deployment's own private network (`TAI_SANDBOX_INTERNAL_CIDRS`), the engine hosts and the session's own way hosts; nothing else public |
+| `egress` (the default) | the public internet — only the allow-list's reach where one is set —, the engine hosts and the session's own way hosts; nothing private of the deployment |
+
+**The engine hosts** are the host names the installed agent kinds declare their engines
+dial: every session reaches them, whatever its tier. The reach is built when a provider
+is registered — at start and at every reload — and again at each reaper interval while
+an entry has not built; a name that does not resolve, or resolves to a private address,
+is left out and refuses the creates of the kind that declares it, naming the host.
+
+**The way hosts** are a session's own: the hosts the way of its sign-in credential
+declares (see [the connector](/concepts/connectors#the-connector)), expanded from the
+credential's values at each create of the session — its open, a wake, a version move.
+That session reaches them whatever its tier, and no other session does. A change to the
+credential reaches the session at its next create, never a running one. A way host that
+does not resolve, or resolves to a private address, refuses that create:
+`the network is not available: way hosts: <host> does not resolve`.
+
+**The allow-list**, `TAI_SANDBOX_EGRESS_ALLOW`, narrows `egress` sessions to the host
+names and CIDRs it lists; empty is every public address. A provider that cannot enforce
+it refuses an `egress` session while it is set:
+`this provider cannot enforce an egress allow-list`. `GET /api/sandbox` reports whether a
+list is in force.
+
+## Prepared environments
+
+`prepare_environment` builds an environment once and caches it: an exact image, or a base
+image plus `apt`, `pip` and `npm` packages, keyed by the digest of its definition. A
+second call with the same key returns the cached ref without work, and two callers
+preparing one key at once prepare it once. A session's spec then names the prepared
+environment in place of an image. The reaper removes a prepared environment no session
+names once it has gone unused for `TAI_SANDBOX_PREPARED_ENVIRONMENT_RETENTION_SECONDS`
+(thirty days by default).
+
+## Bounds
+
+Every provider holds the same bounds at the exec seam:
+
+| Setting | Default | Bound |
+| --- | --- | --- |
+| `TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES` | `1048576` | the most output one exec may produce; past it the exec ends and its result is marked `output_truncated`, with the bytes dropped |
+| `TAI_SANDBOX_PUT_FILE_MAX_BYTES` | `268435456` | the largest file transfer into a session; a larger one is refused before it starts |
+| `TAI_SANDBOX_FILE_TRANSFER_TIMEOUT_SECONDS` | `120` | one file transfer or directory listing |
 
 ## Security is configuration
 
 A session is trusted with exactly the credentials and the reach the operator
 grants it. Security is the per-consumer credentials list plus four platform
 settings, all enforced once at the session-create chokepoint every consumer
-flows through — both agents and `sandbox_exec` — so no door bypasses the policy:
+flows through — sessions and `sandbox_exec` alike — so no door bypasses the policy:
 
 | Setting | Env | What it sets |
 | --- | --- | --- |
@@ -192,9 +259,11 @@ Tighten `sandbox_egress` and choose the provider deliberately.
 
 ## Consumers
 
-The sandbox's consumers in this release live in the base tool and the ready-made
-agents package:
+The sandbox's consumers in this release are the platform's sessions, the base tool and
+the ready-made agents package:
 
+- every [session](/concepts/sessions) runs its engine in a persistent sandbox session of
+  its own, which sleeps with its disks kept while the session has nothing to run;
 - the [`sandbox_exec` code tool](/concepts/sandbox#running-code-as-a-named-tool)
   (below), a generic base tool that runs a command in a session;
 - ready-made [agents](/concepts/agents) that reach the same seam two ways — one
@@ -236,12 +305,11 @@ into the session and, under the default open egress, reaches the internet. That
 is deliberate — the delivery's own code is trusted with its own credentials — and
 it is why authoring one is admin-fenced.
 
-Contrast this with the adapter-proxied posture an
-[agent](/guides/use-the-ready-made-agents) gets: an agent's platform tools run
-**outside** the session under the run's own identity, with no credential or
-endpoint exposed to the code, whereas `sandbox_exec` code runs **inside** the
-session with the injected credentials in hand. Two deliberate trust models over
-one sandbox seam.
+Contrast this with the posture a [session](/concepts/sessions) gets: its platform tools
+run **outside** the sandbox, through the tool bridge, as the session's owner, with no
+credential or endpoint exposed to the code, whereas `sandbox_exec` code runs **inside**
+the sandbox with the injected credentials in hand. Two deliberate trust models over one
+sandbox seam.
 </Warning>
 
 ### Preset network portability across providers
