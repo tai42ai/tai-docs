@@ -16,7 +16,7 @@ import pytest
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell  # noqa: E402
+from mdx_escape import escape_mdx_text, map_outside_code_fences, mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
 def test_code_span_left_raw_and_prose_escaped() -> None:
@@ -67,9 +67,105 @@ def test_code_span_never_crosses_a_block_boundary(text: str, expected: str) -> N
     assert escape_mdx_text(text) == expected
 
 
-def test_code_span_runs_over_a_line_break_inside_a_paragraph() -> None:
-    """A span continues over a single line break of one paragraph."""
-    assert escape_mdx_text("one `span\nover <x>` then <y>") == "one `span\nover <x>` then &lt;y&gt;"
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("one `span\nover <x>` then <y>", "one `span over <x>` then &lt;y&gt;"),
+        ("Call `a <b\n2. c>` now", "Call `a <b 2. c>` now"),
+        ("Call `a <b\n    - c>` now", "Call `a <b     - c>` now"),
+        ("Call `a\n<b` and {x}", "Call `a <b` and &#123;x&#125;"),
+        ("> Call `a <b\n> c>` now", "> Call `a <b c>` now"),
+        ("- item `a <b\n  c>` end", "- item `a <b c>` end"),
+    ],
+)
+def test_code_span_over_line_breaks_put_on_one_line(text: str, expected: str) -> None:
+    """A span that runs over line breaks is written on one line, each break a space, as it renders."""
+    assert escape_mdx_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("> quoted <x>\n> more", "> quoted &lt;x&gt;\n> more"),
+        ("Call `a <b\n  > c>` now", "Call `a &lt;b\n  > c&gt;` now"),
+        ("# a <b> #", "# a &lt;b&gt; #"),
+        ("Call `a <b\n-\nc>` now", "Call `a &lt;b\n-\nc&gt;` now"),
+        ("Call `a <b\n==\nc>` now", "Call `a &lt;b\n==\nc&gt;` now"),
+    ],
+)
+def test_block_markup_left_raw(text: str, expected: str) -> None:
+    """Block quote markers, heading markers and setext underlines of any length stay as written."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_indented_line_escaped_as_prose() -> None:
+    """MDX has no indented code block, so an indented line is prose and is escaped."""
+    assert escape_mdx_text("x\n\n    a <b> {c}") == "x\n\n    a &lt;b&gt; &#123;c&#125;"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("~~~\n<x> {y}\n~~~\nafter <z>", "~~~\n<x> {y}\n~~~\nafter &lt;z&gt;"),
+        ("````md\n```\n<x>\n```\n````\n<y>", "````md\n```\n<x>\n```\n````\n&lt;y&gt;"),
+        ("- item <a>\n\n  ```\n  <x>\n  ```", "- item &lt;a&gt;\n\n  ```\n  <x>\n  ```"),
+    ],
+)
+def test_every_fence_form_left_raw(text: str, expected: str) -> None:
+    """A tilde fence, a longer backtick fence and a fence inside a list item pass through verbatim."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_map_outside_code_fences_reads_every_fence_form() -> None:
+    """The transform reaches the text around a tilde fence and never the fence."""
+    assert map_outside_code_fences("a <x>\n~~~\nb\n~~~\nc", str.upper) == "A <X>\n~~~\nb\n~~~\nC"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "| a | b |\n| --- | --- |\n| `x <y | z>` | w |",
+            "| a | b |\n| --- | --- |\n| `x &lt;y | z&gt;` | w |",
+        ),
+        (
+            "  | `c <d>` | {e} \\| `f\\|g` |\n  |---|---|\n  | <h> | `i` |",
+            "  | `c <d>` | &#123;e&#125; \\| `f\\|g` |\n  |---|---|\n  | &lt;h&gt; | `i` |",
+        ),
+        (
+            "| a | b |\n| --- | --- |\n| x | `y|z <w>` {v} |",
+            "| a | b |\n| --- | --- |\n| x | `y|z &lt;w&gt;` &#123;v&#125; |",
+        ),
+    ],
+)
+def test_table_cells_escaped_one_by_one(text: str, expected: str) -> None:
+    """A GFM table splits its rows into cells first, so no code span runs from one cell into the next."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_backslash_escape_left_as_written() -> None:
+    """A backslash-escaped ``{`` or ``<`` already reads as the character; only a bare one is escaped."""
+    assert escape_mdx_text("\\{x\\} and \\<y\\> \\\\{z}") == "\\{x\\} and \\<y\\> \\\\&#123;z&#125;"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Set it:\n\nexport FOO=bar\n\ndone", "Set it:\n\n&#101;xport FOO=bar\n\ndone"),
+        ("import the file first", "&#105;mport the file first"),
+        ("x\nexport FOO=bar", "x\nexport FOO=bar"),
+        ("- import a\n\n  export b", "- import a\n\n  export b"),
+    ],
+)
+def test_import_or_export_opening_a_top_level_block_escaped(text: str, expected: str) -> None:
+    """MDX reads a top-level block opening with ``import`` or ``export`` and a space as ESM; elsewhere it is prose."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_table_cell_reads_its_text_as_inline_only() -> None:
+    """A cell holds no block: text that would open a definition or a quote on its own line is escaped."""
+    assert mdx_table_cell("[a]: <b>") == "[a]: &lt;b&gt;"
+    assert mdx_table_cell("> `c <d>` <e>") == "&gt; `c <d>` &lt;e&gt;"
 
 
 def test_backslash_escaped_backtick_opens_no_span() -> None:

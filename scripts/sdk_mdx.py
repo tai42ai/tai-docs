@@ -71,8 +71,8 @@ def _rst_setext_to_bold(text: str) -> str:
 def normalize_rst(text: str) -> str:
     """Return docstring ``text`` as Markdown: roles, ``~`` shorthand and setext titles rewritten.
 
-    Fenced blocks (```...```) pass through verbatim, so a dash line or a role in
-    an example is never rewritten.
+    Fenced blocks, backtick or tilde, pass through verbatim, so a dash line or a
+    role in an example is never rewritten.
     """
     return map_outside_code_fences(text, _normalize_rst_stretch)
 
