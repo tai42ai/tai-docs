@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fail when the MDX escaper's parser is not the one the installed Mintlify CLI reads pages with.
+"""Fail when the MDX escaper's Markdown packages are not the ones the installed Mintlify CLI reads pages with.
 
-Every copy of a package the escaper declares in mint's installed tree, and every
-package such a copy resolves by Node's lookup, must be at the version the
-escaper's lockfile resolves along the same dependency path::
+Each package the escaper declares, as Node resolves it for mint's page parser
+``@mintlify/common``, and every package such a copy resolves in turn, must be
+at the version the escaper's lockfile resolves along the same dependency path::
 
     python3 scripts/check_mdx_escaper_pins.py <directory mint is installed in>
 
@@ -16,23 +16,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 ESCAPER_LOCK = Path(__file__).resolve().parent / "mdx_escape_micromark" / "package-lock.json"
-
-
-def _package_dirs(node_modules: Path) -> Iterator[Path]:
-    """Every package directory under ``node_modules``, nested installs included."""
-    for entry in sorted(node_modules.iterdir()):
-        if entry.name.startswith(".") or not entry.is_dir():
-            continue
-        packages = sorted(entry.iterdir()) if entry.name.startswith("@") else [entry]
-        for package in packages:
-            if (package / "package.json").is_file():
-                yield package
-            if (package / "node_modules").is_dir():
-                yield from _package_dirs(package / "node_modules")
+PAGE_PARSER = "@mintlify/common"
 
 
 def _manifest(package: Path) -> dict:
@@ -63,16 +50,6 @@ def _resolve_locked(name: str, start: str, packages: dict) -> str:
         prefix = prefix.rsplit("/node_modules/", 1)[0] if "/node_modules/" in prefix else ""
 
 
-def _installed_copies(root: Path) -> dict[str, list[Path]]:
-    """Every installed copy under ``root``, by the package name Node looks it up by."""
-    copies: dict[str, list[Path]] = {}
-    for package in _package_dirs(root / "node_modules"):
-        scope = package.parent.name
-        name = f"{scope}/{package.name}" if scope.startswith("@") else package.name
-        copies.setdefault(name, []).append(package)
-    return copies
-
-
 def _chain_mismatches(installed: Path, key: str, root: Path, packages: dict, seen: set[tuple[Path, str]]) -> list[str]:
     """The packages from the copy at ``installed`` down whose version differs from the lockfile's from ``key`` down."""
     if (installed, key) in seen:
@@ -98,18 +75,20 @@ def _chain_mismatches(installed: Path, key: str, root: Path, packages: dict, see
 
 
 def pin_mismatches(lock: dict, root: Path) -> list[str]:
-    """Each package of mint's tree under ``root`` the escaper's parsing chain reaches at another version."""
+    """Each package mint's page parser under ``root`` loads of the escaper's chain at another version."""
     packages = lock["packages"]
-    copies = _installed_copies(root)
+    parser = root / "node_modules" / PAGE_PARSER
+    if not (parser / "package.json").is_file():
+        raise ValueError(f"{root}: no {PAGE_PARSER}, so no page parser of mint to compare with")
     seen: set[tuple[Path, str]] = set()
     mismatches: list[str] = []
     for name in packages[""].get("dependencies", {}):
         key = _resolve_locked(name, "", packages)
-        found = copies.get(name, [])
-        if not found:
-            mismatches.append(f"{name}: the escaper locks {packages[key]['version']}, mint's tree holds no copy")
-        for package in found:
-            mismatches += _chain_mismatches(package, key, root, packages, seen)
+        installed = _resolve_installed(name, parser, root)
+        if installed is None:
+            mismatches.append(f"{name}: the escaper locks {packages[key]['version']}, {PAGE_PARSER} resolves no copy")
+        else:
+            mismatches += _chain_mismatches(installed, key, root, packages, seen)
     return mismatches
 
 
@@ -126,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         print(mismatch, file=sys.stderr)
     if mismatches:
         return 1
-    print(f"the MDX escaper's {len(lock['packages']) - 1} packages match mint's tree")
+    print(f"the MDX escaper's {len(lock['packages']) - 1} packages match what {PAGE_PARSER} loads")
     return 0
 
 
