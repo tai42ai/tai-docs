@@ -77,7 +77,7 @@ def test_render_table_writes_the_name_as_a_code_span() -> None:
     """A tool name is a code span: ``<`` and ``{`` stay raw in it, ``|`` is escaped."""
     rows = [{"name": "get<a|b>{c}", "kind": "tool", "description": "Reads <x>."}]
     table = gen_toolbox_table.render_table(rows)
-    assert "| `get<a\\|b>{c}` | Tool | Reads &lt;x&gt;. |" in table
+    assert "| `get<a\\|b>{c}` | Tool | Reads \\<x>. |" in table
 
 
 def test_inject_missing_markers_fails_loud() -> None:

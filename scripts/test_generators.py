@@ -126,12 +126,12 @@ def test_params_tables_keep_code_span_cells_literal():
         ]
     }
     lines = gen_cli._params_tables(node)
-    assert "| `<name\\|id>` | The &lt;name&gt; to read. _(required)_ |" in lines
-    assert "| `--data` `<str>` | A &#123;json&#125; body. |" in lines
+    assert "| `<name\\|id>` | The \\<name> to read. _(required)_ |" in lines
+    assert "| `--data` `<str>` | A \\{json} body. |" in lines
 
 
 _HELP_WITH_CODE_SPANS = 'Stop it: ``tai session stop <id>``, body ``{"a":1}``, for <name>'
-_HELP_ESCAPED = 'Stop it: `tai session stop <id>`, body `{"a":1}`, for &lt;name&gt;'
+_HELP_ESCAPED = 'Stop it: `tai session stop <id>`, body `{"a":1}`, for \\<name>'
 
 
 def test_params_tables_keep_code_spans_raw_in_description_cells():

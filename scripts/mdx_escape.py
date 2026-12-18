@@ -1,8 +1,8 @@
 """Escaping Markdown text for the MDX pages the reference generators write.
 
-The text is read and escaped by the site's own micromark parser chain, one
-Node process per Python process: it rewrites only what MDX would read
-differently from the Markdown, so the page renders the text as written.
+The text is read as Markdown and written back by the site's own Markdown writer
+with its MDX, GFM and math extensions, one Node process per Python process, so
+the page renders the text as the Markdown does.
 """
 
 from __future__ import annotations
@@ -25,7 +25,9 @@ def _escaper() -> subprocess.Popen[str]:
     if node is None:
         raise RuntimeError("the MDX escaper needs Node.js: no `node` on PATH")
     if not (_ESCAPER_DIR / "node_modules").is_dir():
-        raise RuntimeError(f"the MDX escaper's parser is not installed: run `npm --prefix {_ESCAPER_DIR} ci`")
+        raise RuntimeError(
+            f"the MDX escaper's Markdown packages are not installed: run `npm --prefix {_ESCAPER_DIR} ci`"
+        )
     process = subprocess.Popen(  # noqa: S603 - fixed argv, no shell, no untrusted input
         [node, str(_ESCAPER_DIR / "mdx_escape.mjs")],
         stdin=subprocess.PIPE,
@@ -76,4 +78,4 @@ def mdx_table_cell(text: str) -> str:
 
 def mdx_code_cell(value: object) -> str:
     r"""Return ``value`` as one code span for an MDX table cell, its ``|`` as ``\|``."""
-    return "`" + str(value).replace("|", "\\|") + "`"
+    return _ask("code_cell", str(value))
