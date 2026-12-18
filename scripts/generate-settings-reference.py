@@ -468,7 +468,9 @@ def render(groups: list[dict]) -> str:
         "</Note>",
         "",
         f"Every registered settings group and the environment variables it reads — the core "
-        f"server groups, every first-party plugin's groups, and the per-named-database Postgres "
+        f"server groups, the groups of every first-party plugin but "
+        f"{', '.join(f'`{name}`' for name in sorted(_UNREFERENCED_PLUGINS))} (its package does not "
+        f"import against the current contract), and the per-named-database Postgres "
         f"group — {count_noun(variables + references, 'entry', 'entries')} across "
         f"{count_noun(len(ordered), 'group', 'groups')} "
         f"({count_noun(variables, 'variable', 'variables')} and "

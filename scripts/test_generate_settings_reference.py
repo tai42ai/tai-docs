@@ -105,7 +105,8 @@ UNCLASSIFIABLE_GROUPS = [
 # reference, so the sentence also pins that each noun agrees with its own count.
 EXPECTED_SUMMARY_SENTENCE = (
     "Every registered settings group and the environment variables it reads — the core "
-    "server groups, every first-party plugin's groups, and the per-named-database Postgres "
+    "server groups, the groups of every first-party plugin but `tai42-agents` (its package does not "
+    "import against the current contract), and the per-named-database Postgres "
     "group — 4 entries across 2 groups (3 variables and 1 nested-group reference)."
 )
 
