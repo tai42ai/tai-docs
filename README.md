@@ -65,7 +65,15 @@ They are confirmed on the deploy preview, not in `mint dev`.
 The reference sections are generated from source so they cannot drift from the
 code. The generators live in `scripts/` and run in the tai42 monorepo's
 environment, where `tai42_contract`, `tai42_kit`, `tai42_cli`, and `tai42_skeleton` resolve.
-Regenerate all ten from a monorepo checkout beside this one:
+They escape their Markdown for MDX through the site's own parser, a Node.js
+package in `scripts/mdx_escape_micromark`; install it once, with Node.js on the
+`PATH`:
+
+```bash
+npm --prefix scripts/mdx_escape_micromark ci
+```
+
+Then regenerate all ten from a monorepo checkout beside this one:
 
 ```bash
 cd ../tai42/core/skeleton
@@ -101,7 +109,8 @@ workflow owns the Plugins section's freshness.
 ## Freshness checks
 
 Three checks keep the committed reference honest. Run the first from a monorepo
-checkout (it needs the source packages); the other two are offline:
+checkout (it needs the source packages and, as it re-runs the generators, the
+parser installed above); the other two are offline:
 
 ```bash
 cd ../tai42/core/skeleton
