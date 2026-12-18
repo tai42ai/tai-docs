@@ -72,7 +72,6 @@ def test_code_span_never_crosses_a_block_boundary(text: str, expected: str) -> N
     [
         ("one `span\nover <x>` then <y>", "one `span over <x>` then &lt;y&gt;"),
         ("Call `a <b\n2. c>` now", "Call `a <b 2. c>` now"),
-        ("Call `a <b\n    - c>` now", "Call `a <b     - c>` now"),
         ("Call `a\n<b` and {x}", "Call `a <b` and &#123;x&#125;"),
         ("> Call `a <b\n> c>` now", "> Call `a <b c>` now"),
         ("- item `a <b\n  c>` end", "- item `a <b c>` end"),
@@ -91,10 +90,11 @@ def test_code_span_over_line_breaks_put_on_one_line(text: str, expected: str) ->
         ("# a <b> #", "# a &lt;b&gt; #"),
         ("Call `a <b\n-\nc>` now", "Call `a &lt;b\n-\nc&gt;` now"),
         ("Call `a <b\n==\nc>` now", "Call `a &lt;b\n==\nc&gt;` now"),
+        ("Call `a <b\n    - c>` now", "Call `a &lt;b\n    - c&gt;` now"),
     ],
 )
 def test_block_markup_left_raw(text: str, expected: str) -> None:
-    """Block quote markers, heading markers and setext underlines of any length stay as written."""
+    """Block quote markers, heading markers, setext underlines and a list MDX opens at any indent stay as written."""
     assert escape_mdx_text(text) == expected
 
 
@@ -153,50 +153,123 @@ def test_backslash_escape_left_as_written() -> None:
     [
         ("Set it:\n\nexport FOO=bar\n\ndone", "Set it:\n\n&#101;xport FOO=bar\n\ndone"),
         ("import the file first", "&#105;mport the file first"),
-        ("x\nexport FOO=bar", "x\nexport FOO=bar"),
-        ("- import a\n\n  export b", "- import a\n\n  export b"),
+        ("import y from 'z'", "&#105;mport y from 'z'"),
+        ("x\nexport FOO=bar", "x\n&#101;xport FOO=bar"),
         ("| a |\n|---|\nimport x", "| a |\n|---|\n&#105;mport x"),
+        ("| a |\n|---|\nimport | y", "| a |\n|---|\n&#105;mport | y"),
         ("| a |\n|---|\n| b |\nexport c {d}", "| a |\n|---|\n| b |\n&#101;xport c &#123;d&#125;"),
+        ("- import a\n\n  export b", "- import a\n\n  export b"),
         ("> | a |\n> |---|\n> import x", "> | a |\n> |---|\n> import x"),
         ("| a |\n|---|\n  import x", "| a |\n|---|\n  import x"),
+        ("```\nimport x\n```", "```\nimport x\n```"),
     ],
 )
-def test_import_or_export_opening_a_top_level_block_escaped(text: str, expected: str) -> None:
-    """MDX reads a top-level block or table row opening with ``import`` or ``export`` and a space as ESM."""
+def test_import_or_export_opening_a_line_escaped(text: str, expected: str) -> None:
+    """MDX reads a line opening with ``import`` or ``export`` and a space as ESM; indented or in code it is not."""
     assert escape_mdx_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("costs $5 and $x$", "costs &#36;5 and &#36;x&#36;"),
+        ("$$\nx\n$$", "&#36;&#36;\nx\n&#36;&#36;"),
+        ("`$x$` and $y$", "`$x$` and &#36;y&#36;"),
+    ],
+)
+def test_dollar_escaped_outside_code(text: str, expected: str) -> None:
+    """The site reads ``$`` as math, so a ``$`` outside code is a reference and one in a code span stays raw."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_carriage_return_line_endings_read() -> None:
+    """A CRLF line ending is a line ending: the prose escaped and a span over it put on one line."""
+    assert escape_mdx_text("crlf <a>\r\nline `b\r\nc <d>` {e}") == "crlf &lt;a&gt;\r\nline `b c <d>` &#123;e&#125;"
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("text http://h/{id} more", "text http://h/{id} more"),
+        ("see https://h/x", "see https://h/x"),
         ("see www.x.com/{id}.", "see www.x.com/{id}."),
+        ("a@b.com<x>", "a@b.com&lt;x&gt;"),
+        ("[a] http://h/{x}", "[a] http://h/{x}"),
         ("<http://a`b> and `c <d>`", "&lt;http://a`b> and `c <d>`"),
         ("| a |\n|---|\n| [b | https://h/{id} <x> |", "| a |\n|---|\n| [b | https://h/{id} &lt;x&gt; |"),
     ],
 )
-def test_autolink_literal_left_as_written(text: str, expected: str) -> None:
-    """GFM links a bare address with its characters undecoded, so they stay raw and no code span opens inside."""
+def test_autolink_literal_the_escaped_text_reads_alike_left_as_written(text: str, expected: str) -> None:
+    """GFM links a bare address with its characters undecoded, so one the escaped text reads alike stays raw."""
     assert escape_mdx_text(text) == expected
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("runs http://h/{id}/<s> {x}", "runs http\\:\\/\\/h\\/\\{id\\}\\/&lt;s&gt; &#123;x&#125;"),
-        ("see www.x.com/a`b.<c> d`", "see www\\.x\\.com\\/a\\`b\\.&lt;c&gt; d`"),
-        ("www.<w> {x}", "www\\.&lt;w&gt; &#123;x&#125;"),
-        ("_a http://h/x_<y>", "_a http\\:\\/\\/h\\/x_&lt;y&gt;"),
+        (
+            "runs http://h/{id}/<s> {x}",
+            "runs [http\\:\\/\\/h\\/\\{id\\}\\/](http\\:\\/\\/h\\/\\{id\\}\\/)&lt;s&gt; &#123;x&#125;",
+        ),
+        ("see www.x.com/a.<b>", "see [www\\.x\\.com\\/a](http\\:\\/\\/www\\.x\\.com\\/a).&lt;b&gt;"),
+        ("_a http://h/x_<y>", "_a [http\\:\\/\\/h\\/x](http\\:\\/\\/h\\/x)_&lt;y&gt;"),
     ],
 )
-def test_autolink_literal_ended_by_a_tag_written_unlinked(text: str, expected: str) -> None:
-    """MDX reads an escaped ``<`` as more of the address, so an address a ``<`` ends is unlinked text."""
+def test_autolink_literal_a_reference_extends_written_as_a_link(text: str, expected: str) -> None:
+    """MDX reads a reference after an address as more of it, so the address is a link to the URL GFM gives it."""
     assert escape_mdx_text(text) == expected
 
 
-def test_unlinked_address_prefix_written_with_escaped_punctuation() -> None:
-    """GFM reads ``&gt;`` as trailing punctuation, so an address that is no link keeps no bare prefix."""
-    assert escape_mdx_text("www._> and http://a_.b_<c>") == "www\\._&gt; and http\\:\\/\\/a_.b_&lt;c&gt;"
+def test_autolink_literal_link_keeps_code_spans_and_table_cells_as_they_were() -> None:
+    """A backtick in the address is a reference, and a pipe stays bare in the text and leaves the URL."""
+    assert (
+        escape_mdx_text("see www.x.com/a`b|c.<d> e`")
+        == "see [www\\.x\\.com\\/a&#96;b|c](http\\:\\/\\/www\\.x\\.com\\/a&#96;b&#124;c).&lt;d&gt; e`"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("!http://h/x<y>", "\\![http\\:\\/\\/h\\/x](http\\:\\/\\/h\\/x)&lt;y&gt;"),
+        ("\\http://h/x<y>", "\\\\[http\\:\\/\\/h\\/x](http\\:\\/\\/h\\/x)&lt;y&gt;"),
+        ("a ]http://h/x<y>", "a \\][http\\:\\/\\/h\\/x](http\\:\\/\\/h\\/x)&lt;y&gt;"),
+    ],
+)
+def test_character_before_an_autolink_literal_link_escaped(text: str, expected: str) -> None:
+    """Before the link's ``[``, a ``!`` would open an image, a backslash escape it and a ``]`` close a label."""
+    assert escape_mdx_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("_a!_www.x.com/<z>", "_a!\\_[www\\.x\\.com\\/](http\\:\\/\\/www\\.x\\.com\\/)&lt;z&gt;"),
+        ("a*http://h/y<w>*", "&#97;*[http\\:\\/\\/h\\/y](http\\:\\/\\/h\\/y)&lt;w&gt;*"),
+        ("x~~http://h/u.<t>~~", "&#120;~~[http\\:\\/\\/h\\/u](http\\:\\/\\/h\\/u).&lt;t&gt;~~"),
+        ("*http://h/x*<y>", "*[http\\:\\/\\/h\\/x](http\\:\\/\\/h\\/x)*&lt;y&gt;"),
+    ],
+)
+def test_emphasis_next_to_an_autolink_literal_link_kept(text: str, expected: str) -> None:
+    """A mark of the text next to the link stays text, and a letter before an opening mark is a reference."""
+    assert escape_mdx_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[a]: u\n\n[a]http://h/<x>", "[a]: u\n\n[a][][http\\:\\/\\/h\\/](http\\:\\/\\/h\\/)&lt;x&gt;"),
+        ("[a]: u\n\n![a]http://h/<x>", "[a]: u\n\n![a][][http\\:\\/\\/h\\/](http\\:\\/\\/h\\/)&lt;x&gt;"),
+    ],
+)
+def test_shortcut_reference_before_an_autolink_literal_link_collapsed(text: str, expected: str) -> None:
+    """A shortcut reference the link follows would read the link's label as its own, so it is written collapsed."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_address_the_escaped_text_alone_reads_has_its_first_letter_referenced() -> None:
+    """An address GFM reads only once a ``>`` is a reference is no link: its first letter is a reference too."""
+    assert escape_mdx_text("www._> and more") == "&#119;ww._&gt; and more"
 
 
 @pytest.mark.parametrize(
@@ -204,15 +277,13 @@ def test_unlinked_address_prefix_written_with_escaped_punctuation() -> None:
     [
         ("[a http://h/{x}](u)", "[a http://h/&#123;x&#125;](u)"),
         ("[a http://h/{x} b", "[a http://h/&#123;x&#125; b"),
-        ("[a] http://h/{x}", "[a] http://h/{x}"),
-        ("www.a@b.com/{z}", "www.a@b.com/&#123;z&#125;"),
-        ("_www.a@b.com/{z}", "_www.a@b.com/&#123;z&#125;"),
         ("Ahttp://h/{x}", "Ahttp://h/&#123;x&#125;"),
         ("http://_a/{x}", "http://_a/&#123;x&#125;"),
+        ("http://a_.b_<c>", "http://a_.b_&lt;c&gt;"),
     ],
 )
 def test_no_autolink_literal_where_gfm_reads_none(text: str, expected: str) -> None:
-    """Inside an open link label, inside an email address or after a letter an address is prose and is escaped."""
+    """Inside a link label, after a letter or with no valid domain an address is prose and is escaped."""
     assert escape_mdx_text(text) == expected
 
 
@@ -231,6 +302,11 @@ def test_backslash_escaped_backtick_opens_no_span() -> None:
 def test_table_cell_escapes_pipe_in_and_out_of_code_span() -> None:
     """A cell is one line, its prose escaped, and every ``|`` escaped, in a code span too."""
     assert mdx_table_cell("`a|b`\n  <c|d>") == "`a\\|b` &lt;c\\|d&gt;"
+
+
+def test_table_cell_address_link_keeps_its_escaped_pipe() -> None:
+    """In a cell the pipe of an address is escaped, and the link written for it keeps it so."""
+    assert mdx_table_cell("http://h/a|b<c>") == "[http\\:\\/\\/h\\/a\\\\\\|b](http\\:\\/\\/h\\/a\\\\&#124;b)&lt;c&gt;"
 
 
 def test_code_cell_wraps_value_and_escapes_pipe() -> None:
