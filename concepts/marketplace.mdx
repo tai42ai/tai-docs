@@ -36,11 +36,39 @@ carries it.
 
 An item's **kind** decides how it wires into a server, and it also decides
 whether the item is **code** or **data**. Most kinds are code: the item names a
-Python module the server imports. Two kinds are data — `mcp-server` and
-`connector` — where the item carries a declarative block (an MCP transport entry,
-or a connector's [provider descriptor](/concepts/connectors)) instead of a module,
-so nothing has to be imported to register it. That data-versus-code split is
-independent of how the plugin is **delivered**, below.
+Python module the server imports. Two kinds are data — `mcp-server` and `skill` —
+where the item carries a declarative block (an MCP transport entry, or a skill's
+folder) instead of a module, so nothing has to be imported to register it. That
+data-versus-code split is independent of how the plugin is **delivered**, below.
+Any item may also ship a [connector](/concepts/connectors) — the recipe for
+connecting an account it uses — which the install writes into the manifest's
+`connectors` list.
+
+### The `skill` kind
+
+A `skill` item is a folder of files a [session](/concepts/sessions)'s engine reads. Its
+block is `skill: {path}` — the folder, relative to the directory that holds the
+plugin's packaged `tai-plugin.yml` — and it carries no `module`. Its files travel in the
+plugin's wheel, so a spec with a `skill` item names its `package`; a skill item is
+delivered by its package alone.
+
+- **Install.** The install writes each file of the item's folder as a stored file
+  `.tai42-skills/<item>/<version>/<path>`, owned by the deployment and shared with
+  everyone, and adds a `skills` entry to the manifest. A folder that holds no file in
+  the installed package refuses the install. A deployment without stored files refuses
+  it before pip. The install makes the skill available to every template and puts it
+  into no session: a session holds an installed skill only where its template names it.
+- **Update.** An update writes the new version's folder and keeps every older version's
+  folder, so a template version pinned to an older one keeps building; the template's
+  next save moves it to the installed version.
+- **Uninstall.** An uninstall deletes every version's folder of the item without asking
+  the templates that name it: a template naming the skill is refused at its next save,
+  and a version pinned to the gone folder is refused at its open and its build. A record
+  that names a file of the folders refuses the uninstall.
+
+`.tai42-skills` is written only through the marketplace's install, update, upgrade-all
+and uninstall; every other door's write under it is refused. See
+[Author a skill plugin](/plugins/authoring-skill-plugins).
 
 ## Versions
 
@@ -122,9 +150,9 @@ and it is set by one field: `package`.
 - **Descriptor delivery** (`package` absent) — a *descriptor-only plugin*. Every
   item is data, so there is nothing to import and nothing to pip-install. The
   registry lists it with `source: spec`: the artifact is the `tai-plugin.yml`
-  itself, pinned at its tag and digest, with no wheel and no PyPI lookup. Today a
-  [connector](/concepts/connectors) ships this way — a whole OAuth integration as
-  one descriptor, no code.
+  itself, pinned at its tag and digest, with no wheel and no PyPI lookup. An
+  `mcp-server` item that ships a [connector](/concepts/connectors) ships this way —
+  a whole OAuth integration as one descriptor, no code.
 
 `delivery` is derived, never declared: it reads `descriptor` when `package` is
 absent and `package` when it is present, and every surface — the CLI, the Studio,
@@ -332,27 +360,31 @@ directory. See [the persistent mounts](/self-hosted/quickstart#the-persistent-mo
 ### Installing a descriptor-only plugin
 
 A [descriptor-only listing](#delivery-package-or-descriptor) installs with no pip
-run: the server resolves the frozen `tai-plugin.yml`, patches the manifest — a
-connector adds one entry to the manifest `connectors` list — and reloads. Nothing
+run: the server resolves the frozen `tai-plugin.yml`, patches the manifest — an
+item's connector adds one entry to the manifest `connectors` list — and reloads. Nothing
 lands in the environment except the config it needs.
 
 Because there is no package to carry secrets, a descriptor states the environment
 it needs and the server refuses to write it half-configured. The install
-**preview** computes the `required_env` for the listing — each variable as
-`{name, secret}` — and the `missing_env` still absent from the server. The Studio
+**preview** computes the `required_env` for the listing — each required `!ENV`
+variable its server declarations carry, as `{name, secret}`, secret where the item
+declares that setting secret — and the `missing_env` still absent from the server.
+An account's value is never required at install: it is a field of the item's
+connector, filled at connect. The Studio
 install dialog reads those and prompts for the missing values, seeding the secret
 toggles from `required_env`; the CLI takes them as flags:
 
 ```bash
-tai plugins install tai42/connector-acme \
-  --env CONNECTORS_ACME_CLIENT_ID=... \
-  --env CONNECTORS_ACME_CLIENT_SECRET=... \
-  --secret CONNECTORS_ACME_CLIENT_SECRET
+tai plugins install acme/example-server \
+  --env EXAMPLE_SERVER_TOKEN=... \
+  --secret EXAMPLE_SERVER_TOKEN
 ```
 
 `--env KEY=VALUE` supplies every value; `--secret KEY` is a bare mark that keeps a
-value masked and out of logs (a connector's client secret is auto-marked too, and
-`--secret` stays available for any key you want hidden). An install that would
+value masked and out of logs (a setting the item declares secret is marked too, and
+`--secret` stays available for any key you want hidden). A connector's vendor app is
+no environment variable: it is a setting of the deployment stored through the
+marketplace's vendor-app routes (see [Connect an account](/guides/connect-an-oauth-provider)). An install that would
 leave a required variable unresolved is refused up front, naming the variables,
 before anything is written.
 
