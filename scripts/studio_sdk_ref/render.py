@@ -1,6 +1,6 @@
 """Render a symbol/section to MDX.
 
-Text helpers (frontmatter, comment rendering), signature and
+Text helpers (comment rendering), signature and
 table builders, and the per-symbol section renderer. ``render_symbol`` dispatches
 by TypeDoc kind to a per-kind renderer, then appends the shared "Related:"
 cross-link block, so every generated section keeps its heading, signature block,
@@ -27,16 +27,6 @@ def anchor_for(name: str) -> str:
 # --------------------------------------------------------------------------- #
 # Text helpers
 # --------------------------------------------------------------------------- #
-
-
-def _yaml_dq(value: str) -> str:
-    """Escape a value for a double-quoted YAML scalar (backslash and quote)."""
-    return value.replace("\\", "\\\\").replace('"', '\\"')
-
-
-def frontmatter(title: str, description: str, icon: str) -> str:
-    """Return the MDX frontmatter block for a page (title, description, icon)."""
-    return f'---\ntitle: "{_yaml_dq(title)}"\ndescription: "{_yaml_dq(description)}"\nicon: "{_yaml_dq(icon)}"\n---\n'
 
 
 def render_comment(comment: dict | None, id_index: dict[int, dict]) -> str:

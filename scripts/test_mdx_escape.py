@@ -11,6 +11,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
@@ -37,6 +39,43 @@ def test_fenced_block_left_raw() -> None:
 def test_unmatched_backtick_escaped_as_prose() -> None:
     """A backtick that opens no span leaves the text after it escaped as prose."""
     assert escape_mdx_text("unmatched ` tick <x> {y}") == "unmatched ` tick &lt;x&gt; &#123;y&#125;"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Use a ` mark here.\n\nCall `f()` with <x> and `g`.",
+            "Use a ` mark here.\n\nCall `f()` with &lt;x&gt; and `g`.",
+        ),
+        (
+            "The ` key quotes a name.\n\nPass `x` as {count} then `y`.",
+            "The ` key quotes a name.\n\nPass `x` as &#123;count&#125; then `y`.",
+        ),
+        (
+            "- a ` b\n- c `x` <y> `z`",
+            "- a ` b\n- c `x` &lt;y&gt; `z`",
+        ),
+        (
+            "# Head ` x\nPass `x` as {count} then `y`.",
+            "# Head ` x\nPass `x` as &#123;count&#125; then `y`.",
+        ),
+    ],
+)
+def test_code_span_never_crosses_a_block_boundary(text: str, expected: str) -> None:
+    """A backtick that no span closes inside its block pairs with nothing in the next block."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_code_span_runs_over_a_line_break_inside_a_paragraph() -> None:
+    """A span continues over a single line break of one paragraph."""
+    assert escape_mdx_text("one `span\nover <x>` then <y>") == "one `span\nover <x>` then &lt;y&gt;"
+
+
+def test_backslash_escaped_backtick_opens_no_span() -> None:
+    """A backslash-escaped backtick is prose; an escaped backslash before a backtick is not an escape."""
+    assert escape_mdx_text("a \\` b <c> `d`") == "a \\` b &lt;c&gt; `d`"
+    assert escape_mdx_text("a \\\\`x <y>` b <c>") == "a \\\\`x <y>` b &lt;c&gt;"
 
 
 def test_table_cell_escapes_pipe_in_and_out_of_code_span() -> None:

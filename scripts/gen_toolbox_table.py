@@ -28,7 +28,7 @@ DOCS_ROOT = SCRIPT_DIR.parent
 GUIDE = DOCS_ROOT / "guides" / "standard-toolbox.mdx"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from mdx_escape import mdx_table_cell  # noqa: E402
+from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
 from registry import load_registry  # noqa: E402
 
 # The package whose tools/extensions ARE the standard toolbox.
@@ -80,8 +80,8 @@ def render_table(rows: list[dict]) -> str:
         "|---|---|---|",
     ]
     lines.extend(
-        "| `{name}` | {kind} | {summary} |".format(
-            name=mdx_table_cell(row["name"]),
+        "| {name} | {kind} | {summary} |".format(
+            name=mdx_code_cell(row["name"]),
             kind=mdx_table_cell(KIND_LABELS.get(row["kind"], row["kind"])),
             summary=mdx_table_cell(row["description"]),
         )

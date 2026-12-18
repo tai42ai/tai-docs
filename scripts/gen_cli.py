@@ -37,6 +37,7 @@ NAV_PREFIX = "reference/cli"
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell  # noqa: E402
+from page_frontmatter import frontmatter  # noqa: E402
 
 
 class GenerationError(RuntimeError):
@@ -94,16 +95,13 @@ def _flat(text: str) -> str:
 
 
 def _description_cell(help_text: str, note: str) -> str:
-    """A parameter's help as a plain-text table cell, followed by its Markdown ``note``."""
+    """A parameter's Markdown help as one table cell, followed by its Markdown ``note``."""
     cell = mdx_table_cell(_markdown_literals(help_text))
     return " ".join(part for part in (cell, note) if part)
 
 
 def _frontmatter(title: str, description: str) -> str:
-    desc = _flat(_markdown_literals(description)).replace('"', "'")
-    if not desc:
-        desc = f"Reference for {title}."
-    return f'---\ntitle: "{title}"\ndescription: "{desc}"\nicon: "terminal"\n---\n'
+    return frontmatter(title, _flat(_markdown_literals(description)) or f"Reference for {title}.", "terminal")
 
 
 def _usage_line(node: dict) -> str:

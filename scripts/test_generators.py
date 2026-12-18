@@ -176,7 +176,7 @@ def test_page_description_carries_no_mdx_entities():
         "commands": [],
     }
     page = gen_cli.render_page(node)
-    assert "description: \"Stop `<id>` with {json} and 'quotes'.\"" in page
+    assert 'description: "Stop `<id>` with {json} and \\"quotes\\"."' in page
 
 
 def test_gen_cli_returns_nonzero_when_extraction_fails():

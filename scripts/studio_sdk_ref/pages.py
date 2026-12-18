@@ -8,10 +8,11 @@ CardGroup index page. Fails loud when no public export is found.
 from __future__ import annotations
 
 from mdx_escape import escape_mdx_text
+from page_frontmatter import frontmatter
 from studio_sdk_ref import config
 from studio_sdk_ref.collect import category_for, enumerate_exports, index_by_id
 from studio_sdk_ref.errors import GenerationError
-from studio_sdk_ref.render import anchor_for, frontmatter, render_symbol
+from studio_sdk_ref.render import anchor_for, render_symbol
 from studio_sdk_ref.typestr import init_alias_context
 
 

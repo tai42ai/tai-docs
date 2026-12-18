@@ -28,7 +28,8 @@ from pathlib import Path
 
 import sdk_pages
 from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell
-from sdk_mdx import frontmatter, normalize_rst
+from page_frontmatter import frontmatter
+from sdk_mdx import normalize_rst
 
 try:
     from griffe import Alias, Class, Docstring, Function, GriffeLoader, Object
