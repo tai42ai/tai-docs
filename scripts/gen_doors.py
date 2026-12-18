@@ -31,7 +31,7 @@ E2E_DIR = DOCS_ROOT.parent / "tai42" / "e2e"
 PAGE = DOCS_ROOT / "concepts" / "doors.mdx"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from mdx_cells import code_cell  # noqa: E402
+from mdx_escape import mdx_code_cell  # noqa: E402
 
 DOOR_FIELDS = ("name", "identity", "thread", "may_start", "studio_page", "owner")
 
@@ -198,12 +198,12 @@ def render_table(doors: list[dict]) -> str:
     """One row per door, in the registry's order."""
     rows = [
         (
-            code_cell(door["name"]),
-            code_cell(door["identity"]),
-            code_cell(door["thread"]),
-            ", ".join(code_cell(kind) for kind in door["may_start"]) or "—",
-            code_cell(door["studio_page"]) if door["studio_page"] else "—",
-            code_cell(door["owner"]),
+            mdx_code_cell(door["name"]),
+            mdx_code_cell(door["identity"]),
+            mdx_code_cell(door["thread"]),
+            ", ".join(mdx_code_cell(kind) for kind in door["may_start"]) or "—",
+            mdx_code_cell(door["studio_page"]) if door["studio_page"] else "—",
+            mdx_code_cell(door["owner"]),
         )
         for door in doors
     ]

@@ -56,7 +56,7 @@ try:
     from tai42_skeleton.app.route_registry import load_api_routes
 
     from _plugin_settings import PluginInfo, _all_settings_subclasses, discover_plugins, import_plugin_settings
-    from mdx_cells import code_cell, mdx_cell
+    from mdx_escape import mdx_code_cell, mdx_table_cell
 except ImportError as exc:  # pragma: no cover - environment guard
     print(
         f"generate-settings-reference: the tai42_skeleton/tai42_kit packages are not "
@@ -298,7 +298,7 @@ def render_default(field: dict) -> str:
         return "—"
     if isinstance(default, str) and default.startswith(_LOCAL_TMP_DIR):
         default = _CANONICAL_TMP_DIR + default[len(_LOCAL_TMP_DIR) :]
-    return code_cell(json.dumps(default))
+    return mdx_code_cell(json.dumps(default))
 
 
 def render_description(field: dict, resolve_nested: Callable[[str], tuple[str, str]] | None = None) -> str:
@@ -314,11 +314,11 @@ def render_description(field: dict, resolve_nested: Callable[[str], tuple[str, s
     parts: list[str] = []
     description = field.get("description")
     if description:
-        parts.append(mdx_cell(description))
+        parts.append(mdx_table_cell(description))
     nested = field.get("nested_group")
     if not field.get("env_var") and nested:
         display, anchor = resolve_nested(nested) if resolve_nested else (nested, _anchor(nested))
-        parts.append(f"Grouped settings — see [{mdx_cell(display)}](#{anchor}).")
+        parts.append(f"Grouped settings — see [{mdx_table_cell(display)}](#{anchor}).")
     if field.get("secret"):
         parts.append("Secret.")
     if field.get("key_material"):
@@ -340,7 +340,7 @@ def render_reload(field: dict) -> str:
     """
     if not field.get("env_var"):
         return "—"
-    return code_cell(field.get("reload_class") or "hot")
+    return mdx_code_cell(field.get("reload_class") or "hot")
 
 
 def render_env_var(field: dict) -> str:
@@ -348,7 +348,7 @@ def render_env_var(field: dict) -> str:
     env_var = field.get("env_var")
     if not env_var:
         return "—"
-    return code_cell(env_var)
+    return mdx_code_cell(env_var)
 
 
 def render_fallback(field: dict) -> str:
@@ -362,7 +362,7 @@ def render_fallback(field: dict) -> str:
     default_var = field.get("default_namespace_var")
     if not default_var:
         return "—"
-    return f"[{code_cell(default_var)}]({DEFAULT_NAMESPACE_DOC})"
+    return f"[{mdx_code_cell(default_var)}]({DEFAULT_NAMESPACE_DOC})"
 
 
 def count_rows(groups: list[dict]) -> tuple[int, int]:
@@ -504,7 +504,7 @@ def render(groups: list[dict]) -> str:
         resolve_nested = _resolve_nested_from(group, groups_by_name)
         for field in group["fields"]:
             required = "Required" if field.get("required") else "Optional"
-            type_cell = code_cell(field["type"]) if field.get("type") else "—"
+            type_cell = mdx_code_cell(field["type"]) if field.get("type") else "—"
             cells = (
                 render_env_var(field),
                 type_cell,

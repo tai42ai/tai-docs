@@ -36,7 +36,7 @@ DOCS_JSON = DOCS_ROOT / "docs.json"
 NAV_PREFIX = "reference/cli"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from mdx_cells import code_cell, mdx_cell  # noqa: E402
+from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
 class GenerationError(RuntimeError):
@@ -93,20 +93,14 @@ def _flat(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def _esc(text: str) -> str:
-    """Escape MDX-significant characters in prose."""
-    text = _markdown_literals(text).replace("<", "&lt;").replace(">", "&gt;")
-    return text.replace("{", "&#123;").replace("}", "&#125;")
-
-
 def _description_cell(help_text: str, note: str) -> str:
     """A parameter's help as a plain-text table cell, followed by its Markdown ``note``."""
-    escaped = mdx_cell(_flat(_markdown_literals(help_text)))
-    return " ".join(part for part in (escaped, note) if part)
+    cell = mdx_table_cell(_markdown_literals(help_text))
+    return " ".join(part for part in (cell, note) if part)
 
 
 def _frontmatter(title: str, description: str) -> str:
-    desc = _esc(_flat(description)).replace('"', "'")
+    desc = _flat(_markdown_literals(description)).replace('"', "'")
     if not desc:
         desc = f"Reference for {title}."
     return f'---\ntitle: "{title}"\ndescription: "{desc}"\nicon: "terminal"\n---\n'
@@ -120,7 +114,7 @@ def _option_label(param: dict) -> str:
     opts = list(param["opts"]) + list(param["secondary_opts"])
     label = " / ".join(f"`{o}`" for o in opts)
     if not param["is_flag"] and param["metavar"]:
-        label += f" {code_cell(param['metavar'])}"
+        label += f" {mdx_code_cell(param['metavar'])}"
     return label
 
 
@@ -133,7 +127,7 @@ def _params_tables(node: dict) -> list[str]:
         out.append("| --- | --- |")
         for p in args:
             status = "_(required)_" if p["required"] else "_(optional)_"
-            out.append(f"| {code_cell(p['metavar'] or p['name'])} | {_description_cell(p['help'], status)} |")
+            out.append(f"| {mdx_code_cell(p['metavar'] or p['name'])} | {_description_cell(p['help'], status)} |")
         out.append("")
     if opts:
         out.append("| Option | Description |")
@@ -143,7 +137,7 @@ def _params_tables(node: dict) -> list[str]:
             if p["required"]:
                 note = "_(required)_"
             elif p["default"] is not None:
-                note = f"_(default: {code_cell(_flat(str(p['default'])))})_"
+                note = f"_(default: {mdx_code_cell(_flat(str(p['default'])))})_"
             out.append(f"| {_option_label(p)} | {_description_cell(p['help'], note)} |")
         out.append("")
     return out
@@ -158,7 +152,7 @@ def _render_node(node: dict, level: int) -> list[str]:
         lines.append("")
     if node["help"]:
         for para in node["help"].split("\n\n"):
-            lines.append(_esc(para.strip()))
+            lines.append(escape_mdx_text(_markdown_literals(para.strip())))
             lines.append("")
     elif level == 1 and node["commands"]:
         lines.append(f"Commands under `{' '.join(node['path'])}`.")

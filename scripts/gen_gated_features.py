@@ -46,7 +46,7 @@ END_MARKER = "{/* GENERATED:gated-features-table END */}"
 
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from mdx_cells import code_cell, mdx_cell  # noqa: E402
+from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
 def render_table() -> str:
@@ -65,10 +65,10 @@ def render_table() -> str:
     ]
     lines.extend(
         "| {feature} | {var} | {off} | {kinds} |".format(
-            feature=mdx_cell(feature.label),
-            var=code_cell(feature.enabling_var()),
-            off=mdx_cell(feature.off_behavior),
-            kinds=f"{code_cell(feature.kind)} reports {code_cell('off')}",
+            feature=mdx_table_cell(feature.label),
+            var=mdx_code_cell(feature.enabling_var()),
+            off=mdx_table_cell(feature.off_behavior),
+            kinds=f"{mdx_code_cell(feature.kind)} reports {mdx_code_cell('off')}",
         )
         for feature in _GATED_FEATURES
     )

@@ -7,10 +7,11 @@ CardGroup index page. Fails loud when no public export is found.
 
 from __future__ import annotations
 
+from mdx_escape import escape_mdx_text
 from studio_sdk_ref import config
 from studio_sdk_ref.collect import category_for, enumerate_exports, index_by_id
 from studio_sdk_ref.errors import GenerationError
-from studio_sdk_ref.render import anchor_for, frontmatter, mdx_escape_prose, render_symbol
+from studio_sdk_ref.render import anchor_for, frontmatter, render_symbol
 from studio_sdk_ref.typestr import init_alias_context
 
 
@@ -47,7 +48,7 @@ def build_reference(project: dict) -> tuple[dict[str, str], dict[str, list[str]]
         if not members:
             continue
         body = [frontmatter(cat["title"], cat["description"], cat["icon"]), ""]
-        body.append(mdx_escape_prose(cat["description"]) + "\n")
+        body.append(escape_mdx_text(cat["description"]) + "\n")
         names: list[str] = []
         for refl, _module in members:
             body.append(render_symbol(refl, id_index, location))
@@ -86,7 +87,7 @@ def render_index_page(page_symbols: dict[str, list[str]]) -> str:
         body.append(
             f'  <Card title="{cat["title"]}" icon="{cat["icon"]}" '
             f'href="/{config.NAV_PREFIX}/{slug}">\n'
-            f"    {mdx_escape_prose(cat['description'])} ({count} {noun})\n"
+            f"    {escape_mdx_text(cat['description'])} ({count} {noun})\n"
             f"  </Card>"
         )
     body.append("</CardGroup>")

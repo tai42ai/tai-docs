@@ -1,6 +1,6 @@
 """Render a symbol/section to MDX.
 
-Text helpers (prose escaping, frontmatter, comment rendering), signature and
+Text helpers (frontmatter, comment rendering), signature and
 table builders, and the per-symbol section renderer. ``render_symbol`` dispatches
 by TypeDoc kind to a per-kind renderer, then appends the shared "Related:"
 cross-link block, so every generated section keeps its heading, signature block,
@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell
 from studio_sdk_ref import config
 from studio_sdk_ref.typestr import _param_str, _type_params_str, collect_refs, type_str
 
@@ -24,30 +25,8 @@ def anchor_for(name: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# MDX text helpers
+# Text helpers
 # --------------------------------------------------------------------------- #
-
-_CODE_SPAN = re.compile(r"`[^`]*`")
-
-
-def _escape_segment(seg: str) -> str:
-    return seg.replace("{", "&#123;").replace("}", "&#125;").replace("<", "&lt;").replace(">", "&gt;")
-
-
-def mdx_escape_prose(text: str) -> str:
-    """Escape MDX-hostile characters in prose, leaving inline-code spans untouched.
-
-    Single-backtick spans survive verbatim so annotations render, but stray
-    ``{`` / ``<`` in narrative cannot break the MDX parser.
-    """
-    out: list[str] = []
-    last = 0
-    for match in _CODE_SPAN.finditer(text):
-        out.append(_escape_segment(text[last : match.start()]))
-        out.append(match.group(0))
-        last = match.end()
-    out.append(_escape_segment(text[last:]))
-    return "".join(out)
 
 
 def _yaml_dq(value: str) -> str:
@@ -98,18 +77,6 @@ def render_comment_text(comment: dict | None) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _table_code(value: str) -> str:
-    """Return a backtick code cell safe inside a Markdown table.
-
-    Literal pipes are escaped so they don't split columns.
-    """
-    return "`" + value.replace("|", "\\|") + "`"
-
-
-def _table_text(text: str) -> str:
-    return mdx_escape_prose(text.replace("\n", " ")).replace("|", "\\|")
-
-
 def function_signature(refl: dict, name: str) -> tuple[str, dict]:
     """Return (signature_code, primary_signature)."""
     sig = (refl.get("signatures") or [{}])[0]
@@ -152,11 +119,11 @@ def render_params_table(sig: dict) -> str:
         name = p.get("name", "")
         if name == "__namedParameters":
             name = "props"
-        typ = _table_code(type_str(p.get("type")))
+        typ = mdx_code_cell(type_str(p.get("type")))
         default = p.get("defaultValue")
-        default_cell = _table_code(str(default)) if default is not None else "—"
+        default_cell = mdx_code_cell(str(default)) if default is not None else "—"
         optional = " *(optional)*" if (p.get("flags") or {}).get("isOptional") else ""
-        desc = _table_text(render_comment_text(p.get("comment"))) or "—"
+        desc = mdx_table_cell(render_comment_text(p.get("comment"))) or "—"
         rows.append(f"| `{name}`{optional} | {typ} | {default_cell} | {desc} |")
     if not rows:
         return ""
@@ -179,11 +146,11 @@ def render_members_table(iface: dict, heading: str) -> str:
             sig = (member.get("signatures") or [{}])[0]
             params = ", ".join(_param_str(p) for p in sig.get("parameters", []) or [])
             type_text = f"{_type_params_str(sig)}({params}) => {type_str(sig.get('type'))}"
-            desc = _table_text(render_comment_text(sig.get("comment")))
+            desc = mdx_table_cell(render_comment_text(sig.get("comment")))
         else:
             type_text = type_str(member.get("type"))
-            desc = _table_text(render_comment_text(member.get("comment")))
-        rows.append(f"| `{name}{optional}` | {_table_code(type_text)} | {desc or '—'} |")
+            desc = mdx_table_cell(render_comment_text(member.get("comment")))
+        rows.append(f"| `{name}{optional}` | {mdx_code_cell(type_text)} | {desc or '—'} |")
     if not rows:
         return ""
     header = f"| {heading} | Type | Description |\n|---|---|---|\n"
@@ -212,7 +179,7 @@ def _render_function_symbol(refl: dict, name: str, id_index: dict[int, dict]) ->
         table = render_params_table(sig)
     parts.append(f"```ts\n{signature}\n```\n")
     if summary:
-        parts.append(mdx_escape_prose(summary) + "\n")
+        parts.append(escape_mdx_text(summary) + "\n")
     if table:
         parts.append(table)
     return parts, refs
@@ -238,7 +205,7 @@ def _render_interface_symbol(refl: dict, name: str, id_index: dict[int, dict]) -
     table = render_members_table(refl, "Property")
     parts.append(f"```ts\n{signature}\n```\n")
     if summary:
-        parts.append(mdx_escape_prose(summary) + "\n")
+        parts.append(escape_mdx_text(summary) + "\n")
     if table:
         parts.append("**Properties**\n\n" + table)
     return parts, refs
@@ -252,7 +219,7 @@ def _render_type_alias_symbol(refl: dict, name: str, id_index: dict[int, dict]) 
     summary = render_comment(refl.get("comment"), id_index)
     parts.append(f"```ts\n{signature}\n```\n")
     if summary:
-        parts.append(mdx_escape_prose(summary) + "\n")
+        parts.append(escape_mdx_text(summary) + "\n")
     # A type alias for an object literal renders its fields as a table too.
     decl = (refl.get("type") or {}).get("declaration")
     if isinstance(decl, dict) and decl.get("children"):
@@ -272,7 +239,7 @@ def _render_variable_symbol(refl: dict, name: str, id_index: dict[int, dict]) ->
     summary = render_comment(refl.get("comment"), id_index)
     parts.append(f"```ts\n{signature}\n```\n")
     if summary:
-        parts.append(mdx_escape_prose(summary) + "\n")
+        parts.append(escape_mdx_text(summary) + "\n")
     return parts, refs
 
 
@@ -283,10 +250,10 @@ def _render_enum_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tup
     summary = render_comment(refl.get("comment"), id_index)
     parts.append(f"```ts\n{signature}\n```\n")
     if summary:
-        parts.append(mdx_escape_prose(summary) + "\n")
+        parts.append(escape_mdx_text(summary) + "\n")
     rows = [
-        f"| `{member.get('name')}` | {_table_code(type_str(member.get('type')))} | "
-        f"{_table_text(render_comment_text(member.get('comment'))) or '—'} |"
+        f"| `{member.get('name')}` | {mdx_code_cell(type_str(member.get('type')))} | "
+        f"{mdx_table_cell(render_comment_text(member.get('comment'))) or '—'} |"
         for member in refl.get("children", []) or []
     ]
     if rows:
@@ -303,7 +270,7 @@ def _render_other_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tu
     summary = render_comment(refl.get("comment"), id_index)
     parts.append(f"```ts\n{signature}\n```\n")
     if summary:
-        parts.append(mdx_escape_prose(summary) + "\n")
+        parts.append(escape_mdx_text(summary) + "\n")
     return parts, refs
 
 
