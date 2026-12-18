@@ -130,6 +130,25 @@ def test_params_tables_keep_code_span_cells_literal():
     assert "| `--data` `<str>` | A \\{json} body. |" in lines
 
 
+def test_params_tables_write_an_empty_default_as_click_help_does():
+    """An empty-string default is written ``""``, as click's help writes it; no code span holds the empty value."""
+    node = {
+        "params": [
+            {
+                "kind": "option",
+                "opts": ["--description"],
+                "secondary_opts": [],
+                "metavar": "<str>",
+                "required": False,
+                "default": "",
+                "help": "A description.",
+                "is_flag": False,
+            },
+        ]
+    }
+    assert '| `--description` `<str>` | A description. _(default: `""`)_ |' in gen_cli._params_tables(node)
+
+
 _HELP_WITH_CODE_SPANS = 'Stop it: ``tai session stop <id>``, body ``{"a":1}``, for <name>'
 _HELP_ESCAPED = 'Stop it: `tai session stop <id>`, body `{"a":1}`, for \\<name>'
 

@@ -94,6 +94,11 @@ def _flat(text: str) -> str:
     return " ".join((text or "").split())
 
 
+def _default_text(default: str | int | float | bool) -> str:
+    """A parameter's default as text, the empty string written ``""`` as click's help writes it."""
+    return '""' if default == "" else str(default)
+
+
 def _description_cell(help_text: str, note: str) -> str:
     """A parameter's Markdown help as one table cell, followed by its Markdown ``note``."""
     cell = mdx_table_cell(_markdown_literals(help_text))
@@ -135,7 +140,7 @@ def _params_tables(node: dict) -> list[str]:
             if p["required"]:
                 note = "_(required)_"
             elif p["default"] is not None:
-                note = f"_(default: {mdx_code_cell(p['default'])})_"
+                note = f"_(default: {mdx_code_cell(_default_text(p['default']))})_"
             out.append(f"| {_option_label(p)} | {_description_cell(p['help'], note)} |")
         out.append("")
     return out
