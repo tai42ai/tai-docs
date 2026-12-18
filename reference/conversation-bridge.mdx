@@ -74,11 +74,30 @@ A route's `target_kind` chooses what an inbound message reaches:
   out. It runs under the route's `runs_as` key, whose grants authorize the
   dispatch.
 
-A `tool` target carries the route's jq programs, all compiled at create. An `agent` or
-`session` target carries none — its message is an input of a session — and a program set on
-one is refused at the write with a `400`:
-`conversation route <name> targets an agent; start_expr can only shape a tool target's turn`.
-The programs are:
+A route's programs are all compiled at create. A `tool` target carries every one below. An
+`agent` or `session` target carries `start_expr` and `reply_expr` alone — its message is an
+input of a session — and a `cancel_expr`, `resume_expr` or `extras_expr` set on one is
+refused at the write with a `400`, for example
+`conversation route <name> targets an agent; cancel_expr can only shape a tool target's turn`.
+On a session's turn:
+
+- **`start_expr`** reads the same payload a tool target's does and builds the whole input,
+  `{text, attachments, unseen}` — `text` a string or `null`, each attachment a media id or
+  the served reference of one, `unseen` lines in the shape of
+  [what the target has not seen](#what-the-target-has-not-seen). The platform adds nothing
+  after it. `null` builds no input: the message ends with no turn,
+  `input.dropped {cause: "no input"}`, nothing is sent to the address, and the message stays
+  owed to the thread's next turn. A program that fails fails the turn before the kind runs,
+  `error {code: "start_program_failed"}`, its message owed to the next turn. Without it the
+  input is the text and the media of the message, or of every message the turn gathers, in
+  order, with the lines missed as `unseen`; for a structured event, the event as JSON text in
+  the text's place.
+- **`reply_expr`** runs over each final message sent to the address — an engine-originated
+  turn's among them — as `{text, structured?}`, and builds the reply's parts as it does from
+  a tool's result; `null` sends nothing. A reply program's failure is that reply's: its
+  record ends `failed`, and the sender reads `reply_texts.error` after the parts that went.
+
+On a tool target the programs are:
 
 - **`start_expr`** — jq over the inbound payload `{message, sender, our_identity,
   channel, route, turn}` — `route` the name of the route the turn entered through, so a
@@ -334,7 +353,7 @@ carries no `answer`.
 Such a tool turn need not answer synchronously: if it raises an async
 `ask`, the turn parks and its resumed reply is delivered back into the
 originating thread later — mapped through the route's `reply_expr` — the same
-deliver-back documented for an agent target. A **step-mode** interrupt is the
+deliver-back an async ask anywhere gets. A **step-mode** interrupt is the
 exception: a conversation turn cannot drive a step-mode run, so its reply would
 never arrive. Rather than silence a pause nothing can resume, the turn diverts to
 the loud `error` outcome, naming the misconfiguration in the recorded detail — route
@@ -413,8 +432,8 @@ Under `deliver: one` the tool payload is unchanged from the default. Under `deli
   this turn, in the same shape.
 
 `message` becomes the turn's **whole** text: the superseded texts then the batch texts, in
-acceptance order, joined with a blank line — so a route with no `start_expr` and an `agent`
-target both see the whole turn with no new seam. A manual-mode turn runs without the target,
+acceptance order, joined with a blank line — so a route with no `start_expr` and a session's
+turn both see the whole turn with no new seam. A manual-mode turn runs without the target,
 so its whole turn reaches the target's next turn as [`turn.unseen`](#what-the-target-has-not-seen)
 entries — one per message, in the order they were accepted. The lead's own
 top-level `form` / `attachments` / `location` / `reply_to` keys stay the lead's. Map `messages` and
@@ -558,7 +577,8 @@ reverse after the person is erased). A deployment with no conversations store lo
 up.
 
 A `tool` target reads the quote under its payload's `reply_to` key, present only when the
-message replied to one; an `agent` or `session` target's session reads the message alone.
+message replied to one; an `agent` or `session` target's session reads the message alone,
+unless the route's `start_expr` maps the quote into its input.
 The record keeps it as `inbound_reply_to`, which the [read doors](#the-read-doors) serve.
 
 When the reply **answers a pending question**, the asker receives the same `reply_to`
@@ -710,8 +730,8 @@ Responses:
   declares no callback — the poll door, `GET /api/conversations/{route_name}/messages/{message_id}`).
 - `404` — the thread does not exist on the route (an event enters an existing thread, so
   an unknown `(route, address)` or `thread_id` is refused, never opened).
-- `409` — the route's target is an **agent**: an event has no rendered text to hand an
-  agent, so only a `tool` target may run one.
+On an `agent` or `session` target the event is an input of the thread's session, as a
+message of the thread is, and the session answers at the thread's address.
 - `400` — a bad body: the `address`/`thread_id` rule, a blank/over-long
   `event_id`, a malformed `kind`, or an over-bound `payload`.
 - `400` — a `thread_id` naming a linked person's thread whose records are all send records:
@@ -996,7 +1016,7 @@ one.
 
 `DELETE /api/conversations/{route_name}/thread?thread_id=…`
 (`tai conversations delete-thread <route> <thread>`) **forgets** one thread
-outright — its agent checkpoint, its answer records, its thread indexes, the delivery
+outright — the checkpoint of the thread a tool target's turns run in, its answer records, its thread indexes, the delivery
 receipts kept for the messages its answers sent, and the thread's
 [declared-state](/concepts/states) records — so a later message on the same
 address starts a memory the deleted turns never touched. It is a **complete forget**:
@@ -1004,6 +1024,18 @@ the transcript and the conversation's own declared-state memory both go, not jus
 transcript. A linked person's aggregated `bridge:@person:{person_id}` thread is
 forgotten across every route index it spans, including a route one of the person's
 addresses was later unlinked from and a route a send to the person used.
+
+**On an agent target the delete closes the session.** On each route the thread spans whose
+`agent` target opened a session for the thread's address, the delete is first, under the
+thread's FIFO, the close of that session through the one close operation, its workspace
+removed with it. The close is the session owner's act: every other caller — a sharee of the
+route, the route's new owner after a transfer — is answered
+`404 session <id> is not yours or does not exist`. While a turn runs or waits, or background
+work is open, the close is refused `409` with the code `close_refused` unless the query sets
+`force=true`. Every such session is checked before any is closed: nothing is closed or
+forgotten where one close is refused. The session holds that thread's memory, so no
+checkpoint is deleted for it. On a `session` target the delete closes nothing: it forgets the
+address's records, `force` changing nothing, and the session stays open.
 
 The thread id rides the **query string**, exactly as the transcript door takes it: an
 API-door id carries a percent-encoded principal that no path spelling round-trips.
@@ -1057,7 +1089,9 @@ is `501`.
 (`tai conversations delete-person <person_id>`) **erases a linked person ENTIRELY** — every
 store scoped to that identity:
 
-- its aggregated `bridge:@person:{person_id}` thread — the agent checkpoint, and across
+- its aggregated `bridge:@person:{person_id}` thread — where a route targets an agent, the
+  current session of each of the person's threads there, closed as the thread delete closes
+  one; the checkpoint of a tool target's thread; and across
   **every route the person wrote under** (including a route one of its addresses was later
   unlinked from, and a route a send to the person used) its answer records, per-thread transcript indexes,
   route-thread index memberships and per-thread mode override (the [thread-forget
@@ -1203,7 +1237,7 @@ routes, and forgets threads — no per-thread owner check.
 ### Control mode
 
 A thread runs in one of two control modes. **`agent`** (the route default) runs the
-target turn — the agent run or the tool dispatch — on each inbound message. **`manual`**
+target turn — the session's turn or the tool dispatch — on each inbound message. **`manual`**
 **suppresses** the target turn so an operator answers by hand; the platform's own
 control turns (pairing, the first-contact greeting) still run. The mode in force for a
 thread is its per-thread override when one is set, else the route default: the route's
@@ -1463,6 +1497,7 @@ member (each 1 to 2,000 characters) is refused at the route write.
 | Member | Sent when | Built-in text | CLI flag |
 |---|---|---|---|
 | `error` | a turn fails and the target gave no reply | `Sorry, something went wrong handling your message. Please try again.` | `--reply-error` |
+| `unavailable` | a message is refused for the state of its session, of its route or of its route's key, or a session took it and later dropped it | `This line is not available right now.` | `--reply-unavailable` |
 | `slow_down` | an address is over the turn rate | `You are sending messages faster than I can answer. Please wait a moment and try again.` | `--reply-slow-down` |
 | `pairing_code` | the `/link` reply carrying a fresh code | `Your pairing code is <code>. Send it from your other conversation to link the two. It expires at <time>.` | `--reply-pairing-code` |
 | `pairing_code_invalid` | a pairing code is refused | `That pairing code is not valid. It may have expired or already been used.` | `--reply-pairing-code-invalid` |
@@ -1475,6 +1510,7 @@ member (each 1 to 2,000 characters) is refused at the route write.
 | `rejected_too_large` | an inbound file over the size cap | `That file is too large to accept here.` | `--reply-rejected-too-large` |
 | `rejected_could_not_receive` | an inbound file the channel could not fetch | `That attachment could not be received.` | `--reply-rejected-could-not-receive` |
 | `rejected_unreadable` | an inbound message the channel could not read | `That message could not be read. Please send it again.` | `--reply-rejected-unreadable` |
+| `rejected_choice_unavailable` | a tap on a choice the channel can no longer read | `That choice is no longer available. Please type your reply as a message.` | `--reply-rejected-choice-unavailable` |
 
 `pairing_code` is a template: it must contain `{pairing_code}` (the code) and may contain
 `{expires_at}` (the code's ISO-8601 expiry), with no other field, conversion or format spec.
@@ -1497,8 +1533,11 @@ left blank sends the built-in English reply.
 
 ## Checkpoint retention
 
-Conversation continuity is the checkpoint store's. Thread expiry is governed by the LLM
-checkpoint settings (the `LLM_PROVIDER_*` group), not a `CONVERSATIONS_*` setting:
+On an `agent` or `session` target, conversation continuity is the session's: it lives as
+long as the session does, and an agent target's address opens a new session once its own
+has ended (see [Sessions](/concepts/sessions)). The thread a `tool` target's turn runs in
+keeps its continuity in the checkpoint store, whose expiry is governed by the LLM checkpoint
+settings (the `LLM_PROVIDER_*` group), not a `CONVERSATIONS_*` setting:
 
 | Setting | Env | Default |
 | --- | --- | --- |
@@ -1507,9 +1546,9 @@ checkpoint settings (the `LLM_PROVIDER_*` group), not a `CONVERSATIONS_*` settin
 
 A conversation thread is never marked finished — it stays open for its next turn — so it
 lives the waiting retention after its last write: a thread that keeps receiving messages
-keeps living, and one that sits idle past the retention expires. A turn's agent that
-checkpoints on the thread takes it out of the store's finished set when its run starts; an
-agent that keeps no checkpoints touches no checkpoint store. How the window is enforced
+keeps living, and one that sits idle past the retention expires. A turn's run that
+checkpoints on the thread takes it out of the store's finished set when it starts; a run
+that keeps no checkpoints touches no checkpoint store. How the window is enforced
 depends on the provider:
 
 - `redis` stamps every key a checkpoint write stores with the retention as its TTL, and a
@@ -1572,14 +1611,13 @@ public, verifier-signed, token-gated, or API-key-gated — applied to the two
 conversation doors.
 
 **What the turn may do.** The turn runs **as** the route's bound `runs_as` key,
-never as the sender. That key's **live** stored grants authorize the agent run (or
-the `tool` target's dispatch) and every tool call the turn makes — including any tool
-a deep-agent sub-agent calls. The rules:
+never as the sender. That key's **live** stored grants authorize the session's turn (or
+the `tool` target's dispatch) and every tool call the turn makes. The rules:
 
-- **Bind (pass-role).** You may bind your own identity when you are an api key, or an
-  execution key you own; an admin may bind any key. An account identity is refused with
-  a `400`, because a route runs as an api key. A non-admin's refusal is a uniform `403` across
-  absent-key and not-yours, so the door is no probe for key ids.
+- **Bind.** `runs_as` must name a key of the route's owner, the owner as the write leaves
+  it. An absent key and another principal's key answer the one `400`, so the door is no
+  probe for key ids. An account identity is refused with a `400`, because a route runs as
+  an api key.
 - **Token-free-evaluable only.** The bound key's stored policy condition must be
   resolvable by a background execution with no request token. A condition that needs
   a request token is rejected at bind — it could never be evaluated at fire.
