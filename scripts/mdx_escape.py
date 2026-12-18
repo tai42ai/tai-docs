@@ -1,10 +1,12 @@
 """Escaping Markdown text for the MDX pages the reference generators write.
 
 MDX reads ``{`` as an expression and ``<`` as a tag everywhere except inside
-code, where an entity would show as literal text, and a top-level block opening
-with ``import`` or ``export`` as ESM. A Markdown parser finds the blocks, table
-cells, fences and code spans: block markup and fences pass through verbatim,
-code spans keep their text, and only the inline text outside them is escaped.
+code or a GFM autolink literal, where an entity would show as literal text, and
+a line opening a top-level block or table row with ``import`` or ``export`` as
+ESM. A Markdown parser finds the blocks, table cells, fences, code spans and
+autolink literals: block markup and fences pass through verbatim, code spans and
+literals keep their text, and only the inline text outside them is escaped. An
+address a ``<`` ends keeps its text but not its link, as no markup can end it.
 MDX reads a line opening with ``<`` as a tag even inside a code span, so a span
 that runs over line breaks is written on one line, each break a space, as it
 renders.
@@ -21,10 +23,14 @@ from markdown_it.rules_block.table import escapedSplit
 from markdown_it.rules_inline import StateInline, backtick
 from markdown_it.token import Token
 
+from gfm_autolink_literal import AUTOLINK_LITERAL, UNLINKED_ADDRESS_PREFIX, gfm_autolink_literal_plugin
+
 # A backslash escape is kept as written; a bare MDX character becomes an entity.
 _MDX_CHARACTER = re.compile(r"\\[\s\S]|[{}<>]")
 _ENTITIES = {"{": "&#123;", "}": "&#125;", "<": "&lt;", ">": "&gt;"}
 _ESM_KEYWORD = re.compile(r"(?:import|export) ")
+# The pipe stays bare: a table cell escapes every pipe it holds.
+_PUNCTUATION = re.compile(r"[!-/:-@\[-`{}~]")
 
 
 def _backtick_with_source(state: StateInline, silent: bool) -> bool:
@@ -38,11 +44,16 @@ def _backtick_with_source(state: StateInline, silent: bool) -> bool:
     return True
 
 
-# HTML and autolinks off: escaping makes every ``<`` outside code text. Indented
-# code off: MDX has none. Tables on: MDX reads GFM tables. Images off: an
-# image's alt text is parsed apart from its block's source, so a code span there
-# would carry no position in it.
-_MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable("table").disable(["code", "autolink", "image"])
+# HTML and ``<…>`` autolinks off: escaping makes every ``<`` outside code text.
+# Indented code off: MDX has none. Tables and autolink literals on: MDX reads
+# GFM. Images off: an image's alt text is parsed apart from its block's source,
+# so a code span there would carry no position in it.
+_MARKDOWN = (
+    MarkdownIt("commonmark", {"html": False})
+    .enable("table")
+    .disable(["code", "autolink", "image"])
+    .use(gfm_autolink_literal_plugin)
+)
 _MARKDOWN.inline.ruler.at("backticks", _backtick_with_source)
 
 
@@ -83,13 +94,52 @@ def _code_spans(children: Sequence[Token]) -> list[tuple[int, int]]:
     return [child.meta["source"] for child in children if child.type == "code_inline"]
 
 
+def _backslash_escape_punctuation(text: str) -> str:
+    return _PUNCTUATION.sub(lambda match: "\\" + match.group(0), text)
+
+
+def _autolink_literal_span(source: str, literal: Token) -> tuple[int, int, str]:
+    """Return the span written for an autolink literal and its text: itself, or unlinked where a ``<`` ends it.
+
+    MDX reads an escaped ``<`` as more of the address and no markup ends the
+    address before it, so the address is written as text GFM links none of: its
+    punctuation escaped, and the dots of its trailing punctuation, which could
+    complete a ``www.`` inside it.
+    """
+    start, end = literal.meta["source"]
+    trail_end = literal.meta["trail_end"]
+    if not source.startswith("<", trail_end):
+        return start, end, literal.content
+    trail = source[end:trail_end].replace(".", "\\.")
+    return start, trail_end, _backslash_escape_punctuation(literal.content) + trail
+
+
+def _verbatim_spans(source: str, children: Sequence[Token]) -> list[tuple[int, int, str]]:
+    """Return each code span and autolink literal of inline ``source`` with the text written for it.
+
+    An unlinked address's prefix has its punctuation backslash-escaped, since
+    an escape after it could make it a link.
+    """
+    spans: list[tuple[int, int, str]] = []
+    for child in children:
+        if child.type == "code_inline":
+            start, end = child.meta["source"]
+            spans.append((start, end, source[start:end].replace("\n", " ")))
+        elif child.type == AUTOLINK_LITERAL:
+            spans.append(_autolink_literal_span(source, child))
+        elif child.type == UNLINKED_ADDRESS_PREFIX:
+            start, end = child.meta["source"]
+            spans.append((start, end, _backslash_escape_punctuation(child.content)))
+    return spans
+
+
 def _escape_inline(source: str, children: Sequence[Token]) -> str:
-    """Return inline ``source`` escaped outside its code spans, each span on one line."""
+    """Return inline ``source`` escaped outside its code spans and autolink literals, each span on one line."""
     out: list[str] = []
     last = 0
-    for start, end in _code_spans(children):
+    for start, end, text in _verbatim_spans(source, children):
         out.append(_escape_mdx_characters(source[last:start]))
-        out.append(source[start:end].replace("\n", " "))
+        out.append(text)
         last = end
     out.append(_escape_mdx_characters(source[last:]))
     return "".join(out)
@@ -170,10 +220,14 @@ def _escape_inline_block(lines: Sequence[str], token: Token, *, heading: bool) -
 
 
 def escape_mdx_text(text: str) -> str:
-    """Return Markdown ``text`` safe for MDX: block markup, fenced blocks and code spans verbatim."""
+    """Return Markdown ``text`` safe for MDX: block markup, fenced blocks, code spans and autolink literals verbatim."""
     lines = text.split("\n")
     tokens = _MARKDOWN.parse(text)
-    top_level_starts = {_token_lines(token)[0] for token in tokens if token.level == 0 and token.nesting == 1}
+    # MDX reads each row of a top-level table from the start of a block.
+    block_start_lines = {_token_lines(token)[0] for token in tokens if token.level == 0 and token.nesting == 1}
+    for token in tokens:
+        if token.type == "table_open" and token.level == 0:
+            block_start_lines.update(range(*_token_lines(token)))
     rows: dict[int, list[Token]] = {}
     edits: list[tuple[int, int, list[str]]] = []
     for opener, token in itertools.pairwise(tokens):
@@ -188,7 +242,7 @@ def escape_mdx_text(text: str) -> str:
         edits.append((first, end, _escape_inline_block(lines[first:end], token, heading=heading)))
     edits += [(row, row + 1, [_escape_table_row(lines[row], cells)]) for row, cells in rows.items()]
     for first, end, replacement in sorted(edits, key=lambda edit: edit[0], reverse=True):
-        if first in top_level_starts:
+        if first in block_start_lines:
             replacement[0] = _escape_esm_keyword(replacement[0])
         lines[first:end] = replacement
     return "\n".join(lines)

@@ -155,10 +155,64 @@ def test_backslash_escape_left_as_written() -> None:
         ("import the file first", "&#105;mport the file first"),
         ("x\nexport FOO=bar", "x\nexport FOO=bar"),
         ("- import a\n\n  export b", "- import a\n\n  export b"),
+        ("| a |\n|---|\nimport x", "| a |\n|---|\n&#105;mport x"),
+        ("| a |\n|---|\n| b |\nexport c {d}", "| a |\n|---|\n| b |\n&#101;xport c &#123;d&#125;"),
+        ("> | a |\n> |---|\n> import x", "> | a |\n> |---|\n> import x"),
+        ("| a |\n|---|\n  import x", "| a |\n|---|\n  import x"),
     ],
 )
 def test_import_or_export_opening_a_top_level_block_escaped(text: str, expected: str) -> None:
-    """MDX reads a top-level block opening with ``import`` or ``export`` and a space as ESM; elsewhere it is prose."""
+    """MDX reads a top-level block or table row opening with ``import`` or ``export`` and a space as ESM."""
+    assert escape_mdx_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("text http://h/{id} more", "text http://h/{id} more"),
+        ("see www.x.com/{id}.", "see www.x.com/{id}."),
+        ("<http://a`b> and `c <d>`", "&lt;http://a`b> and `c <d>`"),
+        ("| a |\n|---|\n| [b | https://h/{id} <x> |", "| a |\n|---|\n| [b | https://h/{id} &lt;x&gt; |"),
+    ],
+)
+def test_autolink_literal_left_as_written(text: str, expected: str) -> None:
+    """GFM links a bare address with its characters undecoded, so they stay raw and no code span opens inside."""
+    assert escape_mdx_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("runs http://h/{id}/<s> {x}", "runs http\\:\\/\\/h\\/\\{id\\}\\/&lt;s&gt; &#123;x&#125;"),
+        ("see www.x.com/a`b.<c> d`", "see www\\.x\\.com\\/a\\`b\\.&lt;c&gt; d`"),
+        ("www.<w> {x}", "www\\.&lt;w&gt; &#123;x&#125;"),
+        ("_a http://h/x_<y>", "_a http\\:\\/\\/h\\/x_&lt;y&gt;"),
+    ],
+)
+def test_autolink_literal_ended_by_a_tag_written_unlinked(text: str, expected: str) -> None:
+    """MDX reads an escaped ``<`` as more of the address, so an address a ``<`` ends is unlinked text."""
+    assert escape_mdx_text(text) == expected
+
+
+def test_unlinked_address_prefix_written_with_escaped_punctuation() -> None:
+    """GFM reads ``&gt;`` as trailing punctuation, so an address that is no link keeps no bare prefix."""
+    assert escape_mdx_text("www._> and http://a_.b_<c>") == "www\\._&gt; and http\\:\\/\\/a_.b_&lt;c&gt;"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[a http://h/{x}](u)", "[a http://h/&#123;x&#125;](u)"),
+        ("[a http://h/{x} b", "[a http://h/&#123;x&#125; b"),
+        ("[a] http://h/{x}", "[a] http://h/{x}"),
+        ("www.a@b.com/{z}", "www.a@b.com/&#123;z&#125;"),
+        ("_www.a@b.com/{z}", "_www.a@b.com/&#123;z&#125;"),
+        ("Ahttp://h/{x}", "Ahttp://h/&#123;x&#125;"),
+        ("http://_a/{x}", "http://_a/&#123;x&#125;"),
+    ],
+)
+def test_no_autolink_literal_where_gfm_reads_none(text: str, expected: str) -> None:
+    """Inside an open link label, inside an email address or after a letter an address is prose and is escaped."""
     assert escape_mdx_text(text) == expected
 
 
