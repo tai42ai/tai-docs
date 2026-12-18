@@ -17,6 +17,11 @@ A concrete provider — a local filesystem or object store — ships as a separa
 [plugin](/concepts/config-and-secrets) and registers through `tai42_app` when the
 [manifest](/concepts/manifest) names its `storage_module`.
 
+With no provider registered, every door that needs storage — the storage and template
+routes, tools and `tai storage` / `tai templates` commands, a render by template id —
+answers `501` with `storage needs a storage-provider plugin`, and a backup records that
+line as the storage section's error instead of failing the whole export.
+
 A provider's `list(directory=None)` answers every stored path when no directory is given;
 given a directory, it answers only the paths beneath it (those starting with
 `directory_prefix(directory)`), read from the backend by that prefix rather than by listing
@@ -77,7 +82,9 @@ restores the `storage` section before every section whose records it checks.
 A stored object that something names by id cannot be deleted: the delete, through
 `tai storage`, `tai templates` or the Storage screen, is refused (`409`) with one line per
 holder, for example `hook 'h' names 'jq/gate' at condition`, and the answer's `holders`
-list; a directory delete is refused when any object under it is named. The summarization
+list; a directory delete is refused when any object under it is named. A named text reaches
+what it renders too: deleting a text that a named text includes, extends or imports, at any
+depth, is refused the same way, naming the holders of the text that would break. The summarization
 setting is among the holders: a stored id in `SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT` holds
 its template (`setting 'SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT' names '<id>' at
 summary_prompt`); that id is resolved when the summarizer is built, not checked at the env
@@ -85,11 +92,57 @@ write. Change or remove the holders, then delete. The refusal shows the caller's
 holders under a feature tag the caller's role cannot read come back as one count per kind and
 tag (see [Holders a role cannot read](/concepts/presets#holders-a-role-cannot-read)). A plugin
 that stores records naming templates registers a referee with
-`tai42_app.storage.register_template_delete_referee`, a coroutine called with the `frozenset`
-of ids a delete would remove that answers a list of `ReferenceHolder` entries, one per place a
-record names one, each carrying the feature `tag` its record lives under; a record that stores a tool name and its arguments reads the template
+`tai42_app.storage.register_template_delete_referee`: a coroutine called with no arguments
+that answers every stored template id its plugin's records name, each mapped to a list of
+`ReferenceHolder` entries — one per place a record names it, each carrying the feature `tag`
+its record lives under — or `{}` when it names none. The referee changes nothing; the platform
+decides which of those ids a delete breaks (one the delete removes, or one whose text reaches a
+removed id through an include, extend or import) and names their holders. A referee that
+raises fails the delete. A record that stores a tool name and its arguments reads the template
 ids those arguments name with `await tai42_app.tools.kwargs_template_refs(tool, kwargs)`, the
 platform's own reading (a tool that is not registered names none).
+
+The delete refusal reads, for one object:
+
+```text
+stored template 'jq/gate' cannot be deleted — held by:
+- hook 'h' names 'jq/gate' at condition
+remove those references first
+```
+
+and starts `directory '<path>' cannot be deleted` for a directory delete. A holder that cannot
+be read fails the delete with a `500`, `<first line>: a holder could not be read (<error type>)`,
+and nothing is deleted.
+
+A stored text a [state template](/concepts/states#template-jq)'s program body reads is checked
+when it is written, too. A body reads the text it names by id and every text that one includes,
+extends or imports, at any depth. Every write of a stored object — `tai storage upload` (text or
+`--base64`), `tai templates upload`, their HTTP doors (`POST /api/storage/resources`,
+`POST /api/upload-template`) and the Storage screen, and each row of a
+[backup restore](/operate/backup-and-restore) — first compiles, with the new content in place,
+every state template one of whose bodies reads the written id, exactly as the template's save
+compiles it, as the writer. When any of them fails, the write is refused (`409`) and nothing is written, so no
+write leaves a saved template with a program body its save would refuse:
+
+```text
+stored text 'jq/count' cannot be written — held by:
+- state template 'counted' uses 'jq/count' at template_jq.total.jq; the new text fails there: <the compile error>
+store a text they accept
+```
+
+Each holder line names the template and the sites whose bodies read the text
+(`declarations.check`, `template_jq.<name>.jq`, `reconcile.orphans|close|resolutions`), and the
+answer's `holders` list carries the same entries in the caller's view. Content that is not UTF-8
+text is refused by every template whose bodies read the id (`the new content is not UTF-8
+text`). A restore judges each row on the store as the restore leaves it — the state templates and
+texts it restores stand in for the stored ones — and names a refused row with its reason in
+the storage section's `errors`; the rest of the section still restores. With the states feature off, no state
+template judges a write.
+
+A body that meets a stored text the writer cannot read is not judged by the write: it is judged
+where it runs, as the user it runs for. The [jq library](/concepts/jq-library) judges a write the
+same way: a write of a text a library file includes is refused when the library, rendered as the
+writer with the new text in place, no longer builds, and the library's holder line comes first.
 
 A plugin that caches something built from rendered templates follows the same eviction.
 `tai42_app.storage.template_reads()` is a context manager that records, into the set it
@@ -102,6 +155,26 @@ that made the write included. Keeping the recorded ids beside a cached entry and
 the entries the eviction covers refreshes exactly what read the changed content. The
 [Babelfish](/babelfish) flows engine caches its flows this way: a template write refreshes exactly the
 cached flows that read it, on every worker.
+
+### jq library referees
+
+Every write of the [jq library](/concepts/jq-library) builds the library it would store and,
+before anything is written, compiles every stored state template's programs against it (see
+[One write at a time](/concepts/jq-library#one-write-at-a-time)). A plugin that stores jq
+programs of its own has them checked the same way by registering a `JqLibraryReferee` (from
+`tai42_contract.tools`) with `tai42_app.storage.register_jq_library_referee`. The referee is a
+coroutine called with every file the write names — each file id under `jq-library/` mapped to
+its new text, or `None` for a file the write removes; a file named with the text already stored
+is included — while the library the write would store is
+the current library, so every program it compiles sees that library. It answers one line per
+stored program its plugin holds that no longer compiles, naming the holder, the program and the
+compile error, or `[]` when none breaks, and it changes nothing. Any line refuses the write
+with a `422` that lists the lines of every referee
+(`the jq library this write makes breaks stored jq programs: <line>; <line>`), and nothing is
+written. A referee that raises, or answers anything other than a list or tuple of strings, fails the
+write. Referees run under the library's fleet lock on every library write, the HTTP doors and a
+backup restore alike, so a referee's time adds to every write. Registering the same referee
+twice raises.
 
 ### Locale variants
 
@@ -146,6 +219,15 @@ error on restore). The CLI and the Studio refuse a key with a `.` or `..` segmen
 before sending, since their HTTP clients would rewrite it, and send every other
 spelling, showing the server's `400`. Upload takes exactly one of `--text` (verbatim)
 or `--base64` (decoded bytes), and an existing id is overwritten.
+
+The store's `jq-library/` place holds the [jq library](/concepts/jq-library) files, which
+are checked as one library, and against every stored state template's programs, before they
+are written. They are platform objects, not stored files: the storage and template doors list,
+read and delete none of them, and a write through those doors whose key is `jq-library` or lies
+under it is refused with a `400` naming the library's own doors — `PUT /api/jq-library/files`,
+`PUT /api/state-templates/{name}`, `DELETE /api/state-templates/{name}` and the `jq_library`
+section of `POST /api/backup/import`. A backup carries them in its own `jq_library` section,
+never in the `storage` section.
 
 The presence answer (`GET /api/storage` / `tai storage info`) is a core,
 always-mounted read: it is answerable in every deployment, including one that mounts

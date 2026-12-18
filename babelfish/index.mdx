@@ -1741,39 +1741,51 @@ resolves (its template was detached) contributes no writer and never fails the s
 ### The template-jq prelude
 
 Every jq expression a flow carries on a bound state — a node expression, a router verdict, a
-binding field — reaches the state's attached templates' `input` programs through a generated
-prelude. For each `purpose: "input"` template jq the engine emits one def:
+binding field — reaches the `input` programs of the templates attached to the states the flow
+binds through a generated prelude. Each input program of each (state, template) attachment
+gets one **handle**:
 
 ```
-def tjq_<name>($params): <the program body, with $params, $declarations and $parameters bound>;
+def tjq_<state>__<template>__<name>($params): <the program over that attachment's record subtree>;
 ```
 
-so an expression calls it as `tjq_<name>({…})` — always exactly one object argument (`{}` when
-the program declares no params), for example `tjq_anything_due({run: .turn.run})` or `tjq_x({})`.
-Inside the body `.` is the attached record subtree, and `$declarations`/`$parameters` are the
-attachment's declarations and parameters. The engine reads each template already
-[rendered by the platform](/concepts/states#rendered-templates) — every body as jq text, the
-input programs in the platform's dependency order — so one program may call a sibling by its
-`tjq_<name>({…})` handle; the engine parses no template document of its own.
+A handle reads its own attachment, so an expression pipes nothing into it and calls it with
+exactly one object argument (`{}` when the program declares no params) — for example
+`tjq_anything_due({run: .turn.run})` — while its own `.` stays its own. Beside each full
+handle the engine emits shorter aliases, decided over every attachment on every state the flow
+binds:
+
+- `tjq_<template>__<name>` when that template is attached on one state only;
+- `tjq_<name>` when only one attachment declares `<name>`.
+
+An alias two attachments would share is never emitted (never a silent pick); the full handle
+always is. In every handle a state or template name is spelled with each `-` as `_`, so state
+`my-state` with template `my-tally` gives `tjq_my_state__my_tally__<name>`. A call to a handle
+that is not emitted raises loudly. There is no update/write callable in an expression — updates
+happen only through a binding's `updates` ([above](#binding-a-node-to-a-state)).
+
+Inside a program `.` is the attached record subtree, and `$declarations`/`$parameters` are the
+attachment's declarations and parameters, read from the run's `$attachments` envelope. The
+engine reads each template already [rendered by the platform](/concepts/states#rendered-templates)
+— every body as jq text, the input programs in the platform's dependency order — so one program
+may call a sibling of the same template by its `tjq_<name>({…})` handle, which runs the
+sibling over the same `.`; the engine parses no template document of its own.
 
 The prelude also emits a generic `attachment($state; $template)` locator: it yields the
 attachment envelope, and `attachment($state; $template).data` the record subtree an `input`
-program reads — so `attachment($state; $template).data | tjq_<name>({…})` is the explicit form
-of a call whose `.` is that subtree.
+program reads.
 
-When a program name is unique across the attachments in scope the engine emits the qualified
-`tjq_<template>__<name>` — the template name slug-encoded `-`→`_`, so `my-tally` gives
-`tjq_my_tally__<name>` — and the short `tjq_<name>` as an alias of it; when the name is shared
-it emits only the qualified form (never a silent pick). An unknown name raises loudly. There is
-no update/write callable in an expression — updates happen only through a binding's `updates`
-([above](#binding-a-node-to-a-state)).
+Flow jq, template programs included, also calls the [jq library](/concepts/jq-library)'s defs
+by name, and the library is composed in front of the prelude. So a library def may not take a
+name the prelude defines: a library def named `attachment`, or with the name of a handle or
+alias the prelude emits, is refused loudly, naming the library file.
 
-Two different programs never share a handle: a short handle can spell another template's
-qualified one (template `t`'s program `a__x` and template `a`'s program `x` both give
-`tjq_a__x`), and every such pair is refused loudly, naming both programs, wherever the prelude is
-built — at a binding save (over every state the flow binds), at flow validation and route
-binding, in `validate_jq`, at a run's start, and at an attach, declarations edit, or template
-replace on a state a flow binds. Rename one program or template to resolve it.
+Two different programs never share a handle: an alias can spell another attachment's handle or
+alias (template `t`'s program `a__x` and template `a`'s program `x` both give `tjq_a__x`), and
+every such pair is refused loudly, naming both programs, wherever the prelude is built — at a
+binding save (over every state the flow binds), at flow validation and route binding, in
+`validate_jq`, at a run's start, and at an attach, declarations edit, or template replace on a
+state a flow binds. Rename one program, template or state to resolve it.
 
 A run builds its prelude once per distinct set of rendered attachment versions and every later
 run on the same versions reuses it; an attachment change or a re-rendered template builds it
