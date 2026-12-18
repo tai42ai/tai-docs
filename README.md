@@ -66,11 +66,11 @@ The reference sections are generated from source so they cannot drift from the
 code. The generators live in `scripts/` and run in the tai42 monorepo's
 environment, where `tai42_contract`, `tai42_kit`, `tai42_cli`, and `tai42_skeleton` resolve.
 They escape their Markdown for MDX through the site's own Markdown reader and
-writer, a Node.js package in `scripts/mdx_escape_micromark`; install it once,
+writer, a Node.js package in `scripts/mdx_escape_remark`; install it once,
 with Node.js on the `PATH`:
 
 ```bash
-npm --prefix scripts/mdx_escape_micromark ci
+npm --prefix scripts/mdx_escape_remark ci
 ```
 
 Then regenerate all ten from a monorepo checkout beside this one:

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-_ESCAPER_DIR = Path(__file__).resolve().parent / "mdx_escape_micromark"
+_ESCAPER_DIR = Path(__file__).resolve().parent / "mdx_escape_remark"
 
 
 @functools.cache

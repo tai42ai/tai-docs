@@ -18,7 +18,7 @@ import json
 import sys
 from pathlib import Path
 
-ESCAPER_LOCK = Path(__file__).resolve().parent / "mdx_escape_micromark" / "package-lock.json"
+ESCAPER_LOCK = Path(__file__).resolve().parent / "mdx_escape_remark" / "package-lock.json"
 PAGE_PARSER = "@mintlify/common"
 
 
