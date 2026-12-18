@@ -333,9 +333,9 @@ _FIXTURE_ENV = (
     "# comment\n"
     "SANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\n"
     "SANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\n"
-    f"TAI_AGENTS_CLAUDE_SESSION_IMAGE=docker.io/tai42/tai-sandbox-claude-code@{_ZERO_DIGEST}\n"
+    f"TAI_AGENTS_CLAUDE_BASE_IMAGE=docker.io/tai42/tai-sandbox-claude-code@{_ZERO_DIGEST}\n"
     f"TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE=docker.io/tai42/tai-sandbox-exec@{_ZERO_DIGEST}\n"
-    "TAI_AGENTS_CLAUDE_API_KEY=\n"
+    "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL=\n"
 )
 
 # Synthetic bundled-plugin namespaces (the registry prefixes the real derivation
@@ -350,9 +350,9 @@ _MATCHING_ROWS = [
     ("tai42-sandbox-docker", "SANDBOX_DOCKER_HOST", "tcp://sandbox-engine:2376"),
     ("tai42-sandbox-docker", "SANDBOX_DOCKER_READINESS_PROBE_ENABLED", "1"),
     ("tai42-sandbox-local", "SANDBOX_LOCAL_ROOT", "/var/lib/tai-sandbox-local"),
-    ("tai42-agents", "TAI_AGENTS_CLAUDE_SESSION_IMAGE", "docker.io/tai42/tai-sandbox-claude-code@<digest>"),
+    ("tai42-agents", "TAI_AGENTS_CLAUDE_BASE_IMAGE", "docker.io/tai42/tai-sandbox-claude-code@<digest>"),
     ("tai42-agents", "TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE", "docker.io/tai42/tai-sandbox-exec@<digest>"),
-    ("tai42-agents", "TAI_AGENTS_CLAUDE_API_KEY", "<set by operator>"),
+    ("tai42-agents", "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL", "<set by operator>"),
 ]
 
 
@@ -449,18 +449,20 @@ def test_bundled_plugin_env_name_drift_behind_placeholder_flagged(tmp_path: Path
     _write_dist_env(tmp_path, _FIXTURE_COMPOSE, drifted_env)
     docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
     problems, _ = _check(docs, tmp_path)
-    assert any("TAI_AGENTS_CLAUDE_SESSION_IMAGE" in p and "!=" in p for p in problems), problems
+    assert any("TAI_AGENTS_CLAUDE_BASE_IMAGE" in p and "!=" in p for p in problems), problems
     print("  bundled-plugin-env image name drift behind placeholder: flagged")
 
 
 def test_bundled_plugin_env_real_value_behind_placeholder_flagged(tmp_path: Path) -> None:
     """A real value landing where the docs show a placeholder is caught: a non-empty
     secret does not normalize to `<set by operator>`."""
-    real_env = _FIXTURE_ENV.replace("TAI_AGENTS_CLAUDE_API_KEY=\n", "TAI_AGENTS_CLAUDE_API_KEY=sk-real\n")
+    real_env = _FIXTURE_ENV.replace(
+        "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL=\n", "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL=sk-real\n"
+    )
     _write_dist_env(tmp_path, _FIXTURE_COMPOSE, real_env)
     docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
     problems, _ = _check(docs, tmp_path)
-    assert any("TAI_AGENTS_CLAUDE_API_KEY" in p and "!=" in p for p in problems), problems
+    assert any("TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL" in p and "!=" in p for p in problems), problems
     print("  bundled-plugin-env real value behind placeholder: flagged")
 
 
