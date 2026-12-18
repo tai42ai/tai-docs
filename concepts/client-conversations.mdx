@@ -1,14 +1,15 @@
 ---
 title: "Client conversations"
-description: "Route a client message from a messaging channel or an API caller to an agent run or a tool dispatch and deliver the answer back."
+description: "Route a client message from a messaging channel or an API caller to a session or a tool dispatch and deliver the answer back."
 icon: "comments"
 ---
 
 The conversation bridge turns an inbound message — from a messaging channel like
 WhatsApp, Telegram, or Slack, or from an authed API caller — into a turn whose answer
 is durably stored and delivered back to the client. One routing table binds each
-inbound identity to what answers it — an **agent** run or a direct **tool** dispatch
-— and the key that turn runs as.
+inbound identity to what answers it — a **session**, opened from an agent template per
+client address or named outright, or a direct **tool** dispatch — and the key that turn
+runs as.
 
 ## The two doors
 
@@ -50,7 +51,7 @@ to what a turn runs — an agent, a session or a tool — and the execution key 
 | `target_name` | The agent or tool, which must be registered, or a session of the route's owner. |
 | `runs_as` | The API-key identity the turn runs **as**. |
 | `initial_mode` | The default [control mode](#control-mode-and-operator-messages): `agent` (run the turn) or `manual` (suppress it for an operator). |
-| `start_expr` / `reply_expr` / `cancel_expr` / `resume_expr` / `extras_expr` | A `tool` target: jq mapping the message to the tool's kwargs, the result to the reply, and driving the run's [parked interactions](/concepts/asking-the-caller); an `agent` or `session` target carries none. Each is a templated text: inline jq, or a stored template by id with its kwargs. The Studio route form takes either form and keeps a stored template and its kwargs through an edit. |
+| `start_expr` / `reply_expr` / `cancel_expr` / `resume_expr` / `extras_expr` | A `tool` target: jq mapping the message to the tool's kwargs, the result to the reply, and driving the run's [parked interactions](/concepts/asking-the-caller). An `agent` or `session` target carries `start_expr`, building the session's input, and `reply_expr`, shaping each final message sent back; the other three are refused on it. Each is a templated text: inline jq, or a stored template by id with its kwargs. The Studio route form takes either form and keeps a stored template and its kwargs through an edit. |
 | `channel` / `our_identity` | `channel` rows: an installed channel (see `tai channels list`, which also shows each channel's hint for `our_identity`) and the address texted. |
 | `callback_url` | `api` rows, optional: the HTTPS answer sink; without one, answers are read from the poll door. |
 | `overlap` | The [overlap policy](#when-messages-overlap): how a running turn treats newer messages on the same thread — leave it, cancel it, or carry a burst into one turn. The default leaves each message its own turn. |
@@ -72,9 +73,37 @@ input of the session, which remembers the conversation and answers the sender. A
 `target_kind` of **`tool`** dispatches a registered tool **statelessly** — no conversation
 memory, one message in and one reply out.
 
-An `agent` or `session` target carries no jq program, and one set on such a route is
-refused at the write. A `tool` target carries the route's optional programs shaping the
-call:
+**An agent target's sessions.** The route opens, for each client address, one session
+owned by the principal of the route's `runs_as` key, on the address's first message
+outside a manual period, within that person's
+[limits](/concepts/sessions#the-limits-a-person-meets); every later message of the address
+is an input to it. A linked person's addresses are one key, `@person:<person id>`, so one
+session per linked person per route. The address's next message opens a new session once
+that one has ended, once the key's principal is no longer its owner, or once the route
+names another agent. The key's principal sees these sessions in their own list, the
+route and address as each one's label, and answers their asks as the owner.
+
+**A session target.** The route's `runs_as` key must be a key of the session's owner
+(`400 session <id> is not yours` at the create and at the owner's edit). A route whose
+session has ended, or whose key cannot be bound, answers each message with the route's
+`unavailable` reply ("This line is not available right now.").
+
+**The programs of a session's turn.** On an `agent` or `session` target:
+
+- **`start_expr`** reads the same payload a tool target's does and builds the whole
+  input, `{text, attachments, unseen}`; `null` builds none — the message ends with no
+  turn and stays owed to the thread's next turn. Without it the input is the text and
+  the media of the message (of every message the turn gathers, in order) and the lines
+  the session missed as `unseen`.
+- **`reply_expr`** runs over each final message sent to the address, as `{text,
+  structured?}`, and builds the reply's parts as it does from a tool's result; `null`
+  sends nothing.
+- **`cancel_expr`, `resume_expr`, `extras_expr`** are refused at the write: a session's
+  questions are answered and cancelled through its own doors, and no kind reads extras.
+
+A route's turn is caught up with the thread, shaped by its start program and run under
+its state binding, in that order, whatever its target. A `tool` target carries the route's
+optional programs shaping the call:
 
 - **`start_expr`** maps the inbound payload `{message, sender, our_identity,
   channel, route, turn}` to the tool's kwargs; without it the tool gets those six keys (plus
@@ -156,7 +185,7 @@ contract](/concepts/asking-the-caller#the-door-contract) in full.
 A participant message is always **text first**. When an inbound message carries a
 structured object — an [ask-less form](/concepts/notifications#ask-less-forms)'s
 submission — the text is a faithful rendering of the submission and stays the whole
-turn every consumer sees: an `agent` target reads the text only, the transcript
+turn every consumer sees: a session's turn reads the text unless its `start_expr` maps more, the transcript
 records the text, and a form-unaware route behaves exactly as before. The structured
 copy rides **beside** the text: a `tool` target's payload carries it under a `form`
 key, present **only** when the inbound carried one, so an existing `start_expr`
@@ -186,8 +215,8 @@ the text-first turn, delivered to a `tool` target's payload only when present:
   message](/reference/conversation-bridge#replies-to-an-earlier-message).
 
 All three follow the `form` pattern exactly: the `text` stays the whole turn every reader
-(and every `agent` target) consumes, the structured copy is delivered only to a
-form-/media-aware `tool` route, and a form-less, attachment-less, location-less
+consumes, the structured copy rides a `tool` route's payload — and the payload a session
+target's `start_expr` reads — and a form-less, attachment-less, location-less
 inbound that quotes nothing is byte-identical to the pre-vocabulary payload. The values are the same
 untrusted, transport-bounded participant data. A quote's `text` is the platform's own
 record of the earlier message, not text the person sent with this one.
@@ -268,9 +297,8 @@ sends.
 Every reader that consumes a single answer string keeps working unchanged. The parts'
 non-blank message texts are joined with a blank line into the same `answer` an `api`
 callback, a bounded sync-wait, or a transcript reads, while a parts-aware consumer
-reads the ordered parts and delivers each on its own. An `agent` target stays
-single-string — ordered multi-message answers come from tool routes, which carry an
-explicit reply contract.
+reads the ordered parts and delivers each on its own. A session's turn sends each of its
+final messages as it is written, each through the route's `reply_expr` where it sets one.
 
 ## How a route is authorized
 
@@ -283,18 +311,18 @@ Two authorities are separate and both live:
    route.
 2. **What the turn may do.** The turn runs as the route's bound `runs_as` key,
    **not** as whoever sent the message. That key's live stored grants authorize the
-   agent run (or the `tool` target's dispatch) and every tool call the turn makes.
+   session's turn (or the `tool` target's dispatch) and every tool call the turn makes.
 
-Binding the execution key is a delegation decision taken when the route is created:
-you may bind your own identity when you are an api key, or a key you own, or any key
-as an admin (a pass-role check); an account identity is refused with a `400`, because a
-route runs as an api key. The key must be evaluable by a background execution — its stored
+Binding the execution key is a delegation decision taken when the route is written:
+`runs_as` must name a key of the route's owner — an absent key and another principal's
+key answer the one `400`; an account identity is refused with a `400`, because a route
+runs as an api key. The key must be evaluable by a background execution — its stored
 policy condition must be resolvable with no request token — or the bind is refused.
 
 Because the turn is authorized against the key's **live** grants at fire time, you
 revoke a route's authority by attenuating its key: drop a scope, disable it, delete
 it, or narrow its owner, and the very next turn is denied. There is no
-revocation-specific step. Scope the execution key (or the agent) to least privilege
+revocation-specific step. Scope the execution key (and the agent's tools) to least privilege
 — the turn can do exactly what that key can do, no more.
 
 <Warning>
@@ -313,7 +341,7 @@ revocation-specific step. Scope the execution key (or the agent) to least privil
 flowchart LR
     C["client<br/>(WhatsApp / API caller)"] -->|inbound| CH["channel webhook<br/>or api door"]
     CH -->|match route| BR["bridge<br/>(routing table)"]
-    BR -->|run AS the runs_as key| AG["agent run<br/>or tool dispatch"]
+    BR -->|run AS the runs_as key| AG["session turn<br/>or tool dispatch"]
     AG -->|answer persisted| REC["answer record"]
     REC -->|deliver| OUT["channel send<br/>or signed callback"]
     OUT -->|reply| C
@@ -399,10 +427,14 @@ each outcome is delivered):
   burst rides one turn rather than several.
 
 The policy is a generic conversation mechanism: it governs participant message turns only, and
-the target — an agent or a tool — needs to know nothing about it. Under `deliver: all` the turn
-simply sees the whole burst as its text (and, for a tool target, a `messages` list); under
-`cancel` a turn cut short resolves `superseded` and delivers nothing, and its record names the
-message that replaced it through `successor_id`.
+the target — a session or a tool — needs to know nothing about it: the policy holds on every
+target kind, a session's turn among them. Under `deliver: all` the turn simply sees the whole
+burst as its text (and, for a tool target, a `messages` list; for a session, one input of
+every message's text and files in order); under `cancel` a turn cut short resolves
+`superseded` and delivers nothing, and its record names the message that replaced it
+through `successor_id` — on a session, the turn that runs or waits is stopped and an input
+still queued is dropped. On every target the route delivers a thread's next message when
+the thread's open turn has ended.
 
 ### The handler can cooperate
 
@@ -428,11 +460,12 @@ run past a newer message; the platform stays agnostic to what it does.
 
 Every thread runs in one of two **control modes**, and the route carries the default:
 
-- **`agent`** (the default) — an inbound message buys a **target turn**: the agent run
-  or the tool dispatch answers it, exactly as [the round trip](#the-round-trip)
+- **`agent`** (the default) — an inbound message buys a **target turn**: the session's
+  turn or the tool dispatch answers it, exactly as [the round trip](#the-round-trip)
   describes.
 - **`manual`** — the target turn is **suppressed**. The inbound is recorded but the
-  target does not answer it, so a human answers by hand. The platform's own control
+  target does not answer it — no session opens and no turn starts — so a human answers
+  by hand. The platform's own control
   turns are unaffected: pairing and the first-contact greeting still run.
 
 A route's `initial_mode` is the default; a per-thread override wins over it, so the
@@ -448,7 +481,7 @@ starts again at the route default. An explicit thread
 
 `manual` is valid for **every** target — a `manual` `initial_mode`, a `PUT
 …/thread/mode`, and the `set_conversation_mode` builtin all take it, on a `tool` target
-or an agent alike.
+or a session alike.
 
 In `manual` mode the client gets **no automatic answer** to an ordinary inbound: its
 target turn is suppressed, so on a `channel` route the record ends terminal `silent`
@@ -575,15 +608,17 @@ mode](#control-mode-and-operator-messages) and compose a reply by hand.
 ## Conversation lifetime
 
 A route's thread key is `bridge:{route_name}:{client_address}`, so each client address
-holds its own conversation on a route and an `agent` remembers earlier turns across
-separate inbound messages. On any target with multichannel on, a linked person — one
-whose sending address is paired to more than one address — instead keys the aggregated
-`bridge:@person:{person_id}` thread, so all of that person's paired channels share one
-thread; every other sender keeps the `bridge:{route_name}:{client_address}` key.
-Continuity is the checkpoint store's: a thread lives the checkpoint waiting retention
-(`LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES`, 7 days by default) after its last
-message; one idle past it expires and the next message starts fresh. See
-[retention](/reference/conversation-bridge#checkpoint-retention).
+holds its own records on a route. On any target with multichannel on, a linked person —
+one whose sending address is paired to more than one address — instead keys the
+aggregated `bridge:@person:{person_id}` thread, so all of that person's paired channels
+share one thread; every other sender keeps the `bridge:{route_name}:{client_address}` key.
+
+On an `agent` or `session` target, what the target remembers of the conversation is its
+**session**: an agent target's session per address (or per linked person) lives as long
+as the session does — until it is closed, or its [lifetime
+limit](/concepts/sessions#the-limits-a-person-meets) ends it — and the address's next
+message after that opens a new one. The thread's id stays the name of the address's
+records on the route.
 
 **Every send is in the thread.** A message the platform sends to a participant — a
 `notify_user` send, a question, a notice — is recorded in the same thread an inbound
@@ -594,11 +629,18 @@ thread. With no conversations store (no `CONVERSATIONS_REDIS_URL`) sends still g
 nothing is recorded. An event by `thread_id` on a linked person's thread goes where the
 person last wrote from; a person thread holding only send records refuses it with a `400`.
 
-An operator can also **forget** one thread outright — its checkpoint, its answer
-records, its indexes, and the thread's own [declared state](/concepts/states) — with
+An operator can also **forget** one thread outright — its answer records, its indexes,
+the checkpoint of the thread a tool target's turns run in, and the thread's own
+[declared state](/concepts/states) — with
 [`tai conversations delete-thread`](/reference/cli/conversations) (the
 `DELETE …/thread` door), so the next message on that address starts fresh without
-waiting for a TTL. A reset is a **complete forget**: the transcript and the
+waiting for a TTL. On a route whose `agent` target opened a session for the thread's
+address, the delete is first that session's close, the session owner's act: every other
+caller is answered `404 session <id> is not yours or does not exist`, and while a turn
+runs or waits or background work is open the close is refused `409` (`close_refused`)
+unless `?force=true` is set; every such session is checked before any is closed, so
+nothing is closed or forgotten where one close is refused. On a `session` target the
+delete closes nothing: it forgets the address's records, and the session stays open. A reset is a **complete forget**: the transcript and the
 conversation's own declared-state memory both go, and the delete response reports a
 `states_erased` count beside `removed`. Forgetting is authorized by the same write grant
 that creates the route, and a valid id on its own route always succeeds. See [forgetting
@@ -606,8 +648,9 @@ a thread](/reference/conversation-bridge#forgetting-a-thread).
 
 A **linked person** can be erased ENTIRELY with
 [`tai conversations delete-person`](/reference/cli/conversations) (the
-`DELETE …/persons/{person_id}` door): its aggregated `bridge:@person:{id}` thread (checkpoint,
-records, indexes), its [declared state](/concepts/states) — both the person's own cross-thread
+`DELETE …/persons/{person_id}` door): its aggregated `bridge:@person:{id}` thread (records,
+indexes, and, where a route targets an agent, the current session of each of the person's
+threads there, closed), its [declared state](/concepts/states) — both the person's own cross-thread
 memory and the aggregated thread's — its person row, and every address→person index mapping go
 together, so the next message from any of its addresses starts as a fresh provisional person.
 The erase also clears every thread only the person and the persons it absorbed by a link
@@ -620,7 +663,7 @@ not an error. See [forgetting a person](/reference/conversation-bridge#forgettin
 A `tool` target keeps no **conversation** memory: the dispatch is stateless, so no
 conversation state is carried across messages and each message is answered on its own. Its thread key
 still groups that route's answer records and transcripts and orders its turns; there is
-simply no checkpoint to remember or expire. When the target's multichannel is on the
+simply no conversation memory to remember or expire. When the target's multichannel is on the
 payload carries `person_id` and `person_addresses`, so a tool can anchor its own
 continuity on that channel-stable person even though the platform keeps no conversation
 memory for it.
