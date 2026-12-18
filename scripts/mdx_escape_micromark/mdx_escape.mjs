@@ -2,8 +2,9 @@
 // with the site's own Markdown writer and its MDX, GFM and math extensions, which escape whatever MDX would read
 // differently, plus the declarations those extensions lack (`SAFE_WRITING`).
 //
-// Reads one JSON request per line on stdin, `{"op": "text" | "cell" | "code_cell" | "fences", "text": "..."}`,
-// and writes one JSON reply per line on stdout, `{"result": ...}` or `{"error": "..."}`.
+// Reads one JSON request per line on stdin,
+// `{"op": "text" | "cell" | "code" | "code_cell" | "fences", "text": "..."}`, and writes one JSON reply per line on
+// stdout, `{"result": ...}` or `{"error": "..."}`.
 //
 // The text is read as the site reads Markdown in MDX: GFM, no HTML, no `<…>` autolinks, no indented code.
 
@@ -61,8 +62,13 @@ function escapeCell(text) {
   return table.children[1].children.map(write).join(' | ')
 }
 
+function writeCodeSpan(text) {
+  return write({type: 'inlineCode', value: text})
+}
+
+// A cell is one line, and a code span renders a line ending as a space: each line ending is one space.
 function writeCodeCell(text) {
-  return write({type: 'tableCell', children: [{type: 'inlineCode', value: text}]})
+  return write({type: 'tableCell', children: [{type: 'inlineCode', value: text.replace(/\r\n|\r|\n/g, ' ')}]})
 }
 
 // The text split at its fenced blocks: the stretches outside them at even indices, the blocks at odd.
@@ -82,7 +88,13 @@ function splitAtFencedCode(text) {
   return parts
 }
 
-const OPERATIONS = {text: escapeText, cell: escapeCell, code_cell: writeCodeCell, fences: splitAtFencedCode}
+const OPERATIONS = {
+  text: escapeText,
+  cell: escapeCell,
+  code: writeCodeSpan,
+  code_cell: writeCodeCell,
+  fences: splitAtFencedCode
+}
 
 for await (const line of createInterface({input: process.stdin, crlfDelay: Infinity})) {
   let reply

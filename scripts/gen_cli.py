@@ -36,7 +36,7 @@ DOCS_JSON = DOCS_ROOT / "docs.json"
 NAV_PREFIX = "reference/cli"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell  # noqa: E402
+from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_code_span, mdx_table_cell  # noqa: E402
 from page_frontmatter import frontmatter  # noqa: E402
 
 
@@ -90,7 +90,7 @@ def _markdown_literals(text: str) -> str:
 
 
 def _flat(text: str) -> str:
-    """A value collapsed onto one line, as a table cell holds it."""
+    """A value collapsed onto one line, as a frontmatter description holds it."""
     return " ".join((text or "").split())
 
 
@@ -110,7 +110,7 @@ def _usage_line(node: dict) -> str:
 
 def _option_label(param: dict) -> str:
     opts = list(param["opts"]) + list(param["secondary_opts"])
-    label = " / ".join(f"`{o}`" for o in opts)
+    label = " / ".join(mdx_code_cell(o) for o in opts)
     if not param["is_flag"] and param["metavar"]:
         label += f" {mdx_code_cell(param['metavar'])}"
     return label
@@ -135,7 +135,7 @@ def _params_tables(node: dict) -> list[str]:
             if p["required"]:
                 note = "_(required)_"
             elif p["default"] is not None:
-                note = f"_(default: {mdx_code_cell(_flat(str(p['default'])))})_"
+                note = f"_(default: {mdx_code_cell(p['default'])})_"
             out.append(f"| {_option_label(p)} | {_description_cell(p['help'], note)} |")
         out.append("")
     return out
@@ -146,14 +146,14 @@ def _render_node(node: dict, level: int) -> list[str]:
     lines: list[str] = []
     if level > 1:  # top-level heading comes from the page frontmatter
         heading = "#" * min(level, 4)
-        lines.append(f"{heading} `{' '.join(node['path'])}`")
+        lines.append(f"{heading} {mdx_code_span(' '.join(node['path']))}")
         lines.append("")
     if node["help"]:
         for para in node["help"].split("\n\n"):
             lines.append(escape_mdx_text(_markdown_literals(para.strip())))
             lines.append("")
     elif level == 1 and node["commands"]:
-        lines.append(f"Commands under `{' '.join(node['path'])}`.")
+        lines.append(f"Commands under {mdx_code_span(' '.join(node['path']))}.")
         lines.append("")
     lines.append("```console")
     lines.append(f"$ {_usage_line(node)}")

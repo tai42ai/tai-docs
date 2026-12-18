@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 import sdk_pages
-from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell
+from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_code_span, mdx_table_cell
 from page_frontmatter import frontmatter
 from sdk_mdx import normalize_rst
 
@@ -304,7 +304,7 @@ def render_object(obj: Object, level: int = 2) -> str:
     """Render one top-level object (class / function / attribute) to MDX."""
     hashes = "#" * level
     parts: list[str] = [f"{hashes} {obj.name}\n"]
-    parts.append(f"`{obj.path}`\n")
+    parts.append(f"{mdx_code_span(obj.path)}\n")
 
     parts.append("```python\n" + render_signature(obj) + "\n```\n")
 

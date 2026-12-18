@@ -171,6 +171,16 @@ def test_item_group_tag_rendered_when_present() -> None:
     print("  group tag: grouped item tagged, ungrouped item unchanged")
 
 
+def test_kind_and_group_with_a_pipe_render_without_a_backslash() -> None:
+    """A kind or group holding ``|`` renders without a backslash in the Info line and the badge, outside a table."""
+    spec = _spec(first_kind="a|b")
+    spec["provides"][0]["group"] = "c|d"
+    page = gen_plugins.render_page(spec, "")
+    assert "<Info>`a|b` plugin · listing `tai42/demo`</Info>" in page
+    assert "`a|b` · group `c|d` — Do a thing." in page
+    assert "\\|" not in page
+
+
 def test_absent_and_null_group_are_ungrouped() -> None:
     """An absent key and an explicit null both mean ungrouped — never a failure."""
     spec = _spec()

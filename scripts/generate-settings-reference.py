@@ -56,7 +56,7 @@ try:
     from tai42_skeleton.app.route_registry import load_api_routes
 
     from _plugin_settings import PluginInfo, _all_settings_subclasses, discover_plugins, import_plugin_settings
-    from mdx_escape import mdx_code_cell, mdx_table_cell
+    from mdx_escape import mdx_code_cell, mdx_code_span, mdx_table_cell
 except ImportError as exc:  # pragma: no cover - environment guard
     print(
         f"generate-settings-reference: the tai42_skeleton/tai42_kit packages are not "
@@ -469,7 +469,7 @@ def render(groups: list[dict]) -> str:
         "",
         f"Every registered settings group and the environment variables it reads — the core "
         f"server groups, the groups of every first-party plugin but "
-        f"{', '.join(f'`{name}`' for name in sorted(_UNREFERENCED_PLUGINS))} (its package does not "
+        f"{', '.join(mdx_code_span(name) for name in sorted(_UNREFERENCED_PLUGINS))} (its package does not "
         f"import against the current contract), and the per-named-database Postgres "
         f"group — {count_noun(variables + references, 'entry', 'entries')} across "
         f"{count_noun(len(ordered), 'group', 'groups')} "
@@ -494,7 +494,7 @@ def render(groups: list[dict]) -> str:
         heading = _heading_of(group, groups_by_name)
         lines.append(f"## {heading}")
         lines.append("")
-        lines.append(f"Module `{group['module']}`.")
+        lines.append(f"Module {mdx_code_span(group['module'])}.")
         lines.append("")
         if group.get("note"):
             lines.append(group["note"])

@@ -18,7 +18,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import mdx_escape  # noqa: E402
-from mdx_escape import escape_mdx_text, map_outside_code_fences, mdx_code_cell, mdx_table_cell  # noqa: E402
+from mdx_escape import (  # noqa: E402
+    escape_mdx_text,
+    map_outside_code_fences,
+    mdx_code_cell,
+    mdx_code_span,
+    mdx_table_cell,
+)
 
 
 def test_code_span_left_raw_and_prose_escaped() -> None:
@@ -178,6 +184,33 @@ def test_table_cell_address_link_keeps_its_escaped_pipe() -> None:
 def test_code_cell_is_one_code_span_with_its_pipe_escaped(value: str, expected: str) -> None:
     """A code cell is one code span, ``<``/``{`` raw, ``|`` escaped, its fence longer than any backtick run in it."""
     assert mdx_code_cell(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a\nb", "`a b`"),
+        ("a\r\nb", "`a b`"),
+        ("a\n# b", "`a # b`"),
+        ("a  b", "`a  b`"),
+    ],
+)
+def test_code_cell_is_one_line_each_line_ending_one_space(value: str, expected: str) -> None:
+    """A code cell is one line: each line ending is one space, as a code span renders it; other spaces are kept."""
+    assert mdx_code_cell(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a|b", "`a|b`"),
+        ("a`b", "``a`b``"),
+        ("<x> {y}", "`<x> {y}`"),
+    ],
+)
+def test_code_span_in_prose_keeps_its_pipe_and_raw_characters(value: str, expected: str) -> None:
+    """A prose code span is one code span, ``|``, ``<`` and ``{`` raw, its fence longer than any backtick run in it."""
+    assert mdx_code_span(value) == expected
 
 
 def test_escaper_without_node_raises(monkeypatch: pytest.MonkeyPatch) -> None:

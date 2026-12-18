@@ -76,6 +76,11 @@ def mdx_table_cell(text: str) -> str:
     return _ask("cell", str(text))
 
 
+def mdx_code_span(value: object) -> str:
+    """Return ``value`` as one code span in MDX prose."""
+    return _ask("code", str(value))
+
+
 def mdx_code_cell(value: object) -> str:
-    r"""Return ``value`` as one code span for an MDX table cell, its ``|`` as ``\|``."""
+    r"""Return ``value`` as one code span for an MDX table cell: one line, its ``|`` as ``\|``."""
     return _ask("code_cell", str(value))
