@@ -27,12 +27,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-DOCS_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+DOCS_ROOT = SCRIPT_DIR.parent
 SKELETON_DIR = DOCS_ROOT.parent / "tai42" / "core" / "skeleton"
-INTROSPECT = Path(__file__).resolve().parent / "_cli_introspect.py"
+INTROSPECT = SCRIPT_DIR / "_cli_introspect.py"
 OUTPUT_DIR = DOCS_ROOT / "reference" / "cli"
 DOCS_JSON = DOCS_ROOT / "docs.json"
 NAV_PREFIX = "reference/cli"
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from mdx_cells import code_cell, mdx_cell  # noqa: E402
 
 
 class GenerationError(RuntimeError):
@@ -79,20 +83,30 @@ def validate_tree(tree: object) -> dict:
 # --- MDX rendering ---------------------------------------------------------
 
 
+def _markdown_literals(text: str) -> str:
+    """Help text's double-backtick literals as single-backtick Markdown code spans."""
+    return (text or "").replace("``", "`")
+
+
+def _flat(text: str) -> str:
+    """A value collapsed onto one line, as a table cell holds it."""
+    return " ".join((text or "").split())
+
+
 def _esc(text: str) -> str:
-    """Escape MDX-significant characters in prose and table cells."""
-    text = (text or "").replace("``", "`")
-    text = text.replace("<", "&lt;").replace(">", "&gt;")
+    """Escape MDX-significant characters in prose."""
+    text = _markdown_literals(text).replace("<", "&lt;").replace(">", "&gt;")
     return text.replace("{", "&#123;").replace("}", "&#125;")
 
 
-def _cell(text: str) -> str:
-    """Escape and flatten a value for a single Markdown table cell."""
-    return _esc(" ".join((text or "").split())).replace("|", "\\|")
+def _description_cell(help_text: str, note: str) -> str:
+    """A parameter's help as a plain-text table cell, followed by its Markdown ``note``."""
+    escaped = mdx_cell(_flat(_markdown_literals(help_text)))
+    return " ".join(part for part in (escaped, note) if part)
 
 
 def _frontmatter(title: str, description: str) -> str:
-    desc = _esc(" ".join((description or "").split())).replace('"', "'")
+    desc = _esc(_flat(description)).replace('"', "'")
     if not desc:
         desc = f"Reference for {title}."
     return f'---\ntitle: "{title}"\ndescription: "{desc}"\nicon: "terminal"\n---\n'
@@ -102,16 +116,11 @@ def _usage_line(node: dict) -> str:
     return " ".join(node["path"] + node["usage"])
 
 
-def _metavar_code(metavar: str) -> str:
-    """A metavar as a code span safe inside a Markdown table cell."""
-    return f"`{_esc(metavar).replace('|', '\\|')}`"
-
-
 def _option_label(param: dict) -> str:
     opts = list(param["opts"]) + list(param["secondary_opts"])
     label = " / ".join(f"`{o}`" for o in opts)
     if not param["is_flag"] and param["metavar"]:
-        label += f" {_metavar_code(param['metavar'])}"
+        label += f" {code_cell(param['metavar'])}"
     return label
 
 
@@ -123,20 +132,19 @@ def _params_tables(node: dict) -> list[str]:
         out.append("| Argument | Description |")
         out.append("| --- | --- |")
         for p in args:
-            desc = p["help"]
-            desc += " _(required)_" if p["required"] else " _(optional)_"
-            out.append(f"| {_metavar_code(p['metavar'] or p['name'])} | {_cell(desc)} |")
+            status = "_(required)_" if p["required"] else "_(optional)_"
+            out.append(f"| {code_cell(p['metavar'] or p['name'])} | {_description_cell(p['help'], status)} |")
         out.append("")
     if opts:
         out.append("| Option | Description |")
         out.append("| --- | --- |")
         for p in opts:
-            desc = p["help"]
+            note = ""
             if p["required"]:
-                desc += " _(required)_"
+                note = "_(required)_"
             elif p["default"] is not None:
-                desc += f" _(default: `{p['default']}`)_"
-            out.append(f"| {_option_label(p)} | {_cell(desc)} |")
+                note = f"_(default: {code_cell(_flat(str(p['default'])))})_"
+            out.append(f"| {_option_label(p)} | {_description_cell(p['help'], note)} |")
         out.append("")
     return out
 

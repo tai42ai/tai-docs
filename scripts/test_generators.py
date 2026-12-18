@@ -102,6 +102,34 @@ def test_validate_tree_accepts_populated():
     assert gen_cli.validate_tree(tree) is tree
 
 
+def test_params_tables_keep_code_span_cells_literal():
+    """A metavar code-span cell keeps ``<str>`` literal; a description cell escapes it."""
+    node = {
+        "params": [
+            {
+                "kind": "argument",
+                "name": "name",
+                "metavar": "<name|id>",
+                "required": True,
+                "help": "The <name> to read.",
+            },
+            {
+                "kind": "option",
+                "opts": ["--data"],
+                "secondary_opts": [],
+                "metavar": "<str>",
+                "required": False,
+                "default": None,
+                "help": "A {json} body.",
+                "is_flag": False,
+            },
+        ]
+    }
+    lines = gen_cli._params_tables(node)
+    assert "| `<name\\|id>` | The &lt;name&gt; to read. _(required)_ |" in lines
+    assert "| `--data` `<str>` | A &#123;json&#125; body. |" in lines
+
+
 def test_gen_cli_returns_nonzero_when_extraction_fails():
     """When extraction raises, main() exits 1 and writes no pages / nav."""
     docs_before = gen_cli.DOCS_JSON.read_bytes()
