@@ -420,10 +420,10 @@ runs on the map's output, which the input schema does not describe. Pass
 ## Calling another flow: cancel, resume, start
 
 A node that starts, resumes, and cancels a **parkable call** — a **Flow Call**, a
-**custom node** (a saved flow published to the palette), or an **agent** — is a
-**holder**. On the wire its `type` is `"holder"`, it holds a saved flow or any registered
-agent — or a preset over one — (the `tool` / `tool_kwargs` pair), and the runtime decides
-which of the two the call is by resolving `tool`, never a second field. A holder has no plain expression input;
+**custom node** (a saved flow published to the palette), or a **Model card** — is a
+**holder**. On the wire its `type` is `"holder"`, it holds a saved flow or the model call
+(`model_call`) — or a preset over either — (the `tool` / `tool_kwargs` pair), and the runtime
+decides which of the two the call is by resolving `tool`, never a second field. A holder has no plain expression input;
 instead it carries jq slots evaluated over the [node
 envelope](/babelfish/jq-editor#what-each-field-seeds) with the held call's parked
 interactions bound as `$parked`:
@@ -446,21 +446,26 @@ interactions bound as `$parked`:
 When none of a holder's expressions reference `$parked`, the engine does not fetch
 the held call's parked list before running them.
 
-**A parking target must be a holder.** A saved flow parks, and an agent parks when its kind
-declares that it can (the platform's agent registry says so for each registered agent). A
-plain runnable that calls a parking agent, or a preset over one, is refused at validation:
-`Node '<id>': agent '<agent>' can park, so it must be a 'holder' node, not a plain runnable.`
-(for a preset: `Node '<id>': tool '<preset>' is a preset over agent '<agent>', which can park,
-so it must be a 'holder' node, not a plain runnable.`). An agent that does not park may be
-called by a plain runnable or held. A held agent **can ask its caller** when it parks and its
-static tool set — the kind's own fixed tools, a preset's saved `tool_names`, and the holder's
-own `tool_kwargs.tool_names` — names the `ask` tool.
+**A parking target must be a holder.** A saved flow parks, and so can a run of the model
+call, so a plain runnable over either, or over a preset over one, is refused at validation:
+`Node '<id>': tool 'model_call' can park, so it must be a 'holder' node, not a plain runnable.`
+(for a saved model call: `Node '<id>': tool '<preset>' is a saved model call, which can park,
+so it must be a 'holder' node, not a plain runnable.`; for a saved flow: `Node '<id>': tool
+'<preset>' is a saved flow, which parks, so it must be a 'holder' node, not a plain
+runnable.`). A holder whose `tool` is neither is refused there too: `Holder '<id>': holder
+target '<tool>' resolves to neither a saved flow nor a model call`.
+
+A held model call **can ask its caller** when the tools it is given name the `ask` tool: by
+its name, by a pattern that matches it, or as `"all-readable"`. The tools it is given are a
+saved model call's own `tools` and the holder's `tool_kwargs.tools`. Over a saved model call
+with an [input map](/concepts/presets#input-and-output-maps), only the saved `tools` are read,
+since what the map makes of the holder's `tool_kwargs` is known only when the call runs.
 
 A preset's [output map](/concepts/presets#input-and-output-maps), whether the preset is over
 a saved flow or over any other tool, applies to the held run's result when it resumes, so the
 holder reads the same mapped value it would read from a call that never parked.
 
-A held call that **fails** — an agent whose resumed run raised (a model or provider error,
+A held call that **fails** — a model call whose resumed run raised (a model or provider error,
 say), or one whose resume the platform gave up on — reaches the holder as a failure, never
 as a result: the holder fails, so its [On Error](#handling-a-nodes-error) runs, or the flow
 fails when none is set.
@@ -660,8 +665,8 @@ the holder settles that two ways:
   caller ask's) plus the redelivery horizon (`INTERACTIONS_IDLE_TTL_SECONDS`, default 1 day)
   ends later. Each later re-park of the released run grows it the same way past the new
   deadline. No deadline refuses an ask exit. A terminal of the released run that arrives
-  after the release has lapsed is refused at delivery as a failure, never as the agent's
-  result (`no park-index entry for interaction_id '<chain key>'; cannot resume`): the
+  after the release has lapsed is refused at delivery as a failure, never as the held
+  call's result (`no park-index entry for interaction_id '<chain key>'; cannot resume`): the
   resuming holder fails, so its On Error runs, or the flow fails when none is set. A held
   flow is not chained: its ask exit has no release.
 - **Send up (`send_up`).** Turn the send-up switch on and the holder parks the ask as a
