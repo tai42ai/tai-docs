@@ -92,7 +92,7 @@ def test_process_listing_renders_header_and_anchors() -> None:
     assert plan["main_slug"] == "plugins/tai42/demo"
     assert plan["group"] == "Tools"
     assert 'title: "Demo Plugin"' in page
-    assert "tai marketplace install tai42-demo" in page
+    assert "tai marketplace install tai42/demo" in page
     assert "| Network | yes |" in page
     assert "| Subprocess | no |" in page
     # Per-item anchors.
@@ -133,16 +133,16 @@ def test_descriptor_listing_install_line_and_registry() -> None:
 
 
 def test_install_command_package_and_descriptor() -> None:
-    """install_command uses the distribution when present, the ref otherwise; a
+    """install_command installs every listing by its namespace/name ref; a
     descriptor supplies every value via --env and marks the secret with a BARE
     --secret (the mark-only flag, no =VALUE)."""
-    assert gen_plugins.install_command(_spec()) == "tai marketplace install tai42-demo"
+    assert gen_plugins.install_command(_spec()) == "tai marketplace install tai42/demo"
     assert gen_plugins.install_command(_descriptor_spec()) == (
         "tai marketplace install tai42/connector-acme "
         "--env CONNECTORS_ACME_CLIENT_ID=... --env CONNECTORS_ACME_CLIENT_SECRET=... "
         "--secret CONNECTORS_ACME_CLIENT_SECRET"
     )
-    print("  install_command: package by name, descriptor by ref, --env values + bare --secret")
+    print("  install_command: every listing by ref, --env values + bare --secret")
 
 
 def test_install_command_missing_package_key() -> None:

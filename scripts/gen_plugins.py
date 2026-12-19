@@ -324,20 +324,18 @@ def _descriptor_env_hints(spec: dict) -> list[tuple[str, bool]]:
 
 
 def install_command(spec: dict) -> str:
-    """The ``tai marketplace install`` line for a listing.
+    """The ``tai marketplace install`` line for a listing, by its ``namespace/name`` ref.
 
-    A package-delivered listing installs by its distribution name. A
-    descriptor-only listing (``package`` null) installs nothing but its manifest
-    entry, so it installs by ``namespace/name`` ref and carries the env flags its
-    descriptor requires. EVERY required var gets its VALUE via ``--env
-    <name>=...`` (``--env KEY=VALUE`` is the only value-supplying flag); a var that
-    must be masked additionally takes a BARE ``--secret <name>`` mark (the server
-    also auto-marks a schema-known ``client_secret_env``).
+    A descriptor-only listing (``package`` null) installs nothing but its manifest
+    entry, so it carries the env flags its descriptor requires. EVERY required var
+    gets its VALUE via ``--env <name>=...`` (``--env KEY=VALUE`` is the only
+    value-supplying flag); a var that must be masked additionally takes a BARE
+    ``--secret <name>`` mark (the server also auto-marks a schema-known
+    ``client_secret_env``).
     """
-    package = spec.get("package")
-    if package is not None:
-        return f"tai marketplace install {package}"
     ref = f"{spec['namespace']}/{spec['name']}"
+    if spec.get("package") is not None:
+        return f"tai marketplace install {ref}"
     hints = _descriptor_env_hints(spec)
     parts = [f"tai marketplace install {ref}"]
     parts += [f"--env {env_name}=..." for env_name, _secret in hints]
