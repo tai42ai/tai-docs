@@ -1026,16 +1026,42 @@ forgotten across every route index it spans, including a route one of the person
 addresses was later unlinked from and a route a send to the person used.
 
 **On an agent target the delete closes the session.** On each route the thread spans whose
-`agent` target opened a session for the thread's address, the delete is first, under the
-thread's FIFO, the close of that session through the one close operation, its workspace
-removed with it. The close is the session owner's act: every other caller — a sharee of the
-route, the route's new owner after a transfer — is answered
+`agent` target opened a session for the thread's address, the delete is first the close of
+that session through the one close operation, its workspace removed with it. The
+close is the session owner's act: every other caller — a sharee of the route, the route's
+new owner after a transfer — is answered
 `404 session <id> is not yours or does not exist`. While a turn runs or waits, or background
 work is open, the close is refused `409` with the code `close_refused` unless the query sets
 `force=true`. Every such session is checked before any is closed: nothing is closed or
 forgotten where one close is refused. The session holds that thread's memory, so no
-checkpoint is deleted for it. On a `session` target the delete closes nothing: it forgets the
-address's records, `force` changing nothing, and the session stays open.
+checkpoint is deleted for it.
+
+A session's turn on the thread's message holds the thread's FIFO until the turn ends, so the
+delete answers a refused close before it waits for anything:
+
+1. It checks every such session, and answers the `404` or the `409` at once. With
+   `force=true` it closes them here, which ends their turns.
+2. It takes the thread's FIFO.
+3. It checks and closes the sessions again, for one a newer message opened or started
+   meanwhile. Without `force` this is where they are closed.
+4. It forgets the thread.
+
+Step 2 waits up to `sync_door_wait_seconds`, then answers a retriable `503` with
+nothing of the thread forgotten. A session the delete already closed stays closed, and a
+retry finishes the delete.
+
+The delete does not wait for a reply a session still owes the thread's address: the line of a
+turn `force` stopped or that failed, the line of a message the session dropped, or a reply of
+a turn its engine opened. That reply is sent after the turn's end, as every reply is. Its
+record belongs to the address's conversation from then on: it lands in the thread the address
+uses at that moment, holds nothing of what was forgotten, and goes with a later delete of that
+thread. A reply owed to a linked person goes where the person last wrote from on the route;
+once the delete has cleared those records and the person has not written there again, there is
+no such address, so nothing is sent and an ERROR is logged.
+
+On a `session` target the delete closes nothing, `force` changing nothing: it waits for that
+session's turn on the thread's message, forgets the address's records, and the session stays
+open.
 
 The thread id rides the **query string**, exactly as the transcript door takes it: an
 API-door id carries a percent-encoded principal that no path spelling round-trips.
@@ -1081,7 +1107,8 @@ one guard stopping a delete on one route from wiping another's memory; a
 that person's routes, is a `404`; a turn in flight on the thread is a `409` (retry
 once it drains); an invalid `route_name` is a `400`; a missing or blank `thread_id`, or a
 `force` that reads as no boolean, is `422 invalid query parameters`, naming it under `fields`; no backend
-is `501`.
+is `501`. A full queue on the thread, or a thread still busy after `sync_door_wait_seconds`
+behind a running turn or a newer message, is a retriable `503`.
 
 ## Forgetting a person
 
@@ -1090,8 +1117,8 @@ is `501`.
 store scoped to that identity:
 
 - its aggregated `bridge:@person:{person_id}` thread — where a route targets an agent, the
-  current session of each of the person's threads there, closed as the thread delete closes
-  one; the checkpoint of a tool target's thread; and across
+  current session of each of the person's threads there, closed first; the checkpoint of a
+  tool target's thread; and across
   **every route the person wrote under** (including a route one of its addresses was later
   unlinked from, and a route a send to the person used) its answer records, per-thread transcript indexes,
   route-thread index memberships and per-thread mode override (the [thread-forget
@@ -1111,6 +1138,14 @@ store scoped to that identity:
   absorbs the other; a chain of links is followed to its end): each absorbed person's own
   `bridge:@person:{id}` thread on every route it wrote under, with its checkpoint, records
   and indexes, and its `person`-subject declared state, cleared before the person row goes.
+
+**The erase closes sessions without force.** Before it waits for any thread, it checks the
+sessions of every thread it clears: `404 session <id> is not yours or does not exist` where
+the caller does not own one, and a `409` naming the session while its turn runs or waits or
+background work is open. The erase takes no `force`: stop the session's turn, or close the
+session with force, then retry the erase. Each thread's sessions are checked again and closed
+once the erase holds that thread. On a `session` target it closes nothing: it waits for that
+session's turn on the thread's message.
 
 **A thread another person also wrote in is left to them**: a chat someone else wrote in
 before the link, or continued after it (an address unlinked from the person and written on
@@ -1170,7 +1205,8 @@ removed then.
 
 Refusals: a turn in flight on the aggregated thread is a `409` (re-checked under the
 per-thread FIFO before any teardown, so an admitted turn cannot re-create memory behind the
-erase; a full queue is the retriable `503`); an id a `/link` absorbed into another person is
+erase); a session that cannot be closed is the `404` or the `409` above;
+a full queue and a thread still busy after `sync_door_wait_seconds` are each a retriable `503`; an id a `/link` absorbed into another person is
 a `409` naming the person it was absorbed into, in its message and in
 `absorbed_into_person_id` — that person's erase is the one that clears it, and it removes
 that person too; the refusal touches nothing; a blank `person_id` is a `400`; no backend is
