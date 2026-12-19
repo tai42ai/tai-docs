@@ -324,7 +324,7 @@ def _descriptor_env_hints(spec: dict) -> list[tuple[str, bool]]:
 
 
 def install_command(spec: dict) -> str:
-    """The ``tai plugins install`` line for a listing.
+    """The ``tai marketplace install`` line for a listing.
 
     A package-delivered listing installs by its distribution name. A
     descriptor-only listing (``package`` null) installs nothing but its manifest
@@ -336,10 +336,10 @@ def install_command(spec: dict) -> str:
     """
     package = spec.get("package")
     if package is not None:
-        return f"tai plugins install {package}"
+        return f"tai marketplace install {package}"
     ref = f"{spec['namespace']}/{spec['name']}"
     hints = _descriptor_env_hints(spec)
-    parts = [f"tai plugins install {ref}"]
+    parts = [f"tai marketplace install {ref}"]
     parts += [f"--env {env_name}=..." for env_name, _secret in hints]
     parts += [f"--secret {env_name}" for env_name, secret in hints if secret]
     return " ".join(parts)

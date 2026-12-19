@@ -19,6 +19,7 @@ KEYS = ("holder-panel", "ask-exit", "warm-start")
 THEMED = ShotSet(embed_prefix="/images/studio/", themes=("light", "dark"))
 UNTHEMED = ShotSet(embed_prefix="/images/page/")
 THEMED_ARGS = ["--embed-prefix", "/images/studio/", "--theme", "light", "--theme", "dark"]
+MANUAL = ShotSet(embed_prefix="/images/studio/", themes=("light", "dark"), manual_keys=frozenset({"warm-start"}))
 
 
 def _embed_line(key: str, theme: str) -> str:
@@ -157,6 +158,49 @@ def test_other_prefix_embeds_are_not_this_set(tmp_path: Path) -> None:
     assert set(check_shot_parity.find_embedded_shots(pages, UNTHEMED)) == {"form-field-error.png"}
 
 
+def test_excluded_subtree_embeds_are_unread(tmp_path: Path) -> None:
+    pages = tmp_path / "docs"
+    _write_page(pages, "index.mdx", ("holder-panel",))
+    _write_page(pages / "editor" / "nested", "page.mdx", ("ask-exit",))
+    _write_page(pages / "editor-notes", "page.mdx", ("warm-start",))
+    embedded = check_shot_parity.find_embedded_shots(pages, THEMED, excluded=pages / "editor")
+    assert {THEMED.split(filename)[0] for filename in embedded} == {"holder-panel", "warm-start"}
+
+
+def test_manual_shot_embedded_in_every_theme_and_unstaged_passes(tmp_path: Path) -> None:
+    pages = tmp_path / "docs"
+    _write_page(pages, "index.mdx", KEYS)
+    shots = _stage(tmp_path / "shots", ("holder-panel", "ask-exit"))
+    assert _parity(pages, MANUAL, shots) == []
+
+
+def test_staged_manual_shot_fails(tmp_path: Path) -> None:
+    pages = tmp_path / "docs"
+    _write_page(pages, "index.mdx", KEYS)
+    shots = _stage(tmp_path / "shots", KEYS)
+    assert _parity(pages, MANUAL, shots) == [
+        "the sweep staged warm-start-dark.png, which is declared a manual shot",
+        "the sweep staged warm-start-light.png, which is declared a manual shot",
+    ]
+
+
+def test_manual_shot_missing_a_theme_fails(tmp_path: Path) -> None:
+    pages = tmp_path / "docs"
+    pages.mkdir()
+    (pages / "index.mdx").write_text(_embed_line("warm-start", "light"), encoding="utf-8")
+    shots = _stage(tmp_path / "shots", ())
+    assert _parity(pages, MANUAL, shots) == [
+        "the pages have warm-start-light.png but not warm-start-dark.png; a shot of this set needs every theme"
+    ]
+
+
+def test_manual_shot_no_page_embeds_fails(tmp_path: Path) -> None:
+    pages = tmp_path / "docs"
+    _write_page(pages, "index.mdx", ("holder-panel",))
+    shots = _stage(tmp_path / "shots", ("holder-panel",))
+    assert _parity(pages, MANUAL, shots) == ["warm-start is declared a manual shot but no page embeds it"]
+
+
 def test_unthemed_equal_sets_pass(tmp_path: Path) -> None:
     pages = tmp_path / "docs"
     (pages / "concepts").mkdir(parents=True)
@@ -258,4 +302,24 @@ def test_main_fails_on_missing_shots_dir(tmp_path: Path) -> None:
 def test_main_fails_on_missing_pages_root(tmp_path: Path) -> None:
     shots = _stage(tmp_path / "shots", ())
     argv = ["--shots-dir", str(shots), "--pages-root", str(tmp_path / "nope"), *THEMED_ARGS]
+    assert check_shot_parity.main(argv) == 1
+
+
+def test_main_excludes_a_subtree_and_takes_manual_shots(tmp_path: Path) -> None:
+    pages = tmp_path / "docs"
+    _write_page(pages, "index.mdx", KEYS)
+    _write_page(pages / "editor", "page.mdx", ("run-panel",))
+    shots = _stage(tmp_path / "shots", ("holder-panel",))
+    argv = ["--shots-dir", str(shots), "--pages-root", str(pages), *THEMED_ARGS]
+    manual = ["--manual-shot", "ask-exit", "--manual-shot", "warm-start"]
+    assert check_shot_parity.main([*argv, "--exclude-pages", "editor", *manual]) == 0
+    assert check_shot_parity.main([*argv, "--exclude-pages", "editor"]) == 1
+    assert check_shot_parity.main([*argv, *manual]) == 1
+
+
+def test_main_fails_on_missing_excluded_subtree(tmp_path: Path) -> None:
+    pages = tmp_path / "docs"
+    _write_page(pages, "index.mdx", KEYS)
+    shots = _stage(tmp_path / "shots", KEYS)
+    argv = ["--shots-dir", str(shots), "--pages-root", str(pages), *THEMED_ARGS, "--exclude-pages", "nope"]
     assert check_shot_parity.main(argv) == 1
