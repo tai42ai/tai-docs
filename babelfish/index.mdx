@@ -329,7 +329,7 @@ authoring tool (`validate_flow`, `validate_binding`, `read_flow`) through
 [Receives from block](/babelfish/studio#the-node-edit-panel).
 
 A subflow also **joins the dispatching run's trace** rather than minting a separate
-one, and so does an agent a node drives — see [one run, one
+one, and so does the model call a Model card makes — see [one run, one
 trace](/operate/observe#one-run-one-trace). The join survives parking, including a
 completing child cascading into its parked parent.
 
@@ -841,16 +841,16 @@ infrastructure fault.
 
 ## Handling a node's error
 
-A node — a **runnable**, an **agent**, a conditional's **branch**, or the flow itself
+A node — a **runnable**, a **Model card**, a conditional's **branch**, or the flow itself
 (its **Start**) — can carry an **On Error**. When a node fails, the On Error runs, its
 result becomes the failed node's output, and the run continues from there rather than
 aborting. A failing node runs its own On Error, else — when it runs a step of its own, a
-**runnable**, an **agent**, a **flow call**, or a **custom node** — the On Error of the route
+**runnable**, a **Model card**, a **flow call**, or a **custom node** — the On Error of the route
 (or hand-authored branch) that led to it, else the flow's; a **conditional**, an **iterate**,
 or a **map** takes no route or branch On Error and resolves failures at the nodes inside it.
 In the Studio the same error handle also rides a **Router** card, catching its verdict node's
-failure; each **route** on that card, whose On Error covers a **runnable**, **agent**, **flow
-call**, or **custom node** the route leads to; a **Map** card set to **Per item**, where it
+failure; each **route** on that card, whose On Error covers a **runnable**, **Model card**,
+**flow call**, or **custom node** the route leads to; a **Map** card set to **Per item**, where it
 is the On Error of the map's body step and so catches one item's failure; and a **Sub-Flow
 Start**, where it is the sub-flow's own flow-level On Error.
 
@@ -931,9 +931,10 @@ written; the rest of the default runs. While it names them, a stored
 template its `condition`, `expr` or `reply_expr` names cannot be deleted, and the tool it
 names cannot be renamed or deleted: the refusal (`409`) names it, for example
 `setting 'FLOW_DEFAULT_ON_ERROR' names 'jq/notify' at default_on_error.expr`. A stored
-template named in the arguments its `tool_kwargs` gives the handler tool, such as an agent's
-system prompt, holds it the same way while that tool is registered:
-`setting 'FLOW_DEFAULT_ON_ERROR' names 'prompts/notify' at default_on_error.tool_kwargs > system_prompt`.
+template named in the arguments its `tool_kwargs` gives the handler tool, such as the system
+message (`instructions`) of a model call, holds it the same way while that tool is registered;
+the refusal names the place the tool declares for that argument:
+`setting 'FLOW_DEFAULT_ON_ERROR' names 'prompts/notify' at default_on_error.tool_kwargs > <place>`.
 Arguments given to a tool that is not registered name nothing and hold nothing. Change the
 setting first.
 
@@ -1057,7 +1058,7 @@ are for reading the successful iterations' outputs, not the cause.
 
 ## Run condition
 
-Any scheduled node — a runnable, an agent, a flow call, a map, and a router's
+Any scheduled node — a runnable, a Model card, a flow call, a map, and a router's
 verdict node — can carry an optional **run condition**: a jq predicate authored as an
 inline expression or a stored template with kwargs (the same field triple every jq
 site uses), answering one question — *should this node run at all?* Left empty, the
@@ -1152,8 +1153,8 @@ model node wired into a hand-built conditional. You declare the **kinds** it rou
 each with a name and a description, and the card generates everything the routing reads
 from that one list, so the judgment and the routing can never drift apart.
 
-Who does the judging is the card's **[Decided by](#decided-by)** choice — an **LLM
-agent** that reads the input and extracts the items of each kind, or a **classifier
+Who does the judging is the card's **[Decided by](#decided-by)** choice — a **model**
+call that reads the input and extracts the items of each kind, or a **classifier
 model** that answers one yes/no question per kind and returns a probability. The kinds,
 the routes, and the routing discipline are the same either way; only the judging half
 differs.
@@ -1187,22 +1188,28 @@ uses the retired 'classifier' key — re-create the routing".
 A router's kinds are judged one of two ways, chosen by the card's **Decided by** control
 and offered whenever the host registers either backing tool:
 
-- **LLM agent (the default).** The card lowers to an agent that reads the input, extracts
-  the **items** of each kind into a generated structured-output schema, and renders the
-  kinds into a system prompt through the `router_kinds` variable. A kind route fires when
-  that kind's item array is non-empty; the agent can [loop](#dispatch-once-or-loop) over the
-  extracted items, a kind may carry extra per-kind fields merged into each item beside its
-  text, and the card may declare [turn-level output fields](#turn-level-output-fields).
+- **Model (the default).** The card lowers to a [holder](#calling-another-flow-cancel-resume-start)
+  over the model call (`model_call`) that reads the input, extracts the **items** of each kind
+  into a generated structured-output schema (its `response_format`), and renders the kinds into
+  its system message (`instructions`) through the `router_kinds` variable. A kind route fires
+  when that kind's item array is non-empty; the Model backing can [loop](#dispatch-once-or-loop)
+  over the extracted items, a kind may carry extra per-kind fields merged into each item beside
+  its text, and the card may declare [turn-level output fields](#turn-level-output-fields).
+  The card's input expression is the holder's `start_expr` and returns an object of the model
+  call's arguments: its `input` (`{text, attachments}`) is what the model reads. Left empty, the
+  model reads the upstream outputs as JSON text, `{input: {text: (.upstream_outputs | tojson)}}`,
+  unless the call's own arguments already give an `input`: then no start is written and the
+  model reads that one.
 - **Classifier model.** The card lowers to a [`classify`](/concepts/classifiers) call that
   asks **one yes/no question per kind** — the kind's name is the question's key and its
   description the instruction — and returns a **probability** per kind. A kind route fires
   when that probability reaches the card's **threshold** (0 to 1, default 0.5), AND-combined
-  with the route's optional guard exactly as the non-empty check is under the agent. The
+  with the route's optional guard exactly as the non-empty check is under the Model backing. The
   classifier extracts no items, so it declares at least one kind and offers no loop, no
   per-kind or turn-level fields, and no system prompt; its **provider** and **model** are set
   on the card (an empty provider uses the host's default classifier provider).
 
-Choose the **LLM agent** when the routing needs the extracted items, a loop over them, or
+Choose **Model** when the routing needs the extracted items, a loop over them, or
 extra fields; choose the **classifier model** for a fast yes/no per kind with a probability
 and nothing to extract. Because a classifier declares no output schema, a downstream read of
 its per-kind probability is untyped, exactly as [Judging with a
@@ -1387,7 +1394,7 @@ double-fires beside a matched kind.
 
 Every route — kind, when, or otherwise — can carry its own **On Error** that catches the
 failure of **the node the route leads to** when that node runs a step of its own — a
-**runnable**, an **agent**, a **flow call**, or a **custom node**: its result becomes that
+**runnable**, a **Model card**, a **flow call**, or a **custom node**: its result becomes that
 node's output and the run continues downstream from there, exactly as a node's own On Error
 does. A route leading to a **conditional**, an **iterate**, or a **map** is not covered here —
 those resolve failures at the nodes inside them. It still covers a
@@ -1422,7 +1429,7 @@ downstream.
 ## Judging with a classifier
 
 A **Classifier** card judges its input and hands the judgment downstream — one card
-instead of an agent wired into a hand-built conditional. It lowers to a single
+instead of a Model card wired into a hand-built conditional. It lowers to a single
 [runnable](#inputs-and-results) that calls the [`classify`](/concepts/classifiers)
 tool: you declare a set of **typed questions** — each a **Yes/No**, a **Pick one**, or
 a **Rate** — and the card returns one answer per question, keyed by the question's
@@ -2169,6 +2176,10 @@ A thread belongs to the identity the call runs as, so a flow never reaches anoth
 memory. It is kept for the platform's [checkpoint retention](/operate/checkpoints#retention-two-horizons);
 the flow run's end does not mark it finished. A `thread` the Start expression gives replaces
 the holder's, as it replaces any argument.
+
+In the editor, the [Model card](/babelfish/studio#the-model-card)'s **Memory** box, "Keep this
+call's memory across loops", gives the holder the thread `{flow_run_id}:{node_id}`, and its
+**Memory thread** field edits that text.
 
 Three uses are refused:
 
