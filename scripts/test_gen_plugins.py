@@ -92,7 +92,7 @@ def test_process_listing_renders_header_and_anchors() -> None:
     assert plan["main_slug"] == "plugins/tai42/demo"
     assert plan["group"] == "Tools"
     assert 'title: "Demo Plugin"' in page
-    assert "tai plugins install tai42-demo" in page
+    assert "tai marketplace install tai42-demo" in page
     assert "| Network | yes |" in page
     assert "| Subprocess | no |" in page
     # Per-item anchors.
@@ -116,7 +116,7 @@ def test_descriptor_listing_install_line_and_registry() -> None:
     page = plan["pages"]["plugins/tai42/connector-acme"]
 
     # Install by namespace/name ref, never a null package name.
-    assert "tai plugins install tai42/connector-acme" in page
+    assert "tai marketplace install tai42/connector-acme" in page
     assert "None" not in page.split("## Permissions")[0]
     # EVERY var gets its VALUE via --env; the secret takes an ADDITIONAL bare
     # --secret mark (never `--secret NAME=...`, which passes a value to a
@@ -136,9 +136,9 @@ def test_install_command_package_and_descriptor() -> None:
     """install_command uses the distribution when present, the ref otherwise; a
     descriptor supplies every value via --env and marks the secret with a BARE
     --secret (the mark-only flag, no =VALUE)."""
-    assert gen_plugins.install_command(_spec()) == "tai plugins install tai42-demo"
+    assert gen_plugins.install_command(_spec()) == "tai marketplace install tai42-demo"
     assert gen_plugins.install_command(_descriptor_spec()) == (
-        "tai plugins install tai42/connector-acme "
+        "tai marketplace install tai42/connector-acme "
         "--env CONNECTORS_ACME_CLIENT_ID=... --env CONNECTORS_ACME_CLIENT_SECRET=... "
         "--secret CONNECTORS_ACME_CLIENT_SECRET"
     )
@@ -151,7 +151,7 @@ def test_install_command_missing_package_key() -> None:
     spec = _descriptor_spec()
     del spec["package"]
     cmd = gen_plugins.install_command(spec)
-    assert cmd.startswith("tai plugins install tai42/connector-acme")
+    assert cmd.startswith("tai marketplace install tai42/connector-acme")
     assert "--env CONNECTORS_ACME_CLIENT_ID=..." in cmd
     assert "--secret CONNECTORS_ACME_CLIENT_SECRET" in cmd
     print("  install_command: absent package key handled as descriptor (no KeyError)")
