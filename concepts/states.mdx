@@ -96,6 +96,24 @@ Once records exist, a re-declare is accepted only when its new effective schema 
 Removing a subject kind still present in records is refused the same way.
 `retention_days` is metadata, not schema, so changing it alone is never gated.
 
+Over HTTP the declaration travels under `declaration` in the body of
+`PUT /api/states/{name}`:
+
+```json
+{
+  "declaration": {
+    "description": "Per-person status document.",
+    "schema": { "type": "object", "properties": { "note": { "type": "string" } } },
+    "subject_kinds": ["person"],
+    "default_subject_kind": "person"
+  }
+}
+```
+
+The answer is the stored declaration with its new `version`. To store a schema that narrows the
+current one while records exist, send a migration beside it: see
+[Changing a state's shape](#changing-a-states-shape).
+
 ## Templates and attachments
 
 A **state template** is a reusable schema fragment with fillable parameters,
@@ -399,6 +417,104 @@ door binding meets the state:
 - Attaching a `programs` template, rewriting its attachment's declarations, or replacing the
   template is refused while a stored door binding holds a custom `jq` slot on that state. The
   binding being saved in the same request is judged by its new content, not its stored one.
+
+## Changing a state's shape
+
+Every stored record fits its state's effective schema at all times. Four doors change that
+schema, and all four follow one rule:
+
+| Door | What changes the schema |
+|---|---|
+| `PUT /api/states/{name}` | a new base schema ([re-declaring](#re-declaring)) |
+| `PUT /api/states/{name}/attachments/{template}` | a fragment is added ([attaching](#attaching)) |
+| `DELETE /api/states/{name}/attachments/{template}` | a fragment is removed ([detaching](#detaching)) |
+| `PUT /api/state-templates/{name}?replace=true` | a fragment changes in every state it is attached to |
+
+A change that only adds is accepted as long as every stored record fits the result. A change that
+**narrows** the schema while records exist needs a **migration**: a jq program, sent as `migration`
+in the same request, that rewrites every stored record to the new shape. Without one the change is
+refused (`409`, code `state-schema-narrows`) and the error names each place the schema narrows.
+Removing a declared field is a narrowing, so a detach over stored records needs a migration.
+
+### The migration program
+
+On a re-declare, an attach and a detach, `.` is the whole document. This re-declare renames `note`
+to `text`:
+
+```json
+{
+  "declaration": {
+    "schema": {
+      "type": "object",
+      "properties": { "text": { "type": "string" } },
+      "additionalProperties": false
+    },
+    "subject_kinds": ["person"],
+    "default_subject_kind": "person"
+  },
+  "migration": { "program": "if has(\"note\") then .text = .note | del(.note) else . end" }
+}
+```
+
+A detach says what becomes of the fragment's data: `del(.box)` drops it, and
+`.tag = .box.tag | del(.box)` keeps one field of it. Nothing is dropped unless the program
+drops it.
+
+On a template replace, `.` is the **template's own subtree** in each record, read as its
+[template jq](#template-jq) programs read it, and the program returns the new subtree. One program
+runs at every attachment of the template, in every state. This one renames `tag` to `label` wherever
+the template is attached:
+
+```json
+{
+  "document": { "kind": "state-template", "name": "tagged", "…": "…" },
+  "migration": { "program": "if has(\"tag\") then .label = .tag | del(.tag) else . end" }
+}
+```
+
+The program also reads these variables, and can call the [jq library](/concepts/jq-library):
+
+| Variable | Value | Doors |
+|---|---|---|
+| `$subject` | the record's subject: `target_kind`, `target_name`, `kind`, `key` | all four |
+| `$parameters` | the attachment's parameters | template replace |
+
+- The program runs once per stored record and must return exactly one document. That document (for
+  a template replace, the record with its new subtree in place) must fit the new effective schema.
+- It runs whenever it is given, whether or not the change narrows the schema.
+- Numbers the program copies or moves keep every digit. Arithmetic on an integer beyond 2^53 rounds it,
+  as it does in jq itself.
+- Saving a binding that declares templates (on a preset, a schedule, a route) attaches the missing
+  ones and takes no program. When stored records do not fit, the save is refused: attach the template
+  on the state itself with a migration, then save the binding again.
+- **All or nothing.** The schema and every rewritten record are stored in one transaction. If the
+  program fails on one record, or one result does not fit, nothing changes in any state: the
+  request is refused (`409`, code `state-migration-failed`), naming the `state`, the `subject` and
+  the `reason`.
+- **Writers wait while it runs.** A write to the state waits for the migration to end, and so does
+  an attach, a detach or a template replace on any state. The wait is bounded by the database's
+  statement timeout (60 seconds by default); a write that reaches it fails with an error. The time
+  grows with the number of records, so migrate a state with tens of thousands of records at a
+  quiet time.
+- A program that does not compile is refused (`422`, code `state-migration-program`).
+- A migration does not lift the other refusals: a subject kind still present in records cannot be
+  removed, and a [held save](#held-subjects) on the state must be retried or discarded first.
+
+The answer of each door carries the schema's new `version`, and `migrated`, the number of records
+rewritten.
+
+### The migration history
+
+Each rewrite is one entry in the record's [audit trail](#the-audit-trail), and each migration is kept
+in its state's history: `GET /api/states/{name}/migrations` lists them newest first, each with its
+`from_version`, `to_version`, `program`, `records`, `applied_at`, `door`, and `actor`, and the
+`template` and `path` when the change came through a template. The program is kept as a record of
+what ran; it never runs again. Deleting the state deletes its history, and a
+[backup](/operate/backup-and-restore) carries the migrated records, not the history.
+
+On the command line, `tai states put`, `tai states attach`, `tai states detach` and
+`tai state-templates put` take `--migration <file.jq>`, and `tai states migrations <name>` lists
+the history.
 
 ## Doors
 
@@ -731,7 +847,7 @@ The scans over a whole state treat a held save in one of two ways:
 |---|---|
 | backup export and restore of the state, `fold`, `erase`, deleting the declaration | refused, naming the save |
 | `list_subjects`, `search`, `stats`, retention prune, attach, updating an attachment's declarations | skipped: the scan serves the committed records, logs a WARNING, and names the held saves in its `held` field |
-| re-declare (`PUT /api/states/{name}`) | counted: the held saves' records count as present, so a re-declare that would invalidate one, or remove a subject kind one writes, is refused (`409`, naming the saves); any other re-declare is accepted and names the held saves in `held` |
+| re-declare (`PUT /api/states/{name}`) | counted: the held saves' records count as present, so a re-declare that would invalidate one, or remove a subject kind one writes, is refused (`409`, naming the saves); any other re-declare is accepted and names the held saves in `held`. A change that carries a [migration](#changing-a-states-shape) is refused while any save is held |
 
 A save [awaiting its reply's outcome](#a-write-on-the-replys-outcome), or held behind one, is
 waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that; a
@@ -919,14 +1035,15 @@ state literally named `templates` stays reachable at `GET /api/states/templates`
 |---|---|
 | `GET /api/states` | list declarations |
 | `GET /api/states/{name}` | declaration, effective schema, attachments, regimes |
-| `PUT /api/states/{name}` | declare (`?replace=`) |
+| `PUT /api/states/{name}` | declare or re-declare, body `{declaration, migration?}` |
+| `GET /api/states/{name}/migrations` | the state's [migration history](#the-migration-history) |
 | `DELETE /api/states/{name}` | delete a declaration |
 | `GET /api/states/{name}/stats` | record and subject counts, and the held saves |
 | `GET /api/states/{name}/attachments` | list attachments |
 | `GET /api/states/{name}/attachments/{template}` | read an attachment (404 if not attached) |
-| `PUT /api/states/{name}/attachments/{template}` | attach a template |
+| `PUT /api/states/{name}/attachments/{template}` | attach a template, with an optional `migration` |
 | `PATCH /api/states/{name}/attachments/{template}` | update an attachment's declarations |
-| `DELETE /api/states/{name}/attachments/{template}` | detach |
+| `DELETE /api/states/{name}/attachments/{template}` | detach, with an optional body `{migration?}` |
 | `GET /api/states/{name}/subjects` | list subjects (`?kind=&limit=&cursor=`) |
 | `POST /api/states/{name}/records/search` | search records by document content |
 | `POST /api/states/{name}/records/validate` | check a candidate document against the effective schema, storing nothing |
@@ -968,7 +1085,7 @@ refuses loudly.
 |---|---|
 | `GET /api/state-templates` | list templates |
 | `GET /api/state-templates/{name}` | read a template |
-| `PUT /api/state-templates/{name}` | upload a template and its jq file, body `{document, jq?}` (`?replace=`) |
+| `PUT /api/state-templates/{name}` | upload a template and its jq file, body `{document, jq?, migration?}` (`?replace=`) |
 | `DELETE /api/state-templates/{name}` | delete a template and its jq file |
 | `POST /api/state-retention/prune` | prune expired records |
 
@@ -981,7 +1098,7 @@ subject's pending save is still not applied after `STATES_OUTBOX_DRAIN_TIMEOUT_S
 
 Two command groups mirror the HTTP surface. `tai states` manages declarations,
 attachments, subjects, records, and the audit trail — `list`, `get`, `put`, `delete`,
-`stats`, `attachments`, `attach`, `get-attachment`, `update-attachment` (its `--options`
+`migrations`, `stats`, `attachments`, `attach`, `get-attachment`, `update-attachment` (its `--options`
 carrying the per-operation reconcile directives),
 `detach`, `subjects`, `search`, `validate`, `check`, `read`, `replace`, `merge`, `apply`, `template-jq`
 (`eval` an input program, `apply` an update program), `erase`,
