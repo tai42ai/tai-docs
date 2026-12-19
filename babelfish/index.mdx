@@ -238,8 +238,7 @@ flow, before any node runs, naming both values. Every checkpoint of the run — 
 every loop body, every pending write — is kept that long, and an async ask's deadline must fit
 the declared waiting less the redelivery horizon, as it fits the platform's (see
 [Checkpoint retention and durability](#checkpoint-retention-and-durability)). A child flow a
-node calls declares its own; the parent's never crosses the call. The [agent session threads](#agent-session-continuity) a run owns keep the
-platform's waiting retention and take the flow's finished retention at the run's terminal.
+node calls declares its own; the parent's never crosses the call.
 
 ```json
 {"config": {"entry_points": ["fetch"], "checkpoint_retention": {"waiting_minutes": 10, "finished_minutes": 5}}}
@@ -475,6 +474,174 @@ the same way the editor's chips do.
   <img className="hidden dark:block" src="/images/studio/holder-panel-dark.png" alt="The holder node's edit panel: the Cancel, Resume and Start expressions and the send-up switch." />
 </Frame>
 
+## The Agent card
+
+The **Agent card** drives **one turn** of a [session](/concepts/sessions): it sends the
+session one input, answers the questions the turn asks by a rule, waits for the turn to end
+and hands the end to the flow. The session keeps its workspace, its memory and its state from
+one turn to the next, so a flow can run deterministic steps between turns. The card opens,
+stops and closes no session.
+
+On the wire the card is a plain runnable over the engine's tool `agent_turn`, so its run
+condition, its [On Error](#handling-a-nodes-error) and its other settings are a runnable's
+([its wire form](/babelfish/wire-form#the-agent-card)). It never parks, so it needs no holder,
+and a parallel loop body may hold one: inputs sent to one session queue there and run in order.
+
+### Whose session it drives
+
+The card acts as the identity the flow run acts as, and the platform refuses a session that is
+not that identity's own: `session <id> is not yours or does not exist`. A session is personal,
+so `session_id` is a value of the run — a flow input, a state — and never a constant in a flow
+other people run.
+
+### What it sends and how it answers
+
+The card's fixed values are its `tool_kwargs`; the values the flow computes come from its
+input expression, merged over them by key, the expression's winning. The expression gives at
+least `session_id`.
+
+| Argument | What it is |
+| --- | --- |
+| `session_id` | The session to drive. |
+| `text` | The message the turn starts from. |
+| `attachments` | The message's attachments, a list of media ids. |
+| `answer_expr` | The **answer rule**: one jq, inline `content` or a stored template's `id`. |
+| `context` | Any value the answer rule needs, read there as `$context`. |
+
+The answer rule runs once for each question the turn asks, with the pending question as `.`
+([its variables](/babelfish/jq-editor#what-each-field-seeds)). Its result is the answer, in the
+question's own format, and `null` is no answer. This rule approves a confirmation from the
+flow's data and leaves every other question unanswered:
+
+```jq
+if .answer_format == "confirm" then $context.approved else null end
+```
+
+A question a person completes at a link never reaches the rule: the card waits until it is
+done. When someone else answers a question before the rule's answer arrives, the card goes on
+with the turn.
+
+### What the flow reads of the turn
+
+A step after the card reads the turn's end at `.upstream_outputs.<card>`, its text at
+`.upstream_outputs.<card>.message`:
+
+| Field | What it holds |
+| --- | --- |
+| `session_id`, `input_id` | The session, and the input the card sent. |
+| `turn` | The turn's number in the session. |
+| `message` | The turn's final text, a plain string; absent when the turn wrote none. |
+| `usage` | `input_tokens`, `output_tokens` and `cost_usd`, each `null` when not reported; `null` as a whole when the turn reported no usage. |
+| `answered` | The ids of the questions whose answer was taken, in order. |
+
+### When the card fails
+
+A question left unanswered and a stopped turn both **fail** the card, so its On Error runs, or
+the flow fails when none is set. The error names the session, the input and, for a question,
+the ask.
+
+| When | Error |
+| --- | --- |
+| The rule gave `null` | `turn <n> of session <id> (input <input_id>) asked "<question>" (<answer_format>; ask <interaction_id>) and the answer rule gave no answer; the question stays pending for the session's owner` |
+| The card has no answer rule | The same text with `and this step has no answer rule` |
+| The rule's jq failed | The same text with `and the answer rule failed: <error>` |
+| The platform refused the rule's answer | The same text with `and the answer rule's answer was refused: <text>` |
+| The turn was stopped | `turn <n> of session <id> (input <input_id>) was stopped: <cause>`, ending at `was stopped` when there is no cause |
+| The rule did not render, such as a stored id that does not exist | `answer rule: <text>`; no input was sent |
+| The platform refused the input or the wait | The platform's own text, such as `input <input_id> was dropped: <cause>` |
+
+A turn that reaches neither its end nor a question within
+`TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS` (default one hour) fails the card too:
+`the turn did not end within <n> seconds; input <input_id> is running`, or `is queued` when the
+turn never started.
+
+### Reading a turn the card left
+
+The card never ends a turn. After a failed card or an aborted run the turn goes on in the
+session, and a question left pending waits for the session's owner. A cooperative `flow_abort`
+waits for the card's call to finish; `hard=True` cancels the call.
+
+A runnable over `session_wait`, given the `session_id` and the `input_id`, reads such a turn:
+it returns `{turn, ask}` while a question is pending and the turn's end once it has ended, a
+stopped one with `stopped: true`. This On Error on the card takes both ids from the text of an
+unanswered question or a stopped turn:
+
+```json
+{
+  "on_error": {
+    "tool": "session_wait",
+    "expr": {
+      "content": ".upstream_outputs.error | capture(\"session (?<session_id>[^ ]+) \\\\(input (?<input_id>[^)]+)\\\\)\")"
+    }
+  }
+}
+```
+
+A pending question comes back at once, so the same run does not wait for the owner's answer. A
+later run reads the turn's end with the ids the flow kept.
+
+### Building the agent a flow drives
+
+A flow can build the agent, open its session, drive it and close it with plain runnables around
+the card. The run input `agent` is the name of the [agent template](/concepts/sessions#the-agent-template)
+to create:
+
+```json
+{
+  "nodes": [
+    {
+      "id": "create",
+      "type": "runnable",
+      "data": {
+        "tool": "create_agent",
+        "tool_kwargs": {"kind": "claude_code", "instructions": "Answer in one line."},
+        "kwargs": ["agent"],
+        "expr": {"content": "{name: .flow_graph_kwargs.agent}"}
+      }
+    },
+    {
+      "id": "open",
+      "type": "runnable",
+      "data": {
+        "tool": "open_session",
+        "inputs": ["create"],
+        "expr": {"content": "{agent: .upstream_outputs.create.name}"}
+      }
+    },
+    {
+      "id": "card",
+      "type": "runnable",
+      "data": {
+        "tool": "agent_turn",
+        "tool_kwargs": {"text": "Summarize the open alerts."},
+        "inputs": ["open"],
+        "expr": {"content": "{session_id: .upstream_outputs.open.id}"},
+        "return_result": true
+      }
+    },
+    {
+      "id": "close",
+      "type": "runnable",
+      "data": {
+        "tool": "close_session",
+        "tool_kwargs": {"force": true},
+        "inputs": ["card"],
+        "expr": {"content": "{session_id: .upstream_outputs.card.session_id}"}
+      }
+    }
+  ],
+  "edges": [["create", "open"], ["open", "card"], ["card", "close"]],
+  "config": {"entry_points": ["create"]}
+}
+```
+
+`open_session` returns while the session is still opening, and the card's input waits there
+until it is ready. `force` closes the session even with background work open. Where the template
+already exists, leave `create` out and open the session by its name.
+
+A card that fails leaves the session open, and it counts in its owner's
+[limit of open sessions](/concepts/sessions#the-limits-a-person-meets) until it is closed.
+
 ## The ask exit and sending an ask up
 
 When a holder's held call **can ask its caller**, those asks need somewhere to go, and
@@ -504,14 +671,13 @@ the holder settles that two ways:
 A holder that can ask its caller needs one or the other, or a caller ask has nowhere to
 go.
 
-**A run a holder resumed cannot park on it again.** When a holder resumes or takes a held
+**A run a holder resumed can park on it again.** When a holder resumes or takes a held
 run and that run asks this run's caller again with send-up off, the new asks route to the
-ask exit as usual. When it parks again instead — on a user ask, or on a caller ask with
-send-up on — the holder refuses the park with a conflict error: the resumed run keeps the
-routing of its first park, so this run could never be continued by its answer. The holder
-fails, so its [On Error](#handling-a-nodes-error) runs, or the flow fails when none is set.
-Answer such an ask through its own path, or route caller asks through the ask exit with
-send-up off.
+ask exit as usual. When it asks a person, or asks the caller with send-up on, the holder
+parks on that run again, and a caller ask goes up as this flow's own.
+
+The flow goes on when the held run ends: the holder settles on its result, or fails when the
+held run failed.
 
 <Frame caption="A node card with its ask exit wired.">
   <img className="block dark:hidden" src="/images/studio/ask-exit-light.png" alt="A node card with its ask exit wired." />
@@ -595,15 +761,14 @@ re-checked and the binding re-attaches only if every path still resolves; a stat
 that does not exist here, or a bound path that no longer resolves, is reported per
 binding and left unattached rather than silently dropped.
 
-## Structured agent output
+## Structured output of a Model card
 
-An agent node can be constrained to return a validated object instead of free text.
+A Model card can be constrained to return a validated object instead of free text.
 Its Settings carry a **Structured output** schema editor — a JSON Schema whose
-top-level `title` is required, since the engine uses that title to name the
-structured response and refuses a run it cannot produce against the schema. With a
-schema set, the node's Output contract renders it live and reads **Output
-(structured)**; cleared, the node returns text. The constraint is the
-node's own — it shapes what the agent hands back, and downstream steps read the
+top-level `title` is required, since that title names the structured response. With a
+schema set, the card's Output contract renders it live and reads **Output
+(structured)**; cleared, the card returns text. The constraint is the
+card's own — it shapes what the model hands back, and downstream steps read the
 validated object.
 
 A finished run mirrors that declared shape onto the **actual** result: the value reads
@@ -962,8 +1127,8 @@ the node.
 
 The node has no output and no place in the rest of the flow, so the engine refuses:
 
-- an `after_reply` node with no `tool`, with `return_result` or `return_expr`, with its own
-  `on_error`, or with a `session_thread`, and `on: "outcome"` on a node that is not `after_reply`;
+- an `after_reply` node with no `tool`, with `return_result` or `return_expr`, or with its own
+  `on_error`, and `on: "outcome"` on a node that is not `after_reply`;
 - an edge out of it, a node naming it in `inputs`, or the node inside an iterate body;
 - a state binding with updates on it.
 
@@ -1281,8 +1446,8 @@ question's labels, and a `.score` lies within its levels. The platform refuses a
 response outside them, so the card's node fails, its [On Error](#handling-a-nodes-error)
 runs, or the flow fails when none is set (see [Answers stay inside what the request declares](/concepts/classifiers#answers-stay-inside-what-the-request-declares)).
 A condition never needs to check that an answer is present or that `.choice` is one of
-the labels. Unlike an agent's
-[structured output](#structured-agent-output), a classifier node declares no output
+the labels. Unlike a Model card's
+[structured output](#structured-output-of-a-model-card), a classifier node declares no output
 schema the comparison guard can read, so downstream reads of its answers are untyped
 operands: they are never statically type-checked and a numeric guard like the one
 above always passes the studio's static type check — the shape is the classifier's contract, not a
@@ -1944,18 +2109,12 @@ step reads.
 A run's pause/resume memory lives in its checkpointer, and the platform owns how long it
 lives — see [Checkpoints and retention](/operate/checkpoints). A flow run marks its own
 session thread finished at its terminal (success, error, stop or abort — never at a pause),
-together with every [agent session thread](#agent-session-continuity) it owns (a
-`session_thread` template that contains `{flow_run_id}`), and takes them out of the finished
-set when a run, a restart, a resume or a step starts on the session. A flow run checkpoints
-on the deployment's configured store (`LLM_PROVIDER_CHECKPOINT` and its connection string):
+and takes it out of the finished set when a run, a restart, a resume or a step starts on the
+session. A flow run checkpoints on the deployment's configured store
+(`LLM_PROVIDER_CHECKPOINT` and its connection string):
 the `flow` and `flow_step` tools name no other provider (the `checkpoint_provider` of
 `flow_status`, `flow_state`, `flow_result` and `flow_abort` only chooses the store those tools read and
-`flow_abort` tombstones on). The owned agent session threads are marked in the
-deployment's ledger, because the engine cannot know which provider each agent run on such
-a thread used; a mark there for a thread an agent kept on its own per-run
-`checkpoint_provider` deletes nothing, and that thread leaves on its own store's waiting
-horizon. The platform's
-`sweep_checkpoints` removes a finished thread after
+`flow_abort` tombstones on). The platform's `sweep_checkpoints` removes a finished thread after
 `LLM_PROVIDER_CHECKPOINT_RETENTION_FINISHED_MINUTES` and any other one after
 `LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES`, and spares a session whose latest
 checkpoint still holds a pending interrupt — a parked run, whatever its age. A flow may
@@ -1984,20 +2143,38 @@ that parks, a holder hand-over) or at the run's end. Under `exit` every step sin
 pause is persisted only at the next pause or the end, so a crash in between re-runs all of
 those steps on recovery.
 
-## Agent session continuity
+## A Model card's memory across loops
 
-By default every agent a runnable invokes gets a fresh agent thread per call. A
-runnable may instead opt into **per-node session continuity**, keying that node's
-agent runs to one retained session so memory carries across successive runs of the
-node. The key is a plain-string template — placeholders for the flow-run id and the
-node's raw id are substituted at run time, and the engine always forces the
-reserved `flow:` prefix. Clearing the key in Studio resets it to the default template
-`flow:{flow_run_id}:{node_id}`; a bare `flow:` would be one thread shared by every such
-node in every run, so clear **Keep agent session across loops** instead to turn continuity off. Because the key is keyed on the raw node id it is stable
-across iterations, so inside a sequential loop each iteration resumes the previous
-iteration's agent thread; a parallel loop, which would drive the same key
-concurrently, is rejected at build time. Real carry-over needs a
-checkpointer-backed agent — a memoryless agent still runs but remembers nothing.
+A Model card is a [holder](#calling-another-flow-cancel-resume-start) over the platform's model
+call, and each call remembers nothing of the calls before it. Give the holder a **`thread`** and
+the call goes on from what that thread holds.
+
+The thread is plain text, not jq, with two placeholders the engine fills in when the node runs:
+
+- **`{flow_run_id}`** — the flow run's own id.
+- **`{node_id}`** — the node's id, the same in every round of a loop.
+
+What the text holds decides how far the memory reaches:
+
+- **`{flow_run_id}:{node_id}`** is one memory per flow run and card. The second round of a loop
+  goes on from the first, and the next run starts empty.
+- **A thread without `{flow_run_id}`** is one memory that every run of the same caller shares.
+
+A thread belongs to the identity the call runs as, so a flow never reaches another identity's
+memory. It is kept for the platform's [checkpoint retention](/operate/checkpoints#retention-two-horizons);
+the flow run's end does not mark it finished. A `thread` the Start expression gives replaces
+the holder's, as it replaces any argument.
+
+Three uses are refused:
+
+| Use | Refusal |
+| --- | --- |
+| A holder with a `thread` inside a parallel loop, at any depth | `BodyScope: node '<id>' sets thread inside parallel iterate '<iterate>' body — a memory across loops is only supported under a SEQUENTIAL iterate (a parallel body would drive the same thread concurrently). Set mode='sequential' on iterate '<iterate>' or remove thread from node '<id>'.` |
+| `thread` among the `tool_kwargs` of a held model call | `Holder '<id>': a held model call's thread is the holder's 'thread', not an argument in tool_kwargs.` |
+| A holder's `thread` over a saved flow | `Holder '<id>': thread is a held model call's memory; '<tool>' is a saved flow and has none.` |
+
+A saved flow may have an input of its own named `thread`; give it in `tool_kwargs` like any
+other argument.
 
 ## How it plugs in
 
