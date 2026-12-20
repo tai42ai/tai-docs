@@ -1,31 +1,19 @@
 ---
-title: "State record validation (tai42_skeleton.states)"
-description: "The store-free record validator, the effective-schema composer, and the state-template document validator."
+title: "State record validation (tai42_kit.states)"
+description: "The store-free record validator, the schema rules and walk it checks by, the effective-schema composer, the state-template document validator, and the compile of a template's programs."
 icon: "list-check"
 ---
 
 
-Static validity of a state's JSON-Schema and its stored document.
+Validation of a state's record documents against its effective schema.
 
-The pure draft 2020-12 validators the template document parser and the states service
-both lean on: an object-rooted schema check, the document rules every schema a record or a
-value is validated against holds (`check_document_rules`), and full-document validation
-against an effective schema. `RecordValidator` is the public face over these validators
-for a caller with no store bound. Depends only on the standard library, ``jsonschema``/``referencing``, the
-kit's JSON Schema rules and the contract's states models.
-
-## DRAFT_2020_12
-
-`tai42_skeleton.states.schema.DRAFT_2020_12`
-
-```python
-DRAFT_2020_12 = frozenset({'https://json-schema.org/draft/2020-12/schema', 'https://json-schema.org/draft/2020-12/schema#'})
-```
-
+`validate_document` raises on a record's first misfit, as a write does;
+`document_reasons` lists every misfit, as a read-only check does. `RecordValidator`
+is the face over them for a caller with no store bound.
 
 ## RecordValidator
 
-`tai42_skeleton.states.schema.RecordValidator`
+`tai42_kit.states.record_validation.RecordValidator`
 
 ```python
 class RecordValidator
@@ -36,8 +24,8 @@ Validates record documents against one schema, as a write to a declared state wo
 For a caller with no store bound (a test, a check before a deploy): give it the schema a
 record is validated WHOLE against — a declared state's effective schema (the base schema
 with its attachments composed in) — and call `validate` per document. The schema is
-checked once at construction by the same rules a declaration is (object-rooted and
-`check_document_rules`), and refused loudly with
+checked once at construction by the same rules a declaration is
+(`validate_schema`), and refused loudly with
 `SchemaValidationError`; the compiled validator is
 then reused for every document. A by-id schema is resolved by the caller first.
 
@@ -45,7 +33,7 @@ then reused for every document. A by-id schema is resolved by the caller first.
 
 #### validate
 
-`tai42_skeleton.states.schema.RecordValidator.validate`
+`tai42_kit.states.record_validation.RecordValidator.validate`
 
 ```python
 validate(self, data: Any) -> RecordValidation
@@ -63,9 +51,75 @@ A non-object ``data`` raises `ValueValidationError`.
 
 
 
+## document_reasons
+
+`tai42_kit.states.record_validation.document_reasons`
+
+```python
+document_reasons(validator: Draft202012Validator, doc: dict[str, Any]) -> list[ValidationReason]
+```
+
+EVERY way ``doc`` fails ``validator``'s effective schema, ordered by JSON path.
+
+The read-only sibling of `validate_document`: where the write path raises on the first
+failure, this collects them all through ``validator.iter_errors`` so a caller reports the whole
+misfit at once. Each reason carries the offending node's ``json_path`` and the validator's
+message; an empty list means the document fits.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `validator` | `Draft202012Validator` | — | — |
+| `doc` | `dict[str, Any]` | — | — |
+
+
+## validate_document
+
+`tai42_kit.states.record_validation.validate_document`
+
+```python
+validate_document(
+    validator: Draft202012Validator,
+    doc: dict[str, Any],
+    *,
+    where: str | None = None,
+) -> None
+```
+
+Validate the FULL record document with the effective schema's ``validator``.
+
+The error names the offending JSON path, prefixed with ``where`` (the state and subject a
+batch validation checks) when given. Loud on the first failure.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `validator` | `Draft202012Validator` | — | — |
+| `doc` | `dict[str, Any]` | — | — |
+| `where` | `str \| None` | `None` | — |
+
+
+The rules a state's JSON-Schema document holds on top of the kit's JSON Schema rules.
+
+An object-rooted schema check (`validate_schema`) and the document rules every schema a
+record or a value is validated against holds (`check_document_rules`): one draft 2020-12
+dialect, no dynamic references, over the kit's generic rules
+(`check_schema_rules`).
+
+## DRAFT_2020_12
+
+`tai42_kit.states.schema_rules.DRAFT_2020_12`
+
+```python
+DRAFT_2020_12 = frozenset({'https://json-schema.org/draft/2020-12/schema', 'https://json-schema.org/draft/2020-12/schema#'})
+```
+
+
 ## check_document_rules
 
-`tai42_skeleton.states.schema.check_document_rules`
+`tai42_kit.states.schema_rules.check_document_rules`
 
 ```python
 check_document_rules(schema: Any, *, subject: str) -> None
@@ -98,32 +152,35 @@ opens the message (``"state schema"``, a template's value-schema place). Every r
 | `subject` | `str` | — | — |
 
 
-## document_reasons
+## validate_schema
 
-`tai42_skeleton.states.schema.document_reasons`
+`tai42_kit.states.schema_rules.validate_schema`
 
 ```python
-document_reasons(validator: Draft202012Validator, doc: dict[str, Any]) -> list[ValidationReason]
+validate_schema(schema: Any) -> None
 ```
 
-EVERY way ``doc`` fails ``validator``'s effective schema, ordered by JSON path.
+Accept any valid, object-rooted JSON Schema (draft 2020-12).
 
-The read-only sibling of `validate_document`: where the write path raises on the first
-failure, this collects them all through ``validator.iter_errors`` so a caller reports the whole
-misfit at once. Each reason carries the offending node's ``json_path`` and the validator's
-message; an empty list means the document fits.
+Refuse everything else loudly. Nesting to any depth is the point — the record
+document is validated WHOLE against this schema on every write.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `validator` | `Draft202012Validator` | — | — |
-| `doc` | `dict[str, Any]` | — | — |
+| `schema` | `Any` | — | — |
 
+
+The schema-node walk of a state's JSON-Schema.
+
+The walk locates every subschema and every node a ``#/…`` pointer reaches (`schema_nodes`,
+`subschemas`, `iter_refs`); `tai42_kit.states.schema_rules` holds the rules a
+schema document must meet.
 
 ## iter_refs
 
-`tai42_skeleton.states.schema.iter_refs`
+`tai42_kit.states.schema_walk.iter_refs`
 
 ```python
 iter_refs(node: Any)
@@ -140,7 +197,7 @@ Yield the ``$ref`` string of every node of the schema document's `schema_nodes`.
 
 ## schema_nodes
 
-`tai42_skeleton.states.schema.schema_nodes`
+`tai42_kit.states.schema_walk.schema_nodes`
 
 ```python
 schema_nodes(root: dict[str, Any]) -> list[dict[str, Any]]
@@ -166,7 +223,7 @@ schema, so the walk stays linear in the schema's size and its ref count.
 
 ## subschemas
 
-`tai42_skeleton.states.schema.subschemas`
+`tai42_kit.states.schema_walk.subschemas`
 
 ```python
 subschemas(schema: Any)
@@ -178,53 +235,6 @@ The positions come from the ``referencing`` library's draft 2020-12 specificatio
 same view ``jsonschema`` resolves references with — so the walk never enters instance data
 (``const``, ``enum``, ``default``, ``examples``). Boolean subschemas carry no keywords and
 are skipped.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `schema` | `Any` | — | — |
-
-
-## validate_document
-
-`tai42_skeleton.states.schema.validate_document`
-
-```python
-validate_document(
-    validator: Draft202012Validator,
-    doc: dict[str, Any],
-    *,
-    where: str | None = None,
-) -> None
-```
-
-Validate the FULL record document with the effective schema's ``validator``.
-
-The error names the offending JSON path, prefixed with ``where`` (the state and subject a
-batch validation checks) when given. Loud on the first failure.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `validator` | `Draft202012Validator` | — | — |
-| `doc` | `dict[str, Any]` | — | — |
-| `where` | `str \| None` | `None` | — |
-
-
-## validate_schema
-
-`tai42_skeleton.states.schema.validate_schema`
-
-```python
-validate_schema(schema: Any) -> None
-```
-
-Accept any valid, object-rooted JSON Schema (draft 2020-12).
-
-Refuse everything else loudly. Nesting to any depth is the point — the record
-document is validated WHOLE against this schema on every write.
 
 **Parameters**
 
@@ -245,7 +255,7 @@ composed schema is checked by the declaration rules before it is returned.
 
 ## compose_effective_schema
 
-`tai42_skeleton.states.templates.compose.compose_effective_schema`
+`tai42_kit.states.templates.compose.compose_effective_schema`
 
 ```python
 compose_effective_schema(
@@ -299,27 +309,9 @@ references resolve inside it, regime and program paths inside the fragment, prog
 params as jq identifiers, and every inline jq body non-empty. A consumer keeps its own documents
 beside the template under its own kind (validated through its registered attach validator).
 
-## DECLARATIONS_CHECK_VARIABLES
-
-`tai42_skeleton.states.templates.validate.DECLARATIONS_CHECK_VARIABLES`
-
-```python
-DECLARATIONS_CHECK_VARIABLES: tuple[str, ...] = ('parameters',)
-```
-
-
-## RECONCILE_JQ_VARIABLES
-
-`tai42_skeleton.states.templates.validate.RECONCILE_JQ_VARIABLES`
-
-```python
-RECONCILE_JQ_VARIABLES: dict[str, tuple[str, ...]] = {'orphans': ('previous', 'new'), 'close': ('id', 'resolution'), 'resolutions': ()}
-```
-
-
 ## validate_template
 
-`tai42_skeleton.states.templates.validate.validate_template`
+`tai42_kit.states.templates.validate.validate_template`
 
 ```python
 validate_template(doc: Any) -> StateTemplate
@@ -344,4 +336,79 @@ template the runtime renders before it runs, so the save door renders and compil
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `doc` | `Any` | — | — |
+
+
+The compile of a state template's jq program bodies, each rendered through the renderer its caller gives.
+
+Every ``check`` / ``template_jq`` / ``reconcile`` body, by id or inline, is rendered as the runtime
+renders it before it runs, then compiled with the named jq variables its evaluator binds
+(`DECLARATIONS_CHECK_VARIABLES`, `RECONCILE_JQ_VARIABLES`). The template save renders
+each body as stored; a stored-text write renders each body with its new content standing in for
+the text wherever the body reads it, so both judge a body by the one rule. Needs the kit's ``jq``
+extra.
+
+## DECLARATIONS_CHECK_VARIABLES
+
+`tai42_kit.states.templates.programs.DECLARATIONS_CHECK_VARIABLES`
+
+```python
+DECLARATIONS_CHECK_VARIABLES: tuple[str, ...] = ('parameters',)
+```
+
+
+## RECONCILE_JQ_VARIABLES
+
+`tai42_kit.states.templates.programs.RECONCILE_JQ_VARIABLES`
+
+```python
+RECONCILE_JQ_VARIABLES: dict[str, tuple[str, ...]] = {'orphans': ('previous', 'new'), 'close': ('id', 'resolution'), 'resolutions': ()}
+```
+
+
+## ProgramRender
+
+`tai42_kit.states.templates.programs.ProgramRender`
+
+```python
+ProgramRender = Callable[[TemplatedText], Awaitable[str]]
+```
+
+
+## compile_programs
+
+`tai42_kit.states.templates.programs.compile_programs`
+
+```python
+async compile_programs(template: StateTemplate | StateTemplateDocument, render: ProgramRender) -> None
+```
+
+Render through ``render`` and compile every program body of ``template``.
+
+A body that cannot be rendered, or whose rendered jq the jq compile check refuses, raises
+`TemplateValidationError` naming the template and the program; any other failure
+``render`` raises propagates as itself.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `template` | `StateTemplate \| StateTemplateDocument` | — | — |
+| `render` | `ProgramRender` | — | — |
+
+
+## template_jq_refusal
+
+`tai42_kit.states.templates.programs.template_jq_refusal`
+
+```python
+template_jq_refusal(exc: TemplateJqCompileError) -> str
+```
+
+The refusal of a ``template_jq`` program the jq compile check refuses: its name, then the refusal's message.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `exc` | `TemplateJqCompileError` | — | — |
 
