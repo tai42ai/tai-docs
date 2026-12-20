@@ -71,29 +71,6 @@ _BUNDLED_PLUGIN_ENV_BLOCK_RE = re.compile(
     re.escape(BUNDLED_PLUGIN_ENV_MARKER_START) + r"(.*?)" + re.escape(BUNDLED_PLUGIN_ENV_MARKER_END), re.DOTALL
 )
 
-# Placeholder convention for values the operator MUST fill: the dist ships an
-# operator-fill placeholder that would otherwise churn (a fresh digest, a real
-# secret) and break an exact compare, so the table shows a stable reference token
-# and the gate maps the source placeholder to that same token BEFORE comparing.
-# The image NAME (everything before ``@``) and every non-placeholder value stay
-# exact, so a name drift or a real value landing in the source is still caught.
-#   - an all-zero ``@sha256:<64 zeros>`` image digest -> ``@<digest>``
-#   - an empty value -> ``<set by operator>``
-_PLACEHOLDER_SET_BY_OPERATOR = "<set by operator>"
-_ZERO_DIGEST_RE = re.compile(r"@sha256:0{64}\b")
-
-
-def _normalize_placeholder(value: str) -> str:
-    """Map a dist operator-fill placeholder to its stable table token.
-
-    Other values pass through unchanged (so a name change or a real value is
-    still compared).
-    """
-    if value == "":
-        return _PLACEHOLDER_SET_BY_OPERATOR
-    return _ZERO_DIGEST_RE.sub("@<digest>", value)
-
-
 # A `| `pkg` | `VAR` | `value` |` row inside the bundled-plugin-env block: three
 # code-span cells (package, variable, value). The value cell is captured up to its
 # closing backtick so trailing prose in the same cell is ignored.
@@ -536,7 +513,7 @@ def _compare_bundled_env_block(
         )
 
     for var in sorted(set(expected) & set(documented)):
-        want = _normalize_placeholder(expected[var] or "")
+        want = expected[var]
         if documented[var] != want:
             problems.append(
                 f"{rel}:{lineno}: {var} documented value {documented[var]!r} != dist value {want!r} "

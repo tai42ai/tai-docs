@@ -19,11 +19,11 @@ PAGES: list[dict] = [
         "modules": ["tai42_contract.app", "tai42_contract.app.facets"],
     },
     {
-        "slug": "contract-agent",
-        "title": "Agents (tai42_contract.agent)",
-        "description": "The Agent base class plugin authors subclass.",
+        "slug": "contract-agent-kinds",
+        "title": "Agent kinds (tai42_contract.agent_kinds)",
+        "description": "The AgentKind protocol an agent kind implements and the SessionRuntime the platform hands it.",
         "icon": "robot",
-        "modules": ["tai42_contract.agent"],
+        "modules": ["tai42_contract.agent_kinds"],
     },
     {
         "slug": "contract-versioning",
@@ -348,7 +348,7 @@ PAGES: list[dict] = [
 # helpers, and the store-free record validator. Every one MUST appear as a
 # rendered heading or the run fails.
 REQUIRED_SYMBOLS = [
-    "Agent",
+    "AgentKind",
     "VersionedStore",
     "AppVersioning",
     "AppPresets",

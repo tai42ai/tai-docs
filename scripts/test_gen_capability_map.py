@@ -5,8 +5,8 @@
 
 Guarantees: the fixed feature areas render; each one-liner is its source field
 verbatim / name-derived; a missing OpenAPI summary is a loud failure naming the
-route; a settings/agent source with no description falls back to the deterministic
-label; ordering is deterministic; an empty agent registry renders an empty area
+route; a settings source with no description falls back to the deterministic
+label; ordering is deterministic; an empty extension registry renders an empty area
 (never a loud failure).
 """
 
@@ -102,31 +102,26 @@ def test_settings_label_camelcase_and_suffix() -> None:
     assert "Logging settings (tai42_kit.log)" in lines
 
 
-def test_agents_extensions_empty_area_not_a_failure() -> None:
-    lines = "\n".join(gcm.render_agents_extensions([], []))
-    assert "## Agents & extensions" in lines
+def test_extensions_empty_area_not_a_failure() -> None:
+    lines = "\n".join(gcm.render_extensions([]))
+    assert "## Extensions" in lines
     assert "listed under Plugins" in lines
 
 
-def test_agents_extensions_rows() -> None:
-    agents = [{"name": "deep_agent", "description": "A deep agent."}]
+def test_extensions_rows() -> None:
     extensions = [{"name": "cache", "kind": "extension"}]
-    lines = "\n".join(gcm.render_agents_extensions(agents, extensions))
-    assert "A deep agent." in lines
+    lines = "\n".join(gcm.render_extensions(extensions))
     assert "Cache (extension)" in lines
 
 
 def test_full_page_has_all_areas_and_ordering() -> None:
-    page = gcm.render(_openapi(), _listings(), _settings(), [], [])
-    for area in ("## HTTP API", "## Plugins", "## Settings", "## Agents & extensions"):
+    page = gcm.render(_openapi(), _listings(), _settings(), [])
+    for area in ("## HTTP API", "## Plugins", "## Settings", "## Extensions"):
         assert area in page
     assert "## Channels" not in page  # capability map has no Channels area
     # Deterministic area order.
     assert (
-        page.index("## HTTP API")
-        < page.index("## Plugins")
-        < page.index("## Settings")
-        < page.index("## Agents & extensions")
+        page.index("## HTTP API") < page.index("## Plugins") < page.index("## Settings") < page.index("## Extensions")
     )
 
 
@@ -149,14 +144,14 @@ def test_load_settings_groups_no_env_fails_loud(monkeypatch) -> None:
     assert "skeleton env" in str(exc.value)
 
 
-def test_load_agents_extensions_no_skeleton_returns_empty(monkeypatch) -> None:
+def test_load_extensions_no_skeleton_returns_empty(monkeypatch) -> None:
     # The ONLY silenced condition: the skeleton isn't importable (a bare regen env
     # with no registry to read) -> the area renders empty, never a failure.
     monkeypatch.setitem(sys.modules, "tai42_skeleton.app", None)
-    assert gcm.load_agents_extensions() == ([], [])
+    assert gcm.load_extensions() == []
 
 
-def test_load_agents_extensions_unexpected_fails_loud(monkeypatch) -> None:
+def test_load_extensions_unexpected_fails_loud(monkeypatch) -> None:
     # Any failure reaching the app or a facet is LOUD, not a silent empty area.
     import types
 
@@ -172,7 +167,7 @@ def test_load_agents_extensions_unexpected_fails_loud(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "tai42_skeleton", parent)
     monkeypatch.setitem(sys.modules, "tai42_skeleton.app", app_mod)
     with pytest.raises(gcm.MapError) as exc:
-        gcm.load_agents_extensions()
+        gcm.load_extensions()
     assert "kaboom" in str(exc.value)
 
 
@@ -183,8 +178,8 @@ def main() -> int:
     test_plugins_description_verbatim_and_source()
     test_settings_name_derived_label_and_core_link()
     test_settings_label_camelcase_and_suffix()
-    test_agents_extensions_empty_area_not_a_failure()
-    test_agents_extensions_rows()
+    test_extensions_empty_area_not_a_failure()
+    test_extensions_rows()
     test_full_page_has_all_areas_and_ordering()
     print("test_gen_capability_map: OK")
     return 0

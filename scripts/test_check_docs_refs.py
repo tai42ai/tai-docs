@@ -12,9 +12,7 @@ Guarantees asserted:
    real repo passes.
 2. A fabricated ``tai42-bogus`` distribution fails, naming its ``file:line``.
 3. A bundled-plugin-env value that differs from the dist preset fails, and the
-   block must name exactly the tracked bundled-plugin variables; operator-fill
-   placeholders (all-zero digest, empty value) match by convention, while a name
-   drift or a real value behind a placeholder is still caught.
+   block must name exactly the tracked bundled-plugin variables.
 4. The current committed tree passes (no reference drift).
 """
 
@@ -273,20 +271,14 @@ _FIXTURE_COMPOSE = (
     "      <<: *tai-app-env\n"
     '      SANDBOX_DOCKER_READINESS_PROBE_ENABLED: "1"\n'
 )
-_ZERO_DIGEST = "sha256:" + "0" * 64
 _FIXTURE_ENV = (
-    "# comment\n"
-    "SANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\n"
-    "SANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\n"
-    f"TAI_AGENTS_CLAUDE_BASE_IMAGE=docker.io/tai42/tai-sandbox-claude-code@{_ZERO_DIGEST}\n"
-    f"TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE=docker.io/tai42/tai-sandbox-exec@{_ZERO_DIGEST}\n"
-    "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL=\n"
+    "# comment\nSANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\nSANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\n"
 )
 
 # Synthetic bundled-plugin namespaces (the registry prefixes the real derivation
 # reads) injected into the check so these tests never touch the live registry.
 _FIXTURE_NAMESPACES = BundledEnvNamespaces(
-    prefixes=frozenset({"ARQ_", "SANDBOX_DOCKER_", "SANDBOX_LOCAL_", "TAI_AGENTS_"}),
+    prefixes=frozenset({"ARQ_", "SANDBOX_DOCKER_", "SANDBOX_LOCAL_"}),
     env_vars=frozenset(),
 )
 
@@ -295,9 +287,6 @@ _MATCHING_ROWS = [
     ("tai42-sandbox-docker", "SANDBOX_DOCKER_HOST", "tcp://sandbox-engine:2376"),
     ("tai42-sandbox-docker", "SANDBOX_DOCKER_READINESS_PROBE_ENABLED", "1"),
     ("tai42-sandbox-local", "SANDBOX_LOCAL_ROOT", "/var/lib/tai-sandbox-local"),
-    ("tai42-agents", "TAI_AGENTS_CLAUDE_BASE_IMAGE", "docker.io/tai42/tai-sandbox-claude-code@<digest>"),
-    ("tai42-agents", "TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE", "docker.io/tai42/tai-sandbox-exec@<digest>"),
-    ("tai42-agents", "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL", "<set by operator>"),
 ]
 
 
@@ -359,56 +348,6 @@ def test_bundled_plugin_env_matching_passes(tmp_path: Path) -> None:
     assert problems == [], problems
     assert notes == [], notes
     print("  matching bundled-plugin-env: no problems")
-
-
-def test_placeholder_normalizer_maps_digest_and_empty() -> None:
-    """The placeholder normalizer maps an all-zero digest to ``@<digest>`` (keeping
-    the image name) and an empty value to ``<set by operator>``; a real value passes
-    through unchanged so it is still compared."""
-    assert (
-        check_docs_refs._normalize_placeholder(f"docker.io/tai42/tai-sandbox-exec@{_ZERO_DIGEST}")
-        == "docker.io/tai42/tai-sandbox-exec@<digest>"
-    )
-    assert check_docs_refs._normalize_placeholder("") == "<set by operator>"
-    assert (
-        check_docs_refs._normalize_placeholder("docker.io/tai42/x@sha256:abc123") == "docker.io/tai42/x@sha256:abc123"
-    )
-    print("  placeholder normalizer: digest and empty mapped, real value unchanged")
-
-
-def test_bundled_plugin_env_placeholder_row_matches(tmp_path: Path) -> None:
-    """An agents row using the placeholder convention (digest -> `@<digest>`, empty
-    -> `<set by operator>`) matches the dist placeholders."""
-    _write_dist_env(tmp_path, _FIXTURE_COMPOSE, _FIXTURE_ENV)
-    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
-    problems, _ = _check(docs, tmp_path)
-    agents_problems = [p for p in problems if "TAI_AGENTS_" in p]
-    assert agents_problems == [], agents_problems
-    print("  bundled-plugin-env placeholder rows: match")
-
-
-def test_bundled_plugin_env_name_drift_behind_placeholder_flagged(tmp_path: Path) -> None:
-    """A changed image NAME behind an all-zero digest is still caught: the digest
-    normalizes but the name does not, so it does not equal the documented value."""
-    drifted_env = _FIXTURE_ENV.replace("tai-sandbox-claude-code", "tai-sandbox-renamed")
-    _write_dist_env(tmp_path, _FIXTURE_COMPOSE, drifted_env)
-    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
-    problems, _ = _check(docs, tmp_path)
-    assert any("TAI_AGENTS_CLAUDE_BASE_IMAGE" in p and "!=" in p for p in problems), problems
-    print("  bundled-plugin-env image name drift behind placeholder: flagged")
-
-
-def test_bundled_plugin_env_real_value_behind_placeholder_flagged(tmp_path: Path) -> None:
-    """A real value landing where the docs show a placeholder is caught: a non-empty
-    secret does not normalize to `<set by operator>`."""
-    real_env = _FIXTURE_ENV.replace(
-        "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL=\n", "TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL=sk-real\n"
-    )
-    _write_dist_env(tmp_path, _FIXTURE_COMPOSE, real_env)
-    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
-    problems, _ = _check(docs, tmp_path)
-    assert any("TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL" in p and "!=" in p for p in problems), problems
-    print("  bundled-plugin-env real value behind placeholder: flagged")
 
 
 def test_bundled_plugin_env_value_drift_flagged(tmp_path: Path) -> None:

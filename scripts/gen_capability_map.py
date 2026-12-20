@@ -17,10 +17,10 @@ Areas and their sources:
 * ``Settings`` — one row per registered settings group; the registry model carries
   no description, so the one-liner is the name-derived ``"<Titleized> settings
   (<module>)"`` (a name already ending in "Settings" keeps its single suffix).
-* ``Agents & extensions`` — agent rows use the registration description VERBATIM;
-  extension rows carry only ``{name, kind}`` so the one-liner is the name-derived
-  ``"<Titleized> (<kind>)"``. In the bare regen env the live registry is empty and
-  the area renders empty (agent-kind plugins stay covered under Plugins).
+* ``Extensions`` — extension rows carry only ``{name, kind}`` so the one-liner is
+  the name-derived ``"<Titleized> (<kind>)"``. In the bare regen env the live
+  registry is empty and the area renders empty (agent-kind and extension-kind
+  plugins stay covered under Plugins).
 
 There is NO ``Channels`` area: the channel capability flags are bare class-level
 booleans, non-enumerable; channel capabilities surface through the Plugins rows.
@@ -66,7 +66,6 @@ OPERATIONS_URL = f"{MONOREPO_TREE}/core/skeleton/src/tai42_skeleton/operations"
 # Fixed source -> doc-page map (no authored prose; just where the detail lives).
 DOC_HTTP_API = "/reference/api"
 DOC_SETTINGS = "/reference/settings"
-DOC_AGENTS = "/concepts/agents"
 DOC_EXTENSIONS = "/concepts/tools-and-extensions"
 
 _HTTP_METHODS = ("get", "post", "put", "patch", "delete")
@@ -176,19 +175,17 @@ def render_settings(groups: list[dict]) -> list[str]:
     return lines
 
 
-def render_agents_extensions(agents: list[dict], extensions: list[dict]) -> list[str]:
-    """Render the Agents & extensions section, or a pointer to Plugins when none are registered."""
-    lines = ["## Agents & extensions", ""]
-    if not agents and not extensions:
-        lines += ["No agents or extensions are registered in the base runtime; agent- and", ""]
-        lines += ["extension-kind capabilities are listed under Plugins above.", ""]
+def render_extensions(extensions: list[dict]) -> list[str]:
+    """Render the Extensions section, or a pointer to Plugins when none are registered."""
+    lines = ["## Extensions", ""]
+    if not extensions:
+        lines += [
+            "No extensions are registered in the base runtime; agent- and extension-kind capabilities "
+            "are listed under Plugins above.",
+            "",
+        ]
         return lines
     lines += ["| Capability | What it does | Docs | Source |", "|---|---|---|---|"]
-    for agent in sorted(agents, key=lambda a: a["name"]):
-        lines.append(
-            f"| {mdx_code_cell(agent['name'])} | {mdx_table_cell(agent.get('description', ''))} | "
-            f"[Agents]({DOC_AGENTS}) | — |"
-        )
     for ext in sorted(extensions, key=lambda e: e["name"]):
         label = f"{_titleize(ext['name'])} ({ext['kind']})"
         lines.append(f"| {mdx_code_cell(ext['name'])} | {mdx_table_cell(label)} | [Extensions]({DOC_EXTENSIONS}) | — |")
@@ -196,15 +193,13 @@ def render_agents_extensions(agents: list[dict], extensions: list[dict]) -> list
     return lines
 
 
-def render(
-    openapi: dict, listings: list[dict], settings_groups: list[dict], agents: list[dict], extensions: list[dict]
-) -> str:
+def render(openapi: dict, listings: list[dict], settings_groups: list[dict], extensions: list[dict]) -> str:
     """Render the full capability-map page as MDX."""
     lines = [
         "---",
         'title: "Capability map"',
         'description: "A code-anchored index of every platform capability — HTTP API operations, '
-        "listed plugins, settings groups, and agents & extensions — each linked to its docs page and "
+        "listed plugins, settings groups, and extensions — each linked to its docs page and "
         'its source in the public monorepo."',
         'icon: "compass"',
         "---",
@@ -214,13 +209,13 @@ def render(
         "Every capability the platform exposes, one row apiece, linked to its documentation "
         "and its source. Feature areas are fixed; rows are derived from machine-readable "
         "sources (the generated OpenAPI, the plugin registry, the settings registry, and the "
-        "agent/extension registrations), never authored by hand.",
+        "extension registrations), never authored by hand.",
         "",
     ]
     lines += render_http_api(openapi)
     lines += render_plugins(listings)
     lines += render_settings(settings_groups)
-    lines += render_agents_extensions(agents, extensions)
+    lines += render_extensions(extensions)
     return "\n".join(lines) + "\n"
 
 
@@ -254,29 +249,24 @@ def load_settings_groups() -> list[dict]:
     return [{"name": info.name, "module": info.module} for info in registered_settings()]
 
 
-def load_agents_extensions() -> tuple[list[dict], list[dict]]:
-    """The registered agents/extensions from the live process app.
+def load_extensions() -> list[dict]:
+    """The registered extensions from the live process app.
 
     A bare regen env with no skeleton on the path has no registry to read, so the
     area renders empty (the ImportError below is the ONLY silenced condition).
     Otherwise the app is built and its live registries are read verbatim: a
-    skeleton-present env with nothing registered returns ``([], [])`` naturally
-    (both facets empty), and ANY failure reaching the app or a facet is a LOUD
+    skeleton-present env with nothing registered returns ``[]`` naturally
+    (the facet empty), and ANY failure reaching the app or the facet is a LOUD
     ``MapError`` naming it — never a silently-empty area.
     """
     try:
         from tai42_skeleton.app import instance
     except ImportError:
-        return [], []
+        return []
     try:
-        app = instance.app
-        agents = [
-            {"name": name, "description": agent.tool_description} for name, agent in app.agents.all_agents().items()
-        ]
-        extensions = list(app.extensions.available_extensions())
+        return list(instance.app.extensions.available_extensions())
     except Exception as exc:
-        raise MapError(f"agents/extensions registry unavailable from the skeleton app: {exc}") from exc
-    return agents, extensions
+        raise MapError(f"extensions registry unavailable from the skeleton app: {exc}") from exc
 
 
 def update_nav() -> None:
@@ -313,8 +303,8 @@ def main() -> int:
         openapi = load_openapi()
         listings = load_registry()
         settings_groups = load_settings_groups()
-        agents, extensions = load_agents_extensions()
-        page = render(openapi, listings, settings_groups, agents, extensions)
+        extensions = load_extensions()
+        page = render(openapi, listings, settings_groups, extensions)
     except MapError as exc:
         print(f"gen_capability_map: {exc}", file=sys.stderr)
         return 1
