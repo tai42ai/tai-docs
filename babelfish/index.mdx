@@ -212,6 +212,11 @@ with the node and the slot named, for example
 `stored id 'jq/fetch' at node 'fetch' expr is not a stored template`. The same checks run on
 a preset, hook or schedule over the flow.
 
+The flow preset write and `validate_flow` also judge every call against the tool registry:
+each tool a node, a holder or an inline On Error names must be registered, and a call whose
+expression is a single object literal must fit the tool's input schema. See
+[Calls the registry judges](#calls-the-registry-judges) for the issue codes.
+
 In autopilot a node awaits a tool that does not declare `tai42/pauses` inside the node;
 the run pauses only at a declared pausing tool or a holder. A node keeps the pause — its
 tool call becomes a pause the run resumes from — when its own tool can pause (a flow call,
@@ -244,6 +249,15 @@ platform's waiting retention and take the flow's finished retention at the run's
 ```json
 {"config": {"entry_points": ["fetch"], "checkpoint_retention": {"waiting_minutes": 10, "finished_minutes": 5}}}
 ```
+
+With `config.entry_points` declared, the run starts at those nodes alone, so every other
+node must be reached some other way: an edge, a conditional's branch path or `inputs`, a
+holder's ask exit (`on_ask`), an iterate body, or an On Error that names it as its Recovery.
+A node nothing reaches would never run, and the flow is refused wherever it is parsed:
+`node 'orphan' is never reached: config.entry_points is declared and no edge, branch path,
+on_ask exit or iterate body routes to it; route to it, list it in config.entry_points, or
+remove it`. With no entry points declared, every node nothing routes to becomes a start
+entry instead, so nothing is refused.
 
 In the editor the declaration is the Start node's "Checkpoint retention (this flow)" group
 (the Sub-Flow Start form carries the same group for a sub-flow). Empty inputs keep the
@@ -417,6 +431,28 @@ A schema that bounds no key set, or no schema at all, is an open contract, and t
 does not run. A preset with an [input map](/concepts/presets#input-and-output-maps) skips it as well: the flow
 runs on the map's output, which the input schema does not describe. Pass
 `input_mapped: true` to `validate_flow` for such a flow.
+
+#### Calls the registry judges
+
+When the flow is saved, and whenever `validate_flow` checks it, each call is judged against
+the registered tool it names. Every one of these is an error:
+
+- `tool_unknown`: a node, a holder, an after-reply call, or an inline On Error — on a node,
+  on a branch, or on the flow — names a tool that is not registered, for example
+  *"node 'fetch' on_error calls tool 'ghost', which is not registered"*.
+- `call_arg_required`: the call's expression is a single object literal, and with the
+  baseline `tool_kwargs` it lacks an argument the tool requires, for example *"node 'fetch'
+  calls 'search' without its required argument 'query'"*.
+- `call_arg_unknown`: the call hands the tool an argument its input schema does not admit,
+  for example *"node 'fetch' hands 'search' the argument 'page', which it does not declare"*.
+- `call_arg_reserved`: an [after-reply call on the outcome](#run-after-the-reply) carries
+  `status` itself, which the reply's outcome supplies.
+
+The arguments are judged only when the expression is a single object literal, such as
+`{query: "x"}`; an expression that computes its object is judged when the call runs. A node
+a conditional branch routes to, or a Recovery node, also receives a payload written to it
+directly, so a required argument is not judged there; an argument outside the schema still
+is. A sub-flow's calls are judged too, with each code under the sub-flow's site.
 
 ## Calling another flow: cancel, resume, start
 
@@ -627,10 +663,13 @@ mutually exclusive modes set on the node:
 
 Named release and quorum are **complementary and mutually exclusive**: named
 answers "wait for these specific producers", quorum answers "wait for any k of
-them", and setting both is rejected at validation. Each named producer must be one
-of the node's inputs after edge-merge, and its unwaited incoming edges render as
-**dashed, read-only** on the canvas so the optional producers are visible at a
-glance.
+them", and setting both is rejected at validation. Each named producer (`wait_for`)
+must be one of the node's inputs after edge-merge — its declared `inputs` plus the
+producers of its incoming edges — since any other producer could never arrive at the
+barrier. A save that names one outside them is refused with a `wait_for_not_input` error;
+declare the producer in the node's `inputs`, or add an edge from it to the node. The
+unwaited incoming edges render as **dashed, read-only** on the canvas so the optional
+producers are visible at a glance.
 
 A named producer counts as present once it produced output **somewhere in the run**
 — which is not the same as that output being delivered to your node as a trigger. If
