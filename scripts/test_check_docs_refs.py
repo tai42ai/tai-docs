@@ -271,7 +271,7 @@ _FIXTURE_COMPOSE = (
     "    image: x\n"
     "    environment:\n"
     "      <<: *tai-app-env\n"
-    '      SANDBOX_DOCKER_READINESS_PROBE_ENABLED: "1"\n'
+    "      SANDBOX_DOCKER_NETFILTER_IMAGE: docker:dind-rootless\n"
 )
 _FIXTURE_ENV = (
     "# comment\nSANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\nSANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\n"
@@ -287,7 +287,7 @@ _FIXTURE_NAMESPACES = BundledEnvNamespaces(
 _MATCHING_ROWS = [
     ("tai42-backend-arq", "ARQ_REDIS_URL", "redis://redis:6379/0"),
     ("tai42-sandbox-docker", "SANDBOX_DOCKER_HOST", "tcp://sandbox-engine:2376"),
-    ("tai42-sandbox-docker", "SANDBOX_DOCKER_READINESS_PROBE_ENABLED", "1"),
+    ("tai42-sandbox-docker", "SANDBOX_DOCKER_NETFILTER_IMAGE", "docker:dind-rootless"),
     ("tai42-sandbox-local", "SANDBOX_LOCAL_ROOT", "/var/lib/tai-sandbox-local"),
 ]
 
@@ -314,7 +314,7 @@ def test_compose_env_presets_merges_anchor_and_services() -> None:
         "ARQ_REDIS_URL": "redis://redis:6379/0",
         "ARQ_QUEUE": "default",
         # From serve's own environment block, merged over the anchor.
-        "SANDBOX_DOCKER_READINESS_PROBE_ENABLED": "1",
+        "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:dind-rootless",
     }
     print("  compose env presets: anchor + service env merged, valueless keys left out")
 
@@ -349,7 +349,7 @@ def test_env_example_parse_skips_comments() -> None:
 
 def test_bundled_plugin_env_matching_passes(tmp_path: Path) -> None:
     """A block matching the dist presets (env-template value winning over the anchor
-    default, plus the readiness probe from a service block) produces no problems."""
+    default, plus the netfilter image from a service block) produces no problems."""
     _write_dist_env(tmp_path, _FIXTURE_COMPOSE, _FIXTURE_ENV)
     docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
     problems, notes = _check(docs, tmp_path)
