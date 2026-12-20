@@ -348,10 +348,10 @@ def check_core_roster(
 
 
 def _parse_env_example(text: str) -> dict[str, str]:
-    """The uncommented ``KEY=value`` assignments in a compose ``.env.example``.
+    """The values a compose ``.env.example`` sets, from its uncommented ``KEY=value`` lines.
 
-    A commented line (``# ...``) sets nothing; an empty value (``KEY=``) records the
-    empty string (the operator must fill it). Values are taken verbatim.
+    A commented line (``# ...``) and an empty value (``KEY=``, left for the operator
+    to fill) set nothing. Values are taken verbatim.
     """
     values: dict[str, str] = {}
     for line in text.splitlines():
@@ -359,31 +359,35 @@ def _parse_env_example(text: str) -> dict[str, str]:
         if not stripped or stripped.startswith("#"):
             continue
         key, sep, value = stripped.partition("=")
-        if sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        if sep and value and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             values[key] = value
     return values
 
 
 def _resolve_compose_subst(value: str) -> str | None:
-    """A compose value with its ``${VAR:-default}`` / ``${VAR:?msg}`` resolved.
+    """The value a compose entry sets, its ``${VAR:-default}`` / ``${VAR:?msg}`` resolved.
 
-    ``${VAR:-default}`` yields the default (possibly empty); ``${VAR:?msg}``
-    (required, no default) yields ``None``; a literal yields itself. The YAML load
-    already stripped any surrounding quotes.
+    ``${VAR:-default}`` yields the default and a literal yields itself; ``None``
+    when the entry sets no value: a ``${VAR:?msg}`` (required, no default), an
+    empty default or an empty literal. The YAML load already stripped any
+    surrounding quotes.
     """
     subst = _COMPOSE_SUBST_RE.match(value)
-    if subst:
-        return None if subst.group("op") == ":?" else subst.group("rest")
-    return value
+    if subst is None:
+        return value or None
+    if subst.group("op") == ":?":
+        return None
+    return subst.group("rest") or None
 
 
-def _compose_env_presets(compose_text: str) -> dict[str, str | None]:
-    """Every env key the compose bundle presets and its resolved value.
+def _compose_env_presets(compose_text: str) -> dict[str, str]:
+    """Every env key the compose bundle presets to a value, and that value.
 
     The shared ``x-tai-app-env`` anchor merged with each service's own
     ``environment`` block (YAML resolves the anchor merge), each value resolved
-    through :func:`_resolve_compose_subst`. A key two services set to disagreeing
-    values is a source ambiguity and raises rather than silently picking one.
+    through :func:`_resolve_compose_subst`; a key that resolves to no value is no
+    preset. A key two services set to disagreeing values is a source ambiguity and
+    raises rather than silently picking one.
     """
     data = yaml.safe_load(compose_text)
     env_blocks: list[dict] = []
@@ -401,7 +405,8 @@ def _compose_env_presets(compose_text: str) -> dict[str, str | None]:
             if key in raw and raw[key] != text:
                 raise RuntimeError(f"{COMPOSE_REL}: {key} is preset to conflicting values {raw[key]!r} and {text!r}")
             raw[key] = text
-    return {key: _resolve_compose_subst(text) for key, text in raw.items()}
+    resolved = {key: _resolve_compose_subst(text) for key, text in raw.items()}
+    return {key: value for key, value in resolved.items() if value is not None}
 
 
 def _console_script_names() -> set[str]:
@@ -450,23 +455,22 @@ def _load_bundled_namespaces(requirements: Path) -> BundledEnvNamespaces:
     return _plugin_settings.bundled_env_namespaces({info.top_level for info in bundled_plugins})
 
 
-def _bundled_plugin_env_expected(
-    compose_text: str, env_text: str, namespaces: BundledEnvNamespaces
-) -> dict[str, str | None]:
+def _bundled_plugin_env_expected(compose_text: str, env_text: str, namespaces: BundledEnvNamespaces) -> dict[str, str]:
     """The bundle-preset variables in a bundled plugin's env namespace.
 
     Mapped to the value the bundle ships: the ``.env.example`` value when the
     template sets the variable, else the compose preset (anchor or a service's
-    ``environment`` block).
+    ``environment`` block). A variable left for the operator to set (unset or
+    empty in the template, required or empty in compose) ships no value, so it
+    is no preset.
     """
     compose_presets = _compose_env_presets(compose_text)
     env_example = _parse_env_example(env_text)
-    expected: dict[str, str | None] = {}
-    for key in set(compose_presets) | set(env_example):
-        if not namespaces.owns(key):
-            continue
-        expected[key] = env_example[key] if key in env_example else compose_presets.get(key)
-    return expected
+    return {
+        key: env_example[key] if key in env_example else compose_presets[key]
+        for key in set(compose_presets) | set(env_example)
+        if namespaces.owns(key)
+    }
 
 
 def _bundled_plugin_env_block(docs: list[tuple[str, str]]) -> tuple[str, int, list[tuple[str, str, str]]] | None:
@@ -487,7 +491,7 @@ def _bundled_plugin_env_block(docs: list[tuple[str, str]]) -> tuple[str, int, li
 
 def _compare_bundled_env_block(
     block: tuple[str, int, list[tuple[str, str, str]]],
-    expected: dict[str, str | None],
+    expected: dict[str, str],
 ) -> list[str]:
     """The mismatches between a docs bundled-plugin-env block and the expected set.
 
@@ -502,7 +506,8 @@ def _compare_bundled_env_block(
     extra = set(documented) - set(expected)
     if extra:
         problems.append(
-            f"{rel}:{lineno}: bundled-plugin-env block names variable(s) that are not bundled-plugin presets: "
+            f"{rel}:{lineno}: bundled-plugin-env block names variable(s) the bundle presets no value for "
+            f"(outside every bundled plugin's namespace, or left for the operator to set): "
             f"{', '.join(sorted(extra))}"
         )
     missing = set(expected) - set(documented)

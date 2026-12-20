@@ -12,7 +12,9 @@ Guarantees asserted:
    real repo passes.
 2. A fabricated ``tai42-bogus`` distribution fails, naming its ``file:line``.
 3. A bundled-plugin-env value that differs from the dist preset fails, and the
-   block must name exactly the tracked bundled-plugin variables.
+   block must name exactly the tracked bundled-plugin variables; a variable the
+   bundle leaves for the operator to set (empty or required) ships no value and
+   has no row.
 4. The current committed tree passes (no reference drift).
 """
 
@@ -296,20 +298,25 @@ def _check(docs: list[tuple[str, str]], tmp_path: Path) -> tuple[list[str], list
 
 
 def test_compose_env_presets_merges_anchor_and_services() -> None:
-    """The preset reader resolves a literal, a ``${VAR:-default}``, and a
-    ``${VAR:?msg}`` (required, no default) to ``None``, and merges each service's
-    own ``environment`` block over the shared anchor."""
+    """The preset reader resolves a literal and a ``${VAR:-default}``, leaves out a
+    key that sets no value (``${VAR:?msg}``, an empty default, an empty literal), and
+    merges each service's own ``environment`` block over the shared anchor."""
     presets = check_docs_refs._compose_env_presets(
         _FIXTURE_COMPOSE.replace(
-            "  SANDBOX_LOCAL_ROOT:", '  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it}"\n  SANDBOX_LOCAL_ROOT:'
+            "  SANDBOX_LOCAL_ROOT:",
+            '  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it}"\n'
+            '  ARQ_QUEUE: "${ARQ_QUEUE:-default}"\n'
+            '  ARQ_EMPTY: ""\n'
+            "  SANDBOX_LOCAL_ROOT:",
         )
     )
-    assert presets["ARQ_REDIS_URL"] == "redis://redis:6379/0"
-    assert presets["SANDBOX_DOCKER_HOST"] == ""
-    assert presets["POSTGRES_PASSWORD"] is None
-    # From serve's own environment block, merged over the anchor.
-    assert presets["SANDBOX_DOCKER_READINESS_PROBE_ENABLED"] == "1"
-    print("  compose env presets: anchor + service env merged, substitutions resolved")
+    assert presets == {
+        "ARQ_REDIS_URL": "redis://redis:6379/0",
+        "ARQ_QUEUE": "default",
+        # From serve's own environment block, merged over the anchor.
+        "SANDBOX_DOCKER_READINESS_PROBE_ENABLED": "1",
+    }
+    print("  compose env presets: anchor + service env merged, valueless keys left out")
 
 
 def test_compose_env_presets_conflicting_service_values_raise() -> None:
@@ -333,10 +340,11 @@ def test_compose_env_presets_conflicting_service_values_raise() -> None:
 
 
 def test_env_example_parse_skips_comments() -> None:
-    """The env-template parse records uncommented ``KEY=value`` and skips comments."""
+    """The env-template parse records uncommented ``KEY=value`` and skips comments and
+    empty values."""
     values = check_docs_refs._parse_env_example("# skip me\nSANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\nEMPTY=\n")
-    assert values == {"SANDBOX_LOCAL_ROOT": "/var/lib/tai-sandbox-local", "EMPTY": ""}
-    print("  env template: comments skipped, empty value kept")
+    assert values == {"SANDBOX_LOCAL_ROOT": "/var/lib/tai-sandbox-local"}
+    print("  env template: comments and empty values skipped")
 
 
 def test_bundled_plugin_env_matching_passes(tmp_path: Path) -> None:
@@ -392,8 +400,70 @@ def test_bundled_plugin_env_extra_var_flagged(tmp_path: Path) -> None:
     rows = [*_MATCHING_ROWS, ("tai42-mystery", "MYSTERY_VAR", "x")]
     docs = [("self-hosted/index.mdx", _bundled_env_doc(rows))]
     problems, _ = _check(docs, tmp_path)
-    assert any("not bundled-plugin presets" in p and "MYSTERY_VAR" in p for p in problems), problems
+    assert any("presets no value for" in p and "MYSTERY_VAR" in p for p in problems), problems
     print("  bundled-plugin-env extra var: flagged")
+
+
+_REQUIRED_HOST_COMPOSE = _FIXTURE_COMPOSE.replace(
+    '"${SANDBOX_DOCKER_HOST:-}"', '"${SANDBOX_DOCKER_HOST:?set SANDBOX_DOCKER_HOST}"'
+)
+_EMPTY_HOST_ENV = _FIXTURE_ENV.replace("SANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\n", "SANDBOX_DOCKER_HOST=\n")
+_ROWS_WITHOUT_HOST = [row for row in _MATCHING_ROWS if row[1] != "SANDBOX_DOCKER_HOST"]
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [_FIXTURE_COMPOSE, _REQUIRED_HOST_COMPOSE],
+    ids=["empty-default", "required"],
+)
+def test_bundled_plugin_env_operator_set_var_is_no_preset(tmp_path: Path, compose: str) -> None:
+    """A bundled-namespace variable the bundle leaves for the operator (empty in the
+    env template, and an empty default or required in compose) ships no value: the
+    block passes without its row."""
+    _write_dist_env(tmp_path, compose, _EMPTY_HOST_ENV)
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(_ROWS_WITHOUT_HOST))]
+    problems, _ = _check(docs, tmp_path)
+    assert problems == [], problems
+    print("  bundled-plugin-env operator-set var: no preset, passes without its row")
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [_FIXTURE_COMPOSE, _REQUIRED_HOST_COMPOSE],
+    ids=["empty-default", "required"],
+)
+def test_bundled_plugin_env_operator_set_var_row_flagged(tmp_path: Path, compose: str) -> None:
+    """A row for a variable the bundle ships no value for is flagged, naming it."""
+    _write_dist_env(tmp_path, compose, _EMPTY_HOST_ENV)
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
+    problems, _ = _check(docs, tmp_path)
+    assert len(problems) == 1, problems
+    assert "presets no value for" in problems[0], problems[0]
+    assert "SANDBOX_DOCKER_HOST" in problems[0], problems[0]
+    print("  bundled-plugin-env operator-set var row: flagged")
+
+
+def test_bundled_plugin_env_required_var_set_by_template_matches(tmp_path: Path) -> None:
+    """A required compose variable the env template sets ships the template's value."""
+    _write_dist_env(tmp_path, _REQUIRED_HOST_COMPOSE, _FIXTURE_ENV)
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
+    problems, _ = _check(docs, tmp_path)
+    assert problems == [], problems
+    print("  bundled-plugin-env required var set by template: matches")
+
+
+def test_bundled_plugin_env_empty_template_value_falls_back_to_compose_default(tmp_path: Path) -> None:
+    """An empty env-template value sets nothing, so a ``${VAR:-default}`` ships its default."""
+    compose = _FIXTURE_COMPOSE.replace('"${SANDBOX_DOCKER_HOST:-}"', '"${SANDBOX_DOCKER_HOST:-tcp://fallback:2376}"')
+    _write_dist_env(tmp_path, compose, _EMPTY_HOST_ENV)
+    rows = [
+        (pkg, var, "tcp://fallback:2376" if var == "SANDBOX_DOCKER_HOST" else value)
+        for pkg, var, value in _MATCHING_ROWS
+    ]
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(rows))]
+    problems, _ = _check(docs, tmp_path)
+    assert problems == [], problems
+    print("  bundled-plugin-env empty template value: compose default ships")
 
 
 def test_bundled_plugin_env_absent_dist_notes(tmp_path: Path) -> None:
