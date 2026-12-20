@@ -1,8 +1,98 @@
 ---
-title: "Author an agent kind"
-description: "Build the engine a session runs on, as a plugin item of kind agent-kind."
+title: "Author an agent"
+description: "Write an agent template, validate it, create it, open a session on it and save a new version; or build an agent kind, the engine a session runs on."
 icon: "robot"
 ---
+
+An agent is an [agent template](/concepts/sessions#the-agent-template): a versioned document
+that says what a [session](/concepts/sessions) is made of — the kind that runs it, its
+instructions, its tools, its skills. This guide writes one, checks it, creates it, opens a
+session on it and saves a second version. It uses a kind that is already on; switching a kind on
+is in [Use the ready-made agents](/guides/use-the-ready-made-agents), and `tai agents kinds`
+lists the kinds that are on. Building a kind of your own is [Build an agent kind](#build-an-agent-kind).
+
+## Write its body
+
+A template is one JSON document. `kind` and `instructions` are required; every other field is
+optional and listed in [the agent template](/concepts/sessions#the-agent-template).
+
+```json reviewer.json
+{
+  "name": "reviewer",
+  "kind": "claude_code",
+  "instructions": "Review the code in the workspace and list the risks you find, most serious first.",
+  "keep_running": false
+}
+```
+
+`instructions` is the agent file, written into the session's workspace when the session is
+built. `tools` left out gives the session the deployment's default tools, which
+`tai agents defaults` shows.
+
+## Validate it
+
+```bash
+tai agents validate --body-file reviewer.json
+```
+
+The draft is checked as a create checks it, and nothing is written: the kind must be on (`kind
+<kind> is not registered`), each literal name in `tools` must name a tool (`unknown tool
+<name>`; a trailing-`*` pattern may match nothing), `network` must be within the deployment's
+ceiling, each stored folder's name must be one path segment and appear once, and
+`kind_settings` must pass the kind's own schema. A draft that passes answers `{"valid": true}`.
+The route is `POST /api/agents/validate`; the document's `name` is not checked there.
+
+## Create it
+
+```bash
+tai agents create --body-file reviewer.json
+```
+
+This writes version 1, owned by you and private until you share it, and prints the template.
+The route is `POST /api/agents`. A name already in use is refused with `409 agent <name> already
+exists`, and a create past your templates limit with `429 you have <n> agents; the limit is <m>.`
+
+## Open a session on it
+
+<Steps>
+  <Step title="Open the session">
+    ```bash
+    tai session open reviewer        # prints the session id
+    ```
+
+    The session is built from the template's active version, or the one `--version` names.
+  </Step>
+  <Step title="Send an input and follow the turn">
+    ```bash
+    tai session input <id> "Review the files under src/."
+    tai session attach <id>
+    ```
+  </Step>
+</Steps>
+
+## Save a new version
+
+A new version is the whole document again. Start from the body of the version you have:
+
+```bash
+tai agents get-version reviewer 1 --json
+```
+
+Copy its `body` into `reviewer.json`, change what you want — the instructions, the tools, the
+skills — and save it:
+
+```bash
+tai agents save-version reviewer --body-file reviewer.json
+```
+
+The new version passes the same checks as a create and becomes the active one. The document's
+`name` may be left out; one that differs from the agent named is refused. The route is
+`POST /api/agents/{name}/versions`. A session already open stays on the version it was opened
+on until its owner moves it, with `tai session agent-version <id>`. `tai agents versions
+reviewer` lists the versions, and `tai agents rollback reviewer 1` makes an older one active
+again.
+
+## Build an agent kind
 
 Build an [agent kind](/concepts/agents#agent-kinds) — the engine a
 [session](/concepts/sessions) runs on — package it as a plugin item, and install it.
@@ -14,7 +104,7 @@ turn, and bringing it down. A person never calls the kind directly: they make an
 [agent template](/concepts/sessions#the-agent-template) of the kind and open a session
 from it.
 
-## Implement the protocol
+### Implement the protocol
 
 The kind declares what it is through read-only properties, and does its work through
 methods that each receive the session's `SessionRuntime` (`rt`).
@@ -43,7 +133,7 @@ methods that each receive the session's `SessionRuntime` (`rt`).
 Every member's exact signature and contract is in the
 [`tai42_contract.agent_kinds` reference](/reference/python-sdk/contract-agent-kinds).
 
-## Register it on import
+### Register it on import
 
 The module the item names registers one instance of the kind when it is imported:
 
@@ -55,7 +145,7 @@ from myplugin.kind.engine import MyKind
 tai42_app.agent_kinds.register(MyKind())
 ```
 
-## Declare the item
+### Declare the item
 
 A kind is a plugin item. Its `tai-plugin.yml`, packaged in the same top-level package as
 the kind's class, provides one item of kind `agent-kind` whose `name` is the kind's
@@ -81,7 +171,7 @@ that differs from the item's own, a setting named in two of `credential_settings
 `connections_setting` and `signin_fallback_setting`, a `skills_path` outside
 `/workspace`, and a name another kind already holds.
 
-## Install and use it
+### Install and use it
 
 <Steps>
   <Step title="Install the plugin">
@@ -104,7 +194,9 @@ that differs from the item's own, a setting named in two of `credential_settings
 
 ## See also
 
-- [Agents](/concepts/agents) — templates and the agent kinds that run them.
-- [Sessions](/concepts/sessions) — the session a kind runs in.
-- [Use the ready-made agents](/guides/use-the-ready-made-agents) — the shipped `claude_code` kind.
+- [Agents](/concepts/agents) — the two kinds of run, templates and the agent kinds that run them.
+- [Sessions](/concepts/sessions) — the template's fields, sessions and what a kind is.
+- [Use the ready-made agents](/guides/use-the-ready-made-agents) — switch the shipped Claude Code kind on.
+- [The versioning spine](/concepts/versioning-spine) — the store a template's versions live in.
+- [CLI reference](/reference/cli) — the `tai agents` and `tai session` commands.
 - [Python SDK reference](/reference/python-sdk/contract-agent-kinds) — the `AgentKind` surface.

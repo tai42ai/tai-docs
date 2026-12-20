@@ -1,0 +1,150 @@
+---
+title: "Call a model"
+description: "Call a model with a prompt and tools, save the call as a preset, keep a conversation on a thread, and answer a conversation route with it."
+icon: "message"
+---
+
+A model call is one call and its answer: a prompt, the tools you name, and an answer, with a
+conversation it remembers where you name a `thread`. This guide walks it from the command line;
+what it is and every field it takes are on [Agents](/concepts/agents#the-model-call). A call
+needs the server up (`tai serve`) with a model configured for the deployment.
+
+## Call it
+
+<Steps>
+  <Step title="Ask a question">
+    ```bash
+    tai model call "What is the capital of Portugal?"
+    ```
+
+    The command prints the answer. `--instructions` gives the system prompt, inline or
+    `@file`; `--json` prints the whole result, `{run_id, answer, usage}`.
+  </Step>
+  <Step title="Give it tools">
+    ```bash
+    tai model call "What is the current time in UTC?" --tool current_time_info
+    ```
+
+    Each `--tool` is a tool name or a trailing-`*` pattern. The model can call only the tools
+    you name, and only those you may call yourself; with no `--tool` it has none.
+  </Step>
+  <Step title="Ask for a structured answer">
+    ```bash
+    tai model call "Name three primary colours." --response-format @colours.json
+    ```
+
+    `colours.json` is a JSON Schema with a top-level `title`; the answer is the validated
+    object, printed as JSON.
+  </Step>
+</Steps>
+
+`tai model call` stands for `POST /api/model-call`. The text is `input.text`, `--attach` an
+entry of `input.attachments` and `--unseen` `input.unseen`; `--tool` is an entry of `tools`,
+`--instructions` the inline `{"content": …}` of `instructions`, and `--system-content` and
+`--user-content` are `system_content_kwargs` and `user_content_kwargs`. Every other flag that sets
+a field is the field of its name, and `--stream` and `--json` set none. `--input-file` takes the
+whole request body as JSON, by the field names, and each flag given replaces its field there. See
+the [CLI reference](/reference/cli/model).
+
+## Read the stream
+
+```bash
+tai model call "Explain what a checksum is, in two sentences." --stream
+```
+
+`--stream` prints each event as it comes: the model's thinking where its provider streams it,
+the answer as it is written, each tool call and its result, and the usage; the last frame is the
+result, or the error. With `--json` as well, it prints each event as a JSON line. Without
+`--stream` the command reads the same stream and prints only the answer. `Ctrl-C` leaves the
+stream and ends the run.
+
+A program reads the same events from the route with `Accept: text/event-stream`.
+
+## Show it an image
+
+```bash
+tai model call "What does this chart show?" --attach https://example.com/chart.png
+```
+
+An `--attach` that is an `http` or `https` URL is handed to the model's provider, which fetches
+it; the platform never does. Ollama takes an image as its bytes alone, so a call on it refuses a
+URL: give the image as a file or a `data:` URI. An `--attach` that is a file path is uploaded
+first through `POST /api/media`, an image or a document. The text is optional once an attachment
+is given.
+
+Where `--unseen` hands the call the lines of a conversation the model has not seen, an
+`assistant` line's files are named in its text and their content is not sent, so a picture the
+model should see goes on a `user` line or in `attachments`.
+
+## Keep a conversation on a thread
+
+```bash
+tai model call "My favourite number is 7." --thread notes
+tai model call "What is my favourite number?" --thread notes
+```
+
+The second call reads the first: a `thread` is the call's memory, which each call on it continues
+and adds to, on any worker. The name is yours alone: another principal who names `notes` holds
+another thread. A call may change its instructions, its model or its tools and keep the
+conversation. `--checkpoint <id>` goes on from an earlier point of the thread instead of its
+latest. Calls on one thread run one after the other: a second call waits for the one running.
+
+A tool the model calls may ask a person a question. Asked to wait, the question is answered
+inside the call; asked to come back later, it pauses the run, and the command prints the pause
+as JSON and exits zero. The run goes on when the question is answered. A call made from flags
+names no `subject`, and the route has no delivery address, so the run's end reaches only a
+resumer that waits for it; with none, the end is dropped. A body given with `--input-file` that
+names a `subject` keeps the end there as an outcome ([A pause](/concepts/agents#a-pause)).
+
+## Save a call as a preset
+
+A saved model call is a [preset](/guides/create-and-version-a-preset) whose base tool is
+`model_call`: it bakes the fields you fix, and its callers give the rest, `input` at least.
+
+```bash
+tai presets create time-helper --base-tool model_call \
+  --description 'Answer questions about dates and times.' \
+  --kwargs '{"instructions":{"content":"Answer briefly, in UTC."},"tools":["current_time_info"]}'
+```
+
+In the Studio, **Create preset** on the [Presets](/studio/presets) screen does the same over the
+base tool `model_call`.
+
+<Frame caption="The create-preset dialog authoring a saved model call: its instructions, tools and step bound as the fixed kwargs.">
+  <img className="block dark:hidden" src="/images/studio/preset-model-call-light.png" alt="The create-preset dialog over the base tool model_call, with instructions, tools and a step bound as its fixed kwargs." />
+  <img className="hidden dark:block" src="/images/studio/preset-model-call-dark.png" alt="The create-preset dialog over the base tool model_call, with instructions, tools and a step bound as its fixed kwargs." />
+</Frame>
+
+The preset is a tool of its own name, which a person, a flow, a schedule or a model runs:
+
+```bash
+tai tools run time-helper --kwargs '{"input":{"text":"What day of the week is it?"}}'
+```
+
+It versions, tags, shares and rolls back as every preset does. A preset that bakes `thread` gives
+every caller one memory to continue, each principal their own.
+
+## Answer a conversation route
+
+A [conversation route](/reference/conversation-bridge) whose target is `model_call`, or a saved
+model call, answers each message through a model call with no program written: the turn hands it
+the message's text, its media, and the lines of the conversation it has not seen, and sets
+`thread` to the route's thread, so each address has its own memory.
+
+The media it hands over are the files the platform holds and an image by its URL. A message with
+any other file or a link ends the turn as an error that names it; a `start_expr` can leave it out.
+
+```bash
+tai conversations create chat-line \
+  --door channel:web --identity assistant --runs-as <key> \
+  --target-kind tool --target-name time-helper
+```
+
+The run's answer is the reply. A saved model call whose tools include `ask` needs a route that
+declares both `--reply-expr` and `--resume-expr`, so a question to the caller has a way back.
+
+## See also
+
+- [Agents](/concepts/agents) — the model call and an agent in a session.
+- [Presets](/concepts/presets) — what a saved model call is built on.
+- [CLI reference](/reference/cli/model) — every flag of `tai model call`.
