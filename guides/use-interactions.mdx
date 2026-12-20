@@ -31,7 +31,8 @@ An agent or tool that has `ask` in scope can now pause and ask.
 
 ## Ask a question
 
-`ask(question, answer_format=...)` is called from inside a tool or agent run.
+`ask(question, answer_format=...)` is called from inside a tool run, a model call's tool calls and an
+agent session's through the MCP edge included.
 It records the question, blocks the caller, and returns an `AskAnswer` once a
 person responds (or raises on timeout): `answer` is the typed answer below, beside
 `reply_to` and `params` (see [Block or park](#block-or-park-sync-and-async)). One question declares one **answer
@@ -158,6 +159,31 @@ marker to its own branch and its siblings' answers ride the same resume; an
 `on_expiry="kill"` ask that lapses instead tears the whole fan-out down. Nothing
 resumes the run part-way — a partial set of answers buys no progress.
 
+### A model call pauses too
+
+Async parking is not limited to one kind of run. Where a [model call](/concepts/agents)'s
+tool raises `mode="async"` (or `to="caller"`, or a tool it calls pauses), the model call
+pauses whole and goes on from where it stood when the answer or expiry comes, on any
+worker. A `mode="sync"` ask waits inside the call instead.
+
+A model call can pause only where its thread's checkpoint store survives a restart
+(`redis` or `postgres`) and its **pause index** has a Redis: configure it with
+`TAI_MODEL_CALL_REDIS_URL` (or fall back to the shared `TAI_DEFAULT_REDIS_URL`). With
+neither, an async ask is refused with
+`async ask requires a resuming driver (no resume_continuation_tool is bound)` — an error
+the model reads — and nothing is stored.
+
+The calls of one model step all run to their end first; the run then pauses once for
+every question they raised and resumes once, when the last is answered — answers and
+expiries in any order.
+
+The end of a paused run goes to the run that resumed it where that run waits for it,
+else to its delivery address: a model call reached over a
+[conversation route](/reference/conversation-bridge) posts its late answer back into the
+originating conversation, so a person who asked hours ago sees it land where they are
+talking. Inside a [session](/concepts/sessions#asks-inside-a-session)'s call nothing
+pauses: every ask is the session's and waits for the owner's answer.
+
 ### A parked turn over a chat channel
 
 A parked **tool** turn (a preset or any other tool target) reached over a chat channel
@@ -184,7 +210,11 @@ last write (7 days by default) on both durable providers, `redis` and `postgres`
 Choose an `expiry_at` inside that window: a park
 whose deadline lies beyond the retention horizon could lose its checkpoint
 before the answer or expiry arrives, and the run refuses it loudly when it suspends
-rather than parking a run its own storage would later strand. An ask with no
+rather than parking a run its own storage would later strand. A
+[model call](/concepts/agents) asks for one more margin: the platform may still deliver an
+answer or expiry up to `INTERACTIONS_IDLE_TTL_SECONDS` (1 day by default) after the deadline,
+so an ask that pauses a model call must leave that much of the retention free (with the
+defaults, within 6 days); past it, the call ends failed. An ask with no
 `expiry_at` at all is rejected too — a deadline that cannot be proven durable is
 never parked.
 
@@ -248,8 +278,7 @@ array of the same objects. Inside a session the builtin `ask` tool's question is
   <img className="hidden dark:block" src="/images/studio/scoped-interactions-dark.png" alt="The Studio Interactions inbox rendering a question together with its attached images and links." />
 </Frame>
 
-Media renders in the Studio inbox only — it is **not forwarded to a channel**
-delivery, which carries the question text. See
+Media renders in the Studio inbox and rides a question's channel delivery too. See
 [Media on a question](/concepts/interactions#media-on-a-question) for the accepted
 url forms, the caps, and the privacy note.
 
@@ -652,14 +681,16 @@ The hard requirements, stated to what actually enforces them:
    `confirm_action`, `reconcile_confirmations`, `request_confirmation` AND the
    un-preset composed `request_confirmation_ask_external`. Agents are given the
    pinned PRESET and nothing else. Nothing refuses these names, so rule 1 is the backstop:
-   an agent's session may itself call only the tools its template's `tools` selects. List
-   them by name, in `TAI_AGENTS_DEFAULT_TOOLS` as well: a pattern (`confirm*`) or
-   `all-readable` selects these names too. The list does not bound what a listed tool
-   does, so leave out every tool that passes the test above. Two kinds do: the platform's
-   own tools that write to a feature named above (`create_agent`, `open_session`,
-   `session_input` and the like), and a tool with a parameter that takes a tool's name
-   (`next_tool_name` on a `<tool>_chain` branch, `reaction_tool` on `ask`;
-   `tai tools schema <name>` shows the parameters).
+   - **A model call** takes the tools its `tools` and `presets` name, from the caller or
+     baked into a saved model call.
+   - **An agent session** may itself call only the tools its template's `tools`
+     selects. List them by name, in `TAI_AGENTS_DEFAULT_TOOLS` as well: a pattern
+     (`confirm*`) or `all-readable` selects these names too. The list does not bound what a
+     listed tool does, so leave out every tool that passes the test above. Two kinds do:
+     the platform's own tools that write to a feature named above (`create_agent`,
+     `open_session`, `session_input` and the like), and a tool with a parameter that takes a
+     tool's name (`next_tool_name` on a `<tool>_chain` branch, `tools` on
+     `model_call`, `reaction_tool` on `ask`; `tai tools schema <name>` shows the parameters).
      Where a parameter is an open object, read the tool's docs. A preset that bakes the
      choice takes it out of the caller's hands.
 4. **Treat tickets as secret.** The bridge secret is required in addition to the

@@ -4,8 +4,8 @@
 The data source is the settings registry the ``GET /api/config/settings-schema``
 route reports and that ``tai config lint`` validates offline: importing the API
 surface with :func:`load_api_routes` registers every kit + skeleton settings class,
-importing the descriptor modules of every installed first-party plugin
-:func:`reference_plugins` selects (see ``_plugin_settings``) registers the plugin groups, and one synthesized
+importing every installed first-party plugin's descriptor modules (see
+``_plugin_settings``) registers the plugin groups, and one synthesized
 placeholder group stands in for the per-named-database Postgres settings.
 :func:`registered_settings` then yields each group with its field metadata. This
 runs entirely OFFLINE with no server, no manifest, and no auth — matching the
@@ -55,7 +55,7 @@ try:
     from tai42_kit.settings import registered_settings
     from tai42_skeleton.app.route_registry import load_api_routes
 
-    from _plugin_settings import PluginInfo, _all_settings_subclasses, discover_plugins, import_plugin_settings
+    from _plugin_settings import _all_settings_subclasses, discover_plugins, import_plugin_settings
     from mdx_escape import mdx_code_cell, mdx_code_span, mdx_table_cell
 except ImportError as exc:  # pragma: no cover - environment guard
     print(
@@ -140,25 +140,15 @@ def _register_database_group() -> type[PostgresConnectionSettings]:
     return DatabaseConnection
 
 
-# The tai42-agents package does not import against the current contract, so its settings
-# groups are not part of the reference.
-_UNREFERENCED_PLUGINS = frozenset({"tai42-agents"})
-
-
-def reference_plugins(plugins: Mapping[str, PluginInfo]) -> list[PluginInfo]:
-    """The discovered plugins whose settings the reference reads, in distribution-name order."""
-    return [plugins[name] for name in sorted(plugins) if name not in _UNREFERENCED_PLUGINS]
-
-
 def load_groups() -> list[dict]:
     """Every registered settings group with its field metadata, offline.
 
     Importing the API surface registers the kit + skeleton settings classes;
-    importing the descriptor modules of every plugin :func:`reference_plugins` selects
+    importing every installed first-party plugin's descriptor modules
     (``provides[].module``, the modules a live deployment imports) registers the
     plugin groups; and a prefixed subclass registers the per-named-database group.
     The assembled set equals the set ``GET /api/config/settings-schema`` reports
-    for a deployment that has those plugins loaded PLUS the synthesized
+    for a deployment that has every first-party plugin loaded PLUS the synthesized
     placeholder per-named-database group — without booting a server. Each field is
     dumped to the plain metadata mapping the route emits (``name``, ``env_var``,
     ``type``, ``default``, ``required``, ``secret``, ``description``,
@@ -168,7 +158,7 @@ def load_groups() -> list[dict]:
     """
     load_api_routes()
     plugins = discover_plugins()
-    import_plugin_settings(reference_plugins(plugins))
+    import_plugin_settings([plugins[name] for name in sorted(plugins)])
     database_group = _register_database_group()
     database_group_qualname = f"{database_group.__module__}.{database_group.__qualname__}"
     groups: list[dict] = []
@@ -468,9 +458,7 @@ def render(groups: list[dict]) -> str:
         "</Note>",
         "",
         f"Every registered settings group and the environment variables it reads — the core "
-        f"server groups, the groups of every first-party plugin but "
-        f"{', '.join(mdx_code_span(name) for name in sorted(_UNREFERENCED_PLUGINS))} (its package does not "
-        f"import against the current contract), and the per-named-database Postgres "
+        f"server groups, every first-party plugin's groups, and the per-named-database Postgres "
         f"group — {count_noun(variables + references, 'entry', 'entries')} across "
         f"{count_noun(len(ordered), 'group', 'groups')} "
         f"({count_noun(variables, 'variable', 'variables')} and "

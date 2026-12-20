@@ -37,8 +37,8 @@ mandatory input to anyone authoring narrative content.
 - **extension** — a clip-on power that wraps or transforms a tool into a new
   variant. Not a "plugin" and not a "middleware".
 - **preset** — a versioned, named wrap of a tool.
-- **agent** — an LLM-driven capability registered alongside tools; also the
-  agent template a session is opened from.
+- **agent** — an LLM-driven engine at work in a session; also the agent template a
+  session is opened from.
 - **session** — a person's live run of an agent template, its turns run by a kind.
 - **kind** — the installed `agent-kind` plugin item that runs a session's turns.
 - **connector** — the recipe an installed plugin item ships for making a connection.

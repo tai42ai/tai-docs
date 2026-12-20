@@ -143,11 +143,43 @@ together. An `on_expiry="kill"` ask that lapses is different — it tears the wh
 fan-out down rather than resuming it. A lone async ask is the one-ask case of this
 same path.
 
-### A run parks
+### A model call pauses
 
-The resuming driver is engine-agnostic: any run that parks is a driver, and every parked
-run resumes on the answer or expiry the same way — the same stored continuation, the same
-asker identity, the same once-only resume.
+The resuming driver is engine-agnostic: any run that parks is a driver, a
+[model call](/concepts/agents) included. Where the model call is the outermost run, or
+nested in a run that is no session's:
+
+- **A question that waits.** A `mode="sync"` ask waits inside the call for its answer,
+  up to its timeout.
+- **What pauses.** An `ask` in `mode="async"`, an ask with `to="caller"`, and a tool the
+  model calls whose own run paused (a saved model call, a flow) **pause** the run: it
+  stops, its worker is free, and it goes on from where it stood when the answer comes,
+  hours later and on any worker. The calls of one model step all run to their end first;
+  the run then pauses once for every question they raised and resumes **once**, when the
+  last is answered — the same stored continuation, the same asker identity, the same
+  once-only resume as any other parked run.
+- **When a run can pause.** Only where its thread's checkpoint store survives a restart
+  (`redis` or `postgres`) and the pause index has its Redis (`TAI_MODEL_CALL_REDIS_URL`,
+  else `TAI_DEFAULT_REDIS_URL`). Otherwise an async ask is refused with
+  `async ask requires a resuming driver (no resume_continuation_tool is bound)`, an
+  error the model reads, and nothing is stored.
+- **A nested run's pause.** A tool whose own run paused keeps its own pause, and the
+  model call pauses on that call: the nested run's end comes back as the tool call's
+  result, its failure as the tool's error. The model call waits no longer than the
+  nearest of the nested question's deadline, `TAI_MODEL_CALL_CHAINED_PARK_HORIZON_CAP_HOURS`
+  (168 hours by default) and its own thread's retention.
+- **Where the answer goes.** The run's caller has gone, so the end of a paused run, its
+  answer or its failure, goes to the run that resumed it where that run waits for it;
+  else to the run's delivery address (a [conversation route](/reference/conversation-bridge)'s,
+  so a late answer lands in the conversation the person is in); else it
+  [waits on the run's subject](/concepts/asking-the-caller#waiting-outcomes) until a door
+  takes it. On a `thread` it also stands in the conversation, for the next call.
+
+Inside a [session](/concepts/sessions#asks-inside-a-session)'s call nothing pauses:
+every ask is the session's, and the asking call waits for the owner's answer whatever
+`mode` it passed.
+
+### A parked turn over a chat channel
 
 A parked **tool** turn (a preset or any other tool target) reached over a chat channel
 delivers its resumed reply back into the originating conversation thread — mapped through
@@ -184,6 +216,14 @@ resume or teardown still running inside that wait is not driven a second time. L
 back off from the same base, the wait doubling each time and never longer than
 `INTERACTIONS_IDLE_TTL_SECONDS`. The reaper interval only sets how often the reaper looks; the
 redelivery delay sets when a recorded resume or teardown is due.
+
+A model call holds its asks to a tighter deadline. The platform may still deliver an ask's
+answer or expiry up to that retention horizon after the deadline, so a
+[model call](/concepts/agents) pauses only on an ask whose deadline leaves the whole horizon
+before its checkpoint's retention runs out (with the defaults, within 6 days). An ask past
+that point cannot pause: the call ends failed, naming the question, its deadline and the
+store's horizon, nothing of the pause is kept, and its questions are withdrawn. A resume
+that finds the checkpoint gone ends the run failed.
 
 ## Answer formats
 
@@ -495,7 +535,10 @@ document) an optional `filename`:
   admits `https:`, `data:`, and same-origin sources but not `http:`, so an `http:`
   file source would be a record that could never render — it is rejected up front, not
   silently dropped. Anchors are not governed by that policy, so an `http:` link stays
-  valid.
+  valid. A reference may name the asking principal's own `POST /api/media` upload that no
+  record holds yet only where the question's channel send is
+  [recorded in a conversation thread](/concepts/notifications#what-a-notification-carries):
+  that record takes the upload. Any other question names only media the platform already holds.
 - **`caption`** — optional accessibility text: an image's alt text, a file's label, or
   a link's display label.
 - **`filename`** — optional suggested display name for a **`document`** download; it is
