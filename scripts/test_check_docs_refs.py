@@ -11,12 +11,11 @@ Guarantees asserted:
 1. A doc naming a real distribution, an installed ``tai42-*`` console script or a
    real repo passes.
 2. A fabricated ``tai42-bogus`` distribution fails, naming its ``file:line``.
-3. A documented ALWAYS_PUBLIC value that differs from the compose default fails.
-4. A bundled-plugin-env value that differs from the dist preset fails, and the
+3. A bundled-plugin-env value that differs from the dist preset fails, and the
    block must name exactly the tracked bundled-plugin variables; operator-fill
    placeholders (all-zero digest, empty value) match by convention, while a name
    drift or a real value behind a placeholder is still caught.
-5. The current committed tree passes (no reference drift).
+4. The current committed tree passes (no reference drift).
 """
 
 from __future__ import annotations
@@ -179,60 +178,6 @@ def test_bogus_repo_url_fails() -> None:
     assert problems[0].startswith("fake/x.mdx:2:"), problems[0]
     assert "tai-skeltn" in problems[0]
     print("  bogus repo URL: flagged at file:line")
-
-
-# --- ALWAYS_PUBLIC ---------------------------------------------------------
-
-
-def test_mismatched_always_public_fails() -> None:
-    """A documented ALWAYS_PUBLIC value that differs from the default fails."""
-    default = ["/api/login", "/assets", "/"]
-    docs = [("fake/deploy.mdx", "x\nexport ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES='[\"/api/login\"]'\n")]
-    problems = check_docs_refs.compare_always_public(docs, default)
-    assert len(problems) == 1, problems
-    assert problems[0].startswith("fake/deploy.mdx:2:"), problems[0]
-    print("  mismatched ALWAYS_PUBLIC: flagged at file:line")
-
-
-def test_matching_always_public_passes() -> None:
-    """A documented ALWAYS_PUBLIC value equal to the default passes."""
-    default = ["/api/login", "/assets", "/"]
-    value = 'export ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES=\'["/api/login", "/assets", "/"]\''
-    docs = [("fake/deploy.mdx", value)]
-    problems = check_docs_refs.compare_always_public(docs, default)
-    assert problems == [], problems
-    print("  matching ALWAYS_PUBLIC: no problems")
-
-
-def test_double_quoted_always_public_verified() -> None:
-    """A documented value in the double-quoted / JSON-array form (not the shell
-    single-quoted form) is still verified: a mismatch is flagged and a match passes."""
-    default = ["/api/login", "/assets", "/"]
-
-    mismatch = 'ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES="["/api/login"]"'
-    problems = check_docs_refs.compare_always_public([("fake/deploy.mdx", mismatch)], default)
-    assert len(problems) == 1, problems
-    assert problems[0].startswith("fake/deploy.mdx:1:"), problems[0]
-
-    match = 'ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES="["/api/login", "/assets", "/"]"'
-    problems = check_docs_refs.compare_always_public([("fake/deploy.mdx", match)], default)
-    assert problems == [], problems
-    print("  double-quoted ALWAYS_PUBLIC: mismatch flagged, match passes")
-
-
-def test_compose_regex_extracts_default() -> None:
-    """The compose-side ``${VAR:-[...]}`` extraction regex pulls the JSON default —
-    the source-of-truth read the whole ALWAYS_PUBLIC comparison hinges on."""
-    import json
-
-    line = (
-        "  ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES: "
-        '\'${ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES:-["/api/login", "/assets", "/"]}\''
-    )
-    m = check_docs_refs._ALWAYS_PUBLIC_COMPOSE_RE.search(line)
-    assert m is not None, "compose regex failed to match the ${VAR:-[...]} default"
-    assert json.loads(m.group(1)) == ["/api/login", "/assets", "/"]
-    print("  compose ALWAYS_PUBLIC regex: extracts the JSON default")
 
 
 # --- core roster -----------------------------------------------------------

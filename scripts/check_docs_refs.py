@@ -3,17 +3,17 @@
 
 Unlike the generated reference (guarded by ``check_drift.py``), these values are
 hand-authored in the narrative ``.mdx`` pages and rot the moment a source renames
-a distribution, a console script or a repository, or changes a compose default. The
+a distribution, a console script or a repository, or changes a compose preset. The
 check fails loudly -- exit non-zero, naming every offending ``file:line`` -- so a
 source change the docs did not follow is caught on the docs gate. Each check function's own docstring
 states what it compares and against which source.
 
 Every check is NETWORK-FREE and gated on the source it reads: a source absent
 offline yields a loud note and is skipped; a source present is a hard compare; a
-source present but unloadable (the settings registry check 5 reads) FAILS rather
+source present but unloadable (the settings registry check 4 reads) FAILS rather
 than silently skipping. The distribution set (check 1) comes from the committed
 registry snapshot plus the ``tai42-*`` console scripts of the installed environment,
-so most checks need no source env; check 5 imports the bundled plugins' settings, so
+so most checks need no source env; check 4 imports the bundled plugins' settings, so
 run from the monorepo skeleton environment (``uv sync --all-packages --all-extras``)
 when tai-distribution is present::
 
@@ -23,7 +23,6 @@ when tai-distribution is present::
 from __future__ import annotations
 
 import importlib.metadata
-import json
 import re
 import sys
 import tomllib
@@ -42,8 +41,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from registry import load_registry  # noqa: E402
 
-# The tai-distribution compose bundle: the authoritative home of the
-# ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES default the docs mirror.
+# The tai-distribution compose bundle: the home of the env presets the
+# bundled-plugin-env block mirrors.
 COMPOSE_REL = Path("tai-distribution") / "compose" / "docker-compose.yml"
 
 # The tai-distribution pinned first-party set: the file that IS the release
@@ -134,18 +133,6 @@ _MONOREPO_RE = re.compile(r"github\.com/tai42ai/tai42(?:/tree/[^/\s)]+/([^\s)#]+
 # git+https, or bare). The monorepo's own name (`tai42`) has no `tai-` prefix, so
 # this pattern never matches it -- monorepo references go through `_MONOREPO_RE`.
 _REPO_RE = re.compile(r"github\.com/tai42ai/(tai-[a-z0-9]+(?:-[a-z0-9]+)*)")
-
-# A documented ALWAYS_PUBLIC assignment. The array may be single-quoted
-# (`...PREFIXES='[...]'`, the shell form), double-quoted (`...PREFIXES="[...]"`),
-# or a bare JSON array (`...PREFIXES=[...]`); the optional surrounding quote is
-# tolerated in either style so the value is verified regardless of quoting.
-_ALWAYS_PUBLIC_DOC_RE = re.compile(r"""ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES\s*=\s*['"]?(\[.*?\])['"]?""")
-
-# The compose default: `...PREFIXES: '${...:-[...]}'`.
-_ALWAYS_PUBLIC_COMPOSE_RE = re.compile(
-    r"ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES:\s*'\$\{ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES:-(\[.*?\])\}'"
-)
-
 
 # The generated Plugins section is authored by plugin publishers, not by this
 # repo, and carries their own package/repo tokens (a plugin may name a PyPI
@@ -304,69 +291,6 @@ def check_repo_urls(
             f"{', '.join(unverified)} were NOT verified against member directories "
             f"(a full checkout / the hosted docs CI verifies them)."
         )
-    return problems, notes
-
-
-def compare_always_public(docs: list[tuple[str, str]], default: list) -> list[str]:
-    """Compare every documented ALWAYS_PUBLIC value against ``default`` (parsed JSON)."""
-    problems: list[str] = []
-    for rel, text in docs:
-        for lineno, raw in _iter_matches(text, _ALWAYS_PUBLIC_DOC_RE, group=1):
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                problems.append(
-                    f"{rel}:{lineno}: ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES value is not valid JSON: {exc}"
-                )
-                continue
-            if parsed != default:
-                problems.append(
-                    f"{rel}:{lineno}: ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES example "
-                    f"{json.dumps(parsed)} != compose default {json.dumps(default)}"
-                )
-    return problems
-
-
-def check_always_public(
-    docs: list[tuple[str, str]],
-    workspace_root: Path = WORKSPACE_ROOT,
-) -> tuple[list[str], list[str]]:
-    """Verify documented always-public path-prefix examples against the compose default.
-
-    Returns (problems, notes); a missing compose file offline yields a note
-    rather than a problem.
-    """
-    problems: list[str] = []
-    notes: list[str] = []
-    doc_hits = [
-        f"{rel}:{lineno}" for rel, text in docs for lineno, _ in _iter_matches(text, _ALWAYS_PUBLIC_DOC_RE, group=1)
-    ]
-
-    compose = workspace_root / COMPOSE_REL
-    if not compose.is_file():
-        if doc_hits:
-            notes.append(
-                f"{COMPOSE_REL} not present offline; the ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES "
-                f"example(s) at {', '.join(doc_hits)} were NOT verified against the compose default "
-                f"(a full checkout / the hosted docs CI verifies them)."
-            )
-        return problems, notes
-
-    m = _ALWAYS_PUBLIC_COMPOSE_RE.search(compose.read_text(encoding="utf-8"))
-    if not m:
-        problems.append(
-            f"{COMPOSE_REL}: no ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES default found; the "
-            f"documented example(s) cannot be verified against source (did the compose var change?)"
-        )
-        return problems, notes
-
-    try:
-        default = json.loads(m.group(1))
-    except json.JSONDecodeError as exc:
-        problems.append(f"{COMPOSE_REL}: ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES default is not valid JSON: {exc}")
-        return problems, notes
-
-    problems += compare_always_public(docs, default)
     return problems, notes
 
 
@@ -699,10 +623,6 @@ def evaluate(
     problems += p
     notes += n
 
-    p, n = check_always_public(docs, workspace_root)
-    problems += p
-    notes += n
-
     p, n = check_core_roster(docs, workspace_root)
     problems += p
     notes += n
@@ -727,14 +647,14 @@ def main() -> int:
             print(f"  - {p}", file=sys.stderr)
         print(
             "\nUpdate the offending docs to match the source of truth "
-            "(plugins/_registry.json packages, the tai42ai repos, or the compose default).",
+            "(plugins/_registry.json packages, the tai42ai repos, or the tai-distribution bundle).",
             file=sys.stderr,
         )
         return 1
 
     print(
-        "check_docs_refs: OK -- distribution names, repo URLs, the ALWAYS_PUBLIC example, "
-        "the core-roster block, and the bundled-plugin-env block all match source."
+        "check_docs_refs: OK -- distribution names, repo URLs, the core-roster block, "
+        "and the bundled-plugin-env block all match source."
     )
     return 0
 

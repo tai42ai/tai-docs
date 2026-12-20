@@ -126,9 +126,9 @@ python3 scripts/check_docs_refs.py                    # hand-written package/rep
   verified fresh in CI" pattern. It is non-mutating (it snapshots, regenerates,
   diffs, and restores). `gen_plugins.py` is excluded (network-fed).
 - **`check_docs_refs.py`** fails if a hand-written `tai42-<name>` distribution, a
-  repo URL, or a documented config example has drifted from its source of truth
-  (the committed `plugins/_registry.json`, the tai42ai repos, and the
-  tai-distribution compose default).
+  repo URL, the image's core roster, or the bundled plugins' preset values have
+  drifted from their source of truth (the committed `plugins/_registry.json`, the
+  tai42ai repos, and the tai-distribution bundle).
 - **`check_docs.py`** is the offline build gate: `docs.json` parses, every nav
   page resolves to a file, every redirect destination exists, and every
   internal link resolves. It stands in for `mint` here — since the Mintlify CLI
