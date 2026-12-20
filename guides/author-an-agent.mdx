@@ -1,90 +1,110 @@
 ---
-title: "Author an agent"
-description: "Author an agent against the contract."
+title: "Author an agent kind"
+description: "Build the engine a session runs on, as a plugin item of kind agent-kind."
 icon: "robot"
 ---
 
-Author an agent against the `Agent` contract and load it from the manifest.
+Build an [agent kind](/concepts/agents#agent-kinds) — the engine a
+[session](/concepts/sessions) runs on — package it as a plugin item, and install it.
 
-An agent is an LLM-driven capability registered alongside tools. You implement one interface — the `Agent` contract — and the runtime derives two faces from it: a JSON `run` tool (LLM, MCP, and plugin-consumer facing) and an in-process `astream` method that yields the run's typed events. You write only the `Agent` class; no hand-written tool wrapper.
+An agent kind is a class implementing the `AgentKind` protocol of
+`tai42_contract.agent_kinds`. The platform owns the session and calls the kind for what
+runs inside the session's sandbox: building its files, bringing the engine up, running a
+turn, and bringing it down. A person never calls the kind directly: they make an
+[agent template](/concepts/sessions#the-agent-template) of the kind and open a session
+from it.
 
-## Implement the Agent contract
+## Implement the protocol
 
-Subclass `Agent`, declare the three class attributes that drive tool generation, and implement `addressed_memory` and `run`. `run` is the primitive; the base class provides a default `astream` that runs once and emits one terminal event, which streaming agents override.
+The kind declares what it is through read-only properties, and does its work through
+methods that each receive the session's `SessionRuntime` (`rt`).
 
-```python myapp/agents.py
-from collections.abc import Mapping
-from typing import Any
+| Member | What it answers or does |
+| --- | --- |
+| `name` | The item's name: the kind a template names. |
+| `capabilities` | A `KindCapabilities`: whether the engine reads images, answers a structured value, runs a template's own image. |
+| `kind_settings_schema` | The pydantic model a template's `kind_settings` validate against. |
+| `skills_path` | The directory under `/workspace` the engine reads skills from; it stays inside `/workspace`. |
+| `credential_settings` | The settings whose values every turn is handed as `rt.credentials`. |
+| `connections_setting` | The setting listing the shared connections the engine uses, with its entries' schema, or `None`. |
+| `signin_connector` | The connector of the person's own sign-in for the engine, or `None`. |
+| `signin_fallback_setting` | The setting a turn runs under where the owner has no sign-in connection, or `None`. |
+| `engine_hosts` | The host names the engine dials for its own work; `[]` where it dials nothing. |
+| `remove`, `state_lifetime_seconds` | What the kind keeps of a session outside its two disks, and how long; `None` where it keeps nothing. |
+| `environment(template)` | The engine's base environment plus the template's `environment`. |
+| `build(rt, template, previous)` | Writes the kind's files for the template. |
+| `start(rt)`, `place_credentials(rt)` | Brings the engine up; places `rt.credentials` for it. |
+| `attach(rt, acknowledged)` | Re-attaches to an engine already up: `mid_turn`, `idle` or `gone`. |
+| `turn(rt, turn_input)` | Runs one turn, yielding its events, which end with the turn's `usage`. |
+| `answer(rt, ask_id, outcome)`, `interrupt(rt)` | Hands the engine an ask's end; ends the running turn early. |
+| `fork(rt, source, turn)`, `rewind(rt, turn)` | Carries a source session's engine state into this one; resumes from before a turn. |
+| `shutdown(rt)` | Brings the engine down; idempotent. |
 
-from pydantic import BaseModel
-from tai42_contract.agent import AddressedMemory, Agent
+Every member's exact signature and contract is in the
+[`tai42_contract.agent_kinds` reference](/reference/python-sdk/contract-agent-kinds).
+
+## Register it on import
+
+The module the item names registers one instance of the kind when it is imported:
+
+```python myplugin/kind/__init__.py
 from tai42_contract.app import tai42_app
-from tai42_contract.template import TemplatedText
-from tai42_kit.utils.render import render_templated_text
 
+from myplugin.kind.engine import MyKind
 
-class EchoInput(BaseModel):
-    user_message: TemplatedText
-
-
-@tai42_app.agents.agent("echo")
-class EchoAgent(Agent):
-    tool_name = "echo"
-    tool_description = "Echo the message back."
-    ToolInput = EchoInput
-
-    @classmethod
-    def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        return AddressedMemory()
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs) -> str:
-        if user_message is None:
-            return ""
-        return await render_templated_text(user_message)
+tai42_app.agent_kinds.register(MyKind())
 ```
 
-A message reaches `run` as a `TemplatedText` — inline `content` or the `id` of a stored resource, plus its render `kwargs` — so `run` renders it to a string through the kit's `render_templated_text` seam before using it.
+## Declare the item
 
-`addressed_memory` reports the threads and checkpoints the run's arguments address, so the platform can guard the threads it reserves. An agent with no memory returns an empty `AddressedMemory()`.
+A kind is a plugin item. Its `tai-plugin.yml`, packaged in the same top-level package as
+the kind's class, provides one item of kind `agent-kind` whose `name` is the kind's
+`name` and whose `module` is the module above:
 
-`ToolInput` is a JSON-able pydantic model of the tool parameters — a non-JSON field fails loudly when its schema is generated. The `@tai42_app.agents.agent(name)` decorator registers the agent and auto-registers its JSON `run` tool.
-
-## Load it from the manifest
-
-Name the module under `agents[]`. Importing it runs the decorator.
-
-```yaml manifest.yml
-agents:
-  - title: my_agents
-    module: myapp.agents
-    include: []
+```yaml tai-plugin.yml
+provides:
+  - kind: agent-kind
+    name: my_kind
+    module: myplugin.kind
+    description: "One line on what the engine is."
+    settings:
+      - key: MY_KIND_DEPLOYMENT_KEY
+        secret: true
+        stands_for: deployment
 ```
 
-## Run it
+Registration reads the kind together with this item, and refuses — failing the import, so
+the plugin cannot load — a kind no packaged item names, a `signin_connector` naming no
+connector the item ships, a connector the item ships that `signin_connector` does not
+name, a `signin_fallback_setting` with no `signin_connector`, a `signin_fallback_setting`
+that differs from the item's own, a setting named in two of `credential_settings`,
+`connections_setting` and `signin_fallback_setting`, a `skills_path` outside
+`/workspace`, and a name another kind already holds.
+
+## Install and use it
 
 <Steps>
-  <Step title="Find its run tool">
-    The agent is registered as a tool under its own name, so the tool list shows it.
-
+  <Step title="Install the plugin">
+    Installing a plugin that provides an `agent-kind` item adds its module to the
+    [manifest](/concepts/manifest)'s `agents` entries; the server imports it, which
+    registers the kind.
+  </Step>
+  <Step title="See it installed">
     ```bash
-    tai tools list
+    tai agents kinds
     ```
   </Step>
-  <Step title="Run it">
-    Run the agent as its `run` tool, passing the input as a JSON object; the command prints the run's answer.
-
+  <Step title="Make a template of it and open a session">
     ```bash
-    tai tools run echo --kwargs '{"user_message":{"content":"hello"}}'
+    tai agents create --body '{"name":"helper","kind":"my_kind","instructions":"Answer briefly."}'
+    tai session open helper
     ```
   </Step>
 </Steps>
 
-<Tip>
-Author a saved variant of an agent — an authored agent — by baking `fixed_kwargs` into a [preset](/concepts/presets) over the agent: `tai presets create`, then run it with `tai tools run` under the preset's name, which is its tool name. Which fields you may bake is a **per-field** capability the agent declares. Mark `spec_runnable = True` to make every `ToolInput` field bakeable, or list individual field names in `preset_bakeable_fields` to bake just those. Baking a field the agent does not declare bakeable is rejected at author time with a `400`.
-</Tip>
-
 ## See also
 
-- [Agents](/concepts/agents) — the two faces of one `Agent` class.
-- [Deep agents](/concepts/deep-agents) — sub-agents, skills, and strategies.
-- [Python SDK reference](/reference/python-sdk) — the `Agent` contract surface.
+- [Agents](/concepts/agents) — templates and the agent kinds that run them.
+- [Sessions](/concepts/sessions) — the session a kind runs in.
+- [Use the ready-made agents](/guides/use-the-ready-made-agents) — the shipped `claude_code` kind.
+- [Python SDK reference](/reference/python-sdk/contract-agent-kinds) — the `AgentKind` surface.

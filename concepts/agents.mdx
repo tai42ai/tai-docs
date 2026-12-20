@@ -1,151 +1,59 @@
 ---
 title: "Agents"
-description: "LLM-driven capabilities and how they are authored."
+description: "Agent templates and the agent kinds that run them."
 icon: "robot"
 ---
 
-An agent is an LLM-driven capability registered alongside tools. You author it
-against one uniform contract — the `Agent` ABC — and the [manifest](/concepts/manifest)
-loads it the same way it loads a tool module.
+An **agent** is a versioned [template](/concepts/sessions#the-agent-template) of what a
+[session](/concepts/sessions) is made of: its instructions, skills, tools, environment and
+network tier. A person opens a session from a template, and the session runs on the
+**agent kind** the template's `kind` field names.
 
-## The Agent contract
+## Agent kinds
 
-The whole agent shape is owned once by the contract: the `Agent` ABC with its
-default stream and drain behaviour, the neutral spec descriptors, and a typed
-event vocabulary. The skeleton adds no agent implementation of its own — it
-surfaces the contract in its own namespace and registers agents against the app.
+An agent kind is a plugin item of kind `agent-kind`. The platform owns the session — its
+record, its event log, its input queue, its workspace and its sandbox session — and the
+kind owns what runs inside that sandbox session during a turn: the engine, its base
+environment, the hosts it dials, the directory it reads skills from, and its own settings.
 
-You register an agent with a decorator that also names it. The skeleton
-synthesizes the agent's JSON `run` tool from its declared input model, so an agent
-is callable exactly like any other tool:
+Every kind implements the same interface, the `AgentKind` protocol of
+`tai42_contract.agent_kinds`, and the platform hands every call the same runtime, a
+`SessionRuntime`. The full surface is in the
+[`tai42_contract.agent_kinds` reference](/reference/python-sdk/contract-agent-kinds).
+
+### How a kind is installed
+
+A kind registers itself when its item's module is imported, through the app's agent-kinds
+namespace:
 
 ```python
-from collections.abc import Mapping
-from typing import Any
-
-from pydantic import BaseModel
-from tai42_contract.agent import AddressedMemory, Agent
 from tai42_contract.app import tai42_app
 
-
-class GreetInput(BaseModel):
-    text: str
-    times: int = 1
-
-
-@tai42_app.agents.agent("echo_agent")
-class EchoAgent(Agent):
-    tool_name = "echo_agent"
-    tool_description = "Echo text a number of times."
-    ToolInput = GreetInput
-
-    @classmethod
-    def addressed_memory(cls, run_kwargs: Mapping[str, Any]) -> AddressedMemory:
-        return AddressedMemory()
-
-    async def run(self, *, text: str = "", times: int = 1, **_):
-        return text * times
+tai42_app.agent_kinds.register(MyKind())
 ```
 
-Every agent defines `addressed_memory`: it reports the threads and checkpoints the run's
-arguments address, so the platform can guard the threads it reserves. An agent with no
-memory, like this one, returns an empty `AddressedMemory()`.
+Registration reads the kind together with its item, the `agent-kind` entry of the
+`tai-plugin.yml` packaged beside the kind's class. A declaration the registration refuses
+— a sign-in connector the item does not ship, a setting named in two roles, a skills
+directory outside `/workspace`, a name another kind already holds — raises, so the import
+fails and the plugin cannot load. `tai42_app.agent_kinds.get(name)` answers the installed
+kind of that name, or `None`.
 
-An agent whose run can park (it async-asks, or its tool calls park it) sets the class
-attribute `parks = True`. Registration then declares its run tool a
-[tool that can pause](/guides/build-a-tool#tools-that-can-pause); the decorator's `meta`
-does not take that declaration. A tool an agent calls
-that parks without that declaration fails the agent's run with `UndeclaredPauseError`
-naming the tool; the model is never handed a tool error to retry around, so the tool's
-body runs once.
+The [manifest](/concepts/manifest)'s `agents` entries name the modules to import;
+installing a plugin that provides an `agent-kind` item adds its entry. An entry's
+`include` / `exclude` select which of its kinds register, by name.
 
-An `ask` inside an agent's run returns `{answer, reply_to, params}`, as it does anywhere
-(see [Block or park](/guides/use-interactions#block-or-park-sync-and-async)). A parked
-agent run resumes through the agents' continuation tool (`agent_resume`), which is run
-with `{interaction_id, ask_result}` and hands the waiting `ask` the `ask_result` object
-unchanged. Inside a [session](/concepts/sessions#asks-inside-a-session) nothing parks: an
-`ask` is the session's, addressed to its owner, and the asking call waits for the answer.
+### Listing the installed kinds
 
-## Streaming events
+`tai agents kinds` (`GET /api/agent-kinds`) lists every installed kind with its
+description, its capabilities (whether its engine reads images, answers a structured value,
+or runs a template's own image), the schema a template's `kind_settings` validate against,
+its skills directory and its sign-in connector.
 
-An agent run streams a typed sequence of `StreamEvent`s rather than returning a
-single blob. The vocabulary covers message deltas and finals, reasoning steps,
-tool-call and tool-result steps, structured finals, interrupt finals, and run
-usage. The event producers — the projection over the agent runtime's updates and
-messages — live in the agents runtime.
+## The shipped kind
 
-When a run carries a `response_format`, the structured result reaches a
-user-visible stream **only** as the terminal structured final — the stream carries
-no synthetic structured-output tool-call/result frame for the internal call that
-produced it.
-
-A structured-output run that never conforms, or one that exhausts its graph step
-limit, ends with a typed non-fatal terminal — `structured_output_unresolved_final`
-(the schema, the attempts, the last validation error) or `recursion_limit_final`
-(the limit) — that a calling run or route branches on by `type` rather than receiving a
-generic failure. The re-prompt bound is the server-wide
-`TAI_AGENTS_STRUCTURED_OUTPUT_REPROMPT_CAP` (default 3).
-
-An agent runs as its `run` tool, so the CLI runs it like any other tool and prints
-the run's answer:
-
-```bash
-tai tools run echo_agent --kwargs '{"text": "hi", "times": 2}'
-```
-
-## Context management
-
-Before each model call an agent trims its conversation history to fit a token
-budget — the default context-management strategy, configurable via
-`CONTEXT_OVERFLOW_METHODS` — keeping the most recent turns and dropping older
-ones; a trim that drops history logs a warning. The newest human message is never discarded: when the
-budget cannot hold the system prompt plus the current message, the run raises a
-typed `TrimmingBudgetTooSmallError` naming the budget rather than answering from
-the system prompt alone, so an overflow surfaces loudly instead of returning a
-silently wrong reply. Raise the budget with `TRIMMING_MIDDLEWARE_MAX_TOKENS`.
-
-The system prompt is **per-run configuration**, supplied fresh at each model call
-(`create_agent(system_prompt=...)`) — it is never stored in thread or checkpoint
-state. Any system message found in replayed thread history is stripped before the
-model sees it, so the prompt comes only from the run's own configuration; it counts
-against the trimming budget above.
-
-## System-prompt caching
-
-Every agent turn re-sends its whole system prompt. On a provider that takes a
-system-prompt cache breakpoint, marking that stable prefix lets the provider cache
-it and read it back on later turns instead of re-billing it. This marking is **on
-by default** (`TAI_AGENTS_SYSTEM_PROMPT_CACHE_DEFAULT=true`), server-wide; a provider
-that caches without a mark, or supports none, is left unmarked.
-
-A `tools_agent` node overrides the default with `system_content_kwargs`: leave it
-unset to take the default, pass `{}` to opt the node out (no mark), or pass an
-explicit mark of your own. Most agent faces carry the default; the retrieval agent
-and the Claude Code agent are excluded — see [the agents
-plugin](/plugins/tai42/agents) for the per-face detail.
-
-## Authored agents
-
-Beyond code-defined agents, you can author an agent as a saved spec that rides the
-[versioning spine](/concepts/versioning-spine) — a preset that bakes the agent's
-preset-bakeable fields. Authored agents version and roll back exactly like
-[presets](/concepts/presets), so an agent's configuration evolves without breaking
-its callers.
-
-## Composition
-
-An agent can drive other agents as sub-agents and chain multi-step work. That
-compositional side — sub-agents and the ready-made set — is its own pillar:
-[deep agents](/concepts/deep-agents). The agents plugin ships ready-made deep agents
-that run that durable, code-executing work over the [sandbox](/concepts/sandbox) —
-the execution surface an agent reaches for a persistent workspace and code — see
-[the agents plugin](/plugins/tai42/agents) and
-[the guide](/guides/use-the-ready-made-agents).
-The same plugin ships the [`claude_code`](/plugins/tai42/agents#claude-code)
-agent kind, run as [the guide](/guides/use-the-ready-made-agents) shows: "Run
-Claude Code inside a session: the real claude binary over the Agent SDK, with the
-platform's tools, your skills, commands and subagents."
-
-See the [author-an-agent guide](/guides/author-an-agent) for the full authoring
-path and the [Python SDK reference](/reference/python-sdk/index) for the `Agent`
-ABC and the `StreamEvent` types.
+The [agents plugin](/plugins/tai42/agents) provides the
+[`claude_code`](/plugins/tai42/agents#claude-code) kind: "Run Claude Code inside a
+session: the real claude binary over the Agent SDK, with the platform's tools, your
+skills, commands and subagents." [Use the ready-made agents](/guides/use-the-ready-made-agents)
+runs it, and [Author an agent](/guides/author-an-agent) builds a kind of your own.
