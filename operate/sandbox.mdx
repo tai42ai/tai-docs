@@ -1,6 +1,6 @@
 ---
 title: "Sandbox"
-description: "Install one sandbox provider — container-isolated or on the host in namespaces — and wire the engine, durability, and egress."
+description: "Install one sandbox provider — container-isolated or on the host in namespaces — and give it what it needs: the engine's networks, the host's namespaces, the disks, and the ledger's Redis."
 icon: "box"
 ---
 
@@ -9,20 +9,60 @@ engine, an agent or a `sandbox_exec` preset runs code in. The `sandbox` slot is 
 install exactly **one** provider, and which one you install **is** the execution
 mode. The consuming agents keep one code path either way.
 
-| Provider | Package | Engine | Isolation |
-| --- | --- | --- | --- |
-| `sandbox-docker` | `tai42-sandbox-docker` | Docker Engine API over a configured mTLS endpoint | an isolated container per session |
-| `sandbox-local` | `tai42-sandbox-local` | the code runs on the host in namespaces of its own, its disks under `SANDBOX_LOCAL_ROOT` | **none** — no container; the namespaces enforce the network tier |
+| Provider | Package | Runs a session | Network tiers | Disks | Prepared environment | Isolation |
+| --- | --- | --- | --- | --- | --- | --- |
+| `sandbox-docker` | `tai42-sandbox-docker` | in a container on a Docker engine, reached over the Engine API with mTLS | the provider's packet filter on the engine | two named volumes on the engine | an image built on the engine | `none` or `container` |
+| `sandbox-local` | `tai42-sandbox-local` | on the host, in user, network, mount and pid namespaces of its own | rules inside the session's network namespace | two host directories under `SANDBOX_LOCAL_ROOT` | a host directory under `SANDBOX_LOCAL_ROOT` | `none` only |
 
 Each provider's full setup — its `<PREFIX>_*` settings and its engine
 contract — lives on its own plugin page under the [Plugins section](/plugins):
-`plugins/tai42/sandbox-docker` and `plugins/tai42/sandbox-local`. This page is the
-operator narrative that gets you to them.
+[`sandbox-docker`](/plugins/tai42/sandbox-docker) and
+[`sandbox-local`](/plugins/tai42/sandbox-local). This page is the operator
+narrative that gets you to them: what each deployment provides, and what a person
+reads when something is wrong.
+
+## Network reach
+
+Each network tier means one thing on every provider, and a provider that cannot
+honour a tier refuses the spec. Every tier reaches the session's own resolver, the
+**engine hosts** — the host names the installed agent kinds declare their engines
+dial — and the session's own **way hosts**, the hosts its sign-in credential's way
+declares, which that session alone reaches. Past them:
+
+| Tier | Reaches |
+| --- | --- |
+| `none` | nothing else |
+| `internal` | the deployment's own private network, `TAI_SANDBOX_INTERNAL_CIDRS`; nothing public |
+| `egress` (the default) | the public internet, or only the allow-list's addresses where `TAI_SANDBOX_EGRESS_ALLOW` is set; never a private range |
+
+The private ranges an `egress` session never reaches are `10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` (the cloud metadata endpoint among
+it), `fc00::/7` and `fe80::/10`.
+
+- **`TAI_SANDBOX_INTERNAL_CIDRS`** states the deployment's private network. While it
+  is empty, a create on the `internal` tier is refused:
+  `the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated`.
+- **The allow-list**, `TAI_SANDBOX_EGRESS_ALLOW`, narrows the `egress` tier to the host
+  names and CIDRs it lists; empty is every public address. Both providers enforce it.
+  Its names are resolved when the provider is registered, at every reload, and again
+  at each reaper interval while an entry has not built.
+- **An entry that does not build** — a name that does not resolve
+  (`TAI_SANDBOX_EGRESS_ALLOW: <host> does not resolve`), an entry that overlaps a
+  private range, or a name that resolves to a private address — is reached by no
+  session, and refuses every create that needs it: an `egress` session, or a prepare
+  that fetches packages, `the network is not available: <the entry's error>`. An engine
+  host refuses the sessions of the kind that declares it the same way, and a way host
+  that does not resolve refuses its own session's create. Nothing falls back to
+  every public address in silence.
+
+A reload of either setting reaches the running sessions at once. The tiers' meaning
+from a session's side is on the [sandbox concept page](/concepts/sandbox#network-reach).
+A person's own network reach is the per-person setting `TAI_SESSIONS_NETWORK_REACH`
+(`open` or `tools-only`); see [Sessions](/concepts/sessions#the-network-reach).
 
 ## Install and wire `sandbox-docker`
 
-Install the provider, name its `sandbox_module` in the manifest, and point it at
-an engine:
+Install the provider and point it at an engine:
 
 ```bash
 tai marketplace install tai42/sandbox-docker
@@ -36,16 +76,16 @@ tai marketplace install tai42/sandbox-docker
   form are refused.
 - Mount the mTLS client certificates at the fixed path `/certs/client` (a volume
   mount, **not** an env var).
+- Set `SANDBOX_DOCKER_NETFILTER_IMAGE` to the engine's own image, pinned by digest.
+  The provider programs the engine's packet filter with a one-shot container of that
+  image on the engine's network namespace, so the image must carry `iptables` and
+  `ip6tables`; the `docker:<version>-dind` images do. It has no default: an image
+  named by a tag alone could change under the filter.
 - No `TAI_MCP_SANDBOX` selector is needed — installing the plugin patches the
   `sandbox_module` in.
-- A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`,
-  `kill`, `readlink`, `ls` and `sleep` commands (`sleep` taking a fractional
-  time), `/proc`, and a writable `/tmp`: every command runs under a small shell
-  wrapper that starts it in a process group of its own and records its process id
-  in `/tmp`, so a stop can kill that group, and a stop looks through `/proc` for a
-  process that still holds the command's output. An image without a shell cannot
-  run any command. The image needs no init of its own: the session container runs
-  the engine's init as its main process.
+- A session image must provide `sh` and the small set of commands the provider's
+  exec wrapper runs; the plugin page's
+  [session image](/plugins/tai42/sandbox-docker#session-image) section lists them.
 
 ## Install and wire `sandbox-local`
 
@@ -58,13 +98,7 @@ tai marketplace install tai42/sandbox-local
 ```
 
 - Name the `sandbox_module` (`tai42_sandbox_local.provider`), then set
-  `SANDBOX_LOCAL_ROOT` to the host directory the provider keeps everything under. A
-  persistent session's two disks are `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.workspace`
-  and `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.home`.
-- The host needs the namespace tools (util-linux, iproute2, iptables and `pasta`)
-  and must allow unprivileged user namespaces for the server's user: the
-  [plugin page](/plugins/tai42/sandbox-local#host-prerequisites) lists every
-  prerequisite. A create on a host that lacks one is refused, naming it.
+  `SANDBOX_LOCAL_ROOT` to the host directory the provider keeps everything under.
 - It provides isolation `none` **only** and rejects a `container` or `vm`
   isolation floor. A deployment that keeps the default
   `sandbox_isolation="container"` must lower the floor to `none` to run under it.
@@ -76,14 +110,41 @@ tai marketplace install tai42/sandbox-local
   reaps it. A container that runs the server itself as PID 1 needs an init:
   `docker run --init`, or an init as the entrypoint.
 
+### What the host provides
+
+- **The tools**: `unshare`, `nsenter`, `setpriv` and `pivot_root` (util-linux), `ip`
+  (iproute2), `iptables-restore` and `ip6tables-restore` (iptables, either backend) and
+  `pasta` (passt), on the server's `PATH` or in `/usr/local/sbin`, `/usr/sbin` or
+  `/sbin`. A create or a prepare on a host that lacks one is refused before anything
+  is made, naming each one: `the local provider needs pasta on the host for the egress tier`.
+- **pasta** gives each session namespace its network and forwards its DNS to the
+  host's resolver; it forwards no port, so a session cannot reach the host's loopback.
+  The plugin page names the passt release it needs.
+- **The namespace permission**: unprivileged user namespaces allowed for the server's
+  user, and in them a `tmpfs`, a bind mount, a `proc` mount and `pivot_root`. On
+  Ubuntu 24.04 that is `kernel.apparmor_restrict_unprivileged_userns=0`. A container
+  that runs `tai` with this provider needs a seccomp profile that admits `unshare`,
+  `clone` with namespace flags, `mount` and `pivot_root`; Docker's default profile
+  admits them only to a process holding `CAP_SYS_ADMIN`. A host that denies one fails
+  the create, naming the step:
+  `the local provider could not start the namespace holder: ...`.
+- **`TAI_SANDBOX_INTERNAL_CIDRS`** set to the host's own private networks an
+  `internal` session may reach.
+- `python3` with its `venv` module, and `npm` with the `node` it runs on, on
+  `SANDBOX_LOCAL_BASE_PATH`, where a prepared environment names `pip` or `npm`
+  packages.
+
+The [plugin page](/plugins/tai42/sandbox-local#host-prerequisites) states every
+prerequisite with its versions.
+
 <Warning>
 `sandbox-local` runs the code on the host as the server's own user, with no
 container. Its namespaces confine its network tier, its view of the host's
 processes and the provider's directories; the rest of the host's filesystem is in
 its reach. The code holds the credentials the operator injects into the session
 and, under the default open egress, reaches the internet. Lower
-`sandbox_isolation` to `none` deliberately, and tighten `sandbox_egress` if the
-workload does not need the internet.
+`sandbox_isolation` to `none` deliberately, and tighten `sandbox_egress` or set
+`TAI_SANDBOX_EGRESS_ALLOW` if the workload does not need the whole internet.
 </Warning>
 
 ### Running the `claude_code` kind under `sandbox-local`
@@ -94,6 +155,35 @@ on the provider's `PATH` (`SANDBOX_LOCAL_BASE_PATH`), the Claude Agent SDK at th
 kind's pin and the `mcp` package beside it, both as the
 [agents plugin page](/plugins/tai42/agents) states them. The engine refuses any other
 SDK release, as on an image: the session fails with `engine_version_mismatch`.
+
+## The engine under Compose and Kubernetes
+
+`sandbox-docker` gives each tier a bridge network of its own on the engine,
+`tai-sbx-none`, `tai-sbx-internal` and `tai-sbx-egress`, and filters what a session
+starts on each. An `internal` session reaches the deployment's services **through the
+engine's own networks**, so the engine sits on the networks
+`TAI_SANDBOX_INTERNAL_CIDRS` names. The engine container is the deployment's trusted
+infrastructure; a session's reach is the filter's.
+
+Under Compose the engine is opt-in: the `profiles: ["sandbox"]` engine, a rootless
+Docker-in-Docker daemon. The compose deployment provides:
+
+- the engine on the `sandbox-ctrl` control network, where the server and the backend
+  reach it over mTLS, and on the deployment's `default` network, so an `internal`
+  session can reach the deployment's services;
+- fixed subnets for `default` and `sandbox-ctrl`, and `TAI_SANDBOX_INTERNAL_CIDRS` set
+  to them in the application's environment;
+- `SANDBOX_DOCKER_NETFILTER_IMAGE` set to the engine image the compose file pins by
+  digest, so the filter runs the engine's own `iptables` and nothing else is pulled.
+
+An `egress` session on the same engine reaches none of the deployment's services: the
+filter drops every private range on that tier.
+
+On Kubernetes, run the engine as its own workload (its privilege isolated to the
+engine pod, the app pod untouched) or point the provider at an external endpoint. The
+provider's one-shot filter container runs on the engine's network namespace as root
+with `NET_ADMIN`, so the engine must allow it. Set `TAI_SANDBOX_INTERNAL_CIDRS` to the
+private ranges an `internal` session may reach through the engine's own network.
 
 ## The platform's sandbox settings
 
@@ -114,31 +204,92 @@ bounds every session, whichever provider runs it:
 | `TAI_SANDBOX_EGRESS_ALLOW` | empty (every public address) | `hot` | the host names and CIDRs an `egress` session may reach; a provider that cannot enforce the list refuses an `egress` session while it is set |
 | `TAI_SANDBOX_INTERNAL_CIDRS` | empty | `hot` | the deployment's own private network, comma-separated, which an `internal` session reaches |
 
-A person's network reach is the per-person setting `TAI_SESSIONS_NETWORK_REACH`
-(`open` or `tools-only`); see [Sessions](/concepts/sessions#the-network-reach).
+## The ledger
 
-## The engine under Compose and Kubernetes
+Every worker reads one ledger of sandbox sessions and prepared environments, held in
+Redis: `TAI_SANDBOX_REDIS_URL`, or `TAI_DEFAULT_REDIS_URL` when it is unset. Each change
+to a row is one atomic script, so two workers never both create, wake or end one
+session, and every worker answers the same sessions. A Redis error propagates to the
+call that met it.
 
-Under Compose the engine is opt-in: the `profiles: ["sandbox"]` engine on a
-`sandbox-ctrl` control network. A session is an **inner** container of the
-rootless-dind daemon — NAT'd out for internet egress only, never on the
-deployment network, and unable to address serve, the backend, the datastores, or
-the engine itself.
+## Disks and the disk marker
 
-On Kubernetes, run the engine as its own workload (its privilege isolated to
-the engine pod, the app pod untouched) or point the provider at an external
-endpoint.
+An ephemeral session's disk dies with it. A persistent session has two durable disks,
+named from its `workspace_key`: the workspace, mounted at `/workspace`, and the home,
+mounted at the spec's `home_path`. Sleeping stops the compute and keeps both; a later
+create over the same key wakes the session over them.
 
-## Durability
+| Provider | The workspace | The home |
+| --- | --- | --- |
+| `sandbox-docker` | the volume `tai-sbx.<workspace_key>.workspace` | the volume `tai-sbx.<workspace_key>.home` |
+| `sandbox-local` | `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.workspace` | `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.home` |
 
-An ephemeral session's scratch dies with it. A persistent session binds the
-durable `tai-sbx-<workspace_key>` volume.
+The create that makes the disks writes a marker, the file `.tai42-session` holding the
+workspace key, at each disk's root. A wake reads both markers before anything else runs
+in the session, and refuses the wake where a disk is not the session's own:
+
+| Refusal | Meaning |
+| --- | --- |
+| `workspace lost: no marker` | the workspace has no marker: it was removed or emptied outside the platform, or the create that made it stopped before writing it |
+| `workspace lost: marker of <id>` | the workspace carries the marker of another key, `<id>` |
+| `home lost: no marker` | the home has no marker, for the same reasons |
+| `home lost: marker of <id>` | the home carries the marker of another key, `<id>` |
+
+The workspace is read first; the home's state meets the next wake. A refused wake
+creates nothing over the disks and leaves them as they were; the session fails with the
+cause, and fails the same way at each later wake. Closing the session removes both disks,
+which ends the refusal; a new session starts on fresh disks. No files verb serves or
+writes the marker.
 
 <Warning>
-A persistent session needs real, node-independent block storage from the
-distribution layer — a PVC on Kubernetes, a named volume in Compose. Without it,
-a session's data does not survive a node move.
+A persistent session needs real, node-independent storage under its disks — named
+volumes on the engine for `sandbox-docker`, durable storage under `SANDBOX_LOCAL_ROOT`
+for `sandbox-local`. Without it, a session's data does not survive a node move.
 </Warning>
+
+## Prepared environments
+
+A prepared environment is built once per definition and cached; each provider keeps it
+in its own form:
+
+- **`sandbox-docker`**: an image on the engine, tagged `tai-env:<digest>`, built from the
+  definition's base image with its `apt`, `pip` and `npm` packages; a definition that
+  names an `image` is that image as it is.
+- **`sandbox-local`**: the directory `<SANDBOX_LOCAL_ROOT>/.tai-env/<digest>`, its `pip`
+  packages in a virtual environment and its `npm` packages under a prefix, installed by
+  the host's `python3` and `npm`. It refuses `apt` packages and a custom `image`:
+  `this provider materialises a cached directory and cannot install apt packages; the base image carries them`.
+
+Both fetch packages on the `egress` tier, under the allow-list: a list that leaves out
+the package index fails the prepare. The reaper removes an environment no session names
+once it has gone unused for `TAI_SANDBOX_PREPARED_ENVIRONMENT_RETENTION_SECONDS`.
+
+## What `tai sandbox info` reports
+
+`tai sandbox info` prints what `GET /api/sandbox` returns:
+
+| Field | What it says |
+| --- | --- |
+| `present`, `provider`, `module` | whether a provider is installed, and which |
+| `policy` | the resolved `egress` ceiling, `isolation` floor, `scrub_transcript` and `durable` settings, present with or without a provider |
+| `tiers_enforced` | the network tiers the provider enforces, from the most closed to the most open |
+| `egress_allow_list` | `true` while the `egress` tier's public reach in force is the allow-list's |
+| `prepared_environments` | the count of ready prepared environments |
+| `sessions` | the count of the ledger's sessions, the same on every worker |
+
+With no provider installed, `tiers_enforced` is empty, `egress_allow_list` is `false`
+and both counts are `0`.
+
+## What it costs
+
+- **The ledger**: one Redis round trip per read of a row and one script per change of
+  one; a create writes its row twice.
+- **`sandbox-docker`**: the filter is written per tier network, not per session: a
+  create adds no rule, unless the session has way hosts — then one filter container
+  run before its start and one after its end. A reload of the reach rewrites the
+  filter in one run, and a container that starts during it waits for it.
+- **`sandbox-local`**: a reload of the reach rewrites the rules of every running
+  session's namespace, one write through each.
 
 ## Security posture
 
@@ -147,23 +298,20 @@ The engine control endpoint is code-execution authority. Keep it behind mTLS,
 never bare.
 </Warning>
 
-<Warning>
-Egress defaults **open**, so tool-result data is exfiltratable under it. The
-hardening path — a tighter `network` level plus an Anthropic-only proxy — is
-offered, not forced. An in-session model credential lives for the session
-lifetime.
-</Warning>
+Each tier's reach is the provider's own filter: on `sandbox-docker`, chains of its own
+on the engine's packet filter, one per tier network, written at registration, at every
+reload of the reach and after an engine restart, before the next session or build
+starts — no session runs on an engine whose filter is not installed. On
+`sandbox-local`, rules inside each session's network namespace that nothing the
+session runs can change. A session container mounts only its own two volumes, never
+the engine's client certificates.
 
-<Note>
-Set `SANDBOX_DOCKER_READINESS_PROBE_ENABLED` to have the provider PROVE, on every
-session create, that the engine's egress firewall is in force before it returns a
-session — a throwaway probe container on the egress tier that must not reach the
-engine control address and must reach its own resolver — and refuse the create
-loudly when it cannot. It is defense in depth for the window an engine restart opens
-under a running app; the engine's own healthcheck-gated start order remains the
-primary guarantee. See the `sandbox-docker` plugin page for the
-`SANDBOX_DOCKER_READINESS_*` settings.
-</Note>
+<Warning>
+Egress defaults **open**, so tool-result data is exfiltratable under it. Set
+`TAI_SANDBOX_EGRESS_ALLOW` to narrow the `egress` tier to the hosts a workload needs,
+or lower `sandbox_egress` to a closed tier. An in-session model credential lives for
+the session lifetime.
+</Warning>
 
 <Note>
 The platform tools a session's engine calls run outside the sandbox, through the tool
