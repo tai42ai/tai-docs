@@ -314,6 +314,23 @@ PAGES: list[dict] = [
         "modules": ["tai42_kit.logging"],
     },
     {
+        "slug": "kit-states",
+        "title": "State record validation (tai42_kit.states)",
+        "description": (
+            "The store-free record validator, the schema rules and walk it checks by, the effective-schema "
+            "composer, the state-template document validator, and the compile of a template's programs."
+        ),
+        "icon": "list-check",
+        "modules": [
+            "tai42_kit.states.record_validation",
+            "tai42_kit.states.schema_rules",
+            "tai42_kit.states.schema_walk",
+            "tai42_kit.states.templates.compose",
+            "tai42_kit.states.templates.validate",
+            "tai42_kit.states.templates.programs",
+        ],
+    },
+    {
         "slug": "skeleton-app",
         "title": "Skeleton app (tai42_skeleton.app)",
         "description": "The concrete TaiMCP app, including the raw fastmcp escape hatch.",
@@ -326,19 +343,6 @@ PAGES: list[dict] = [
         "description": "The public create_app factory for embedding the server in a user-owned ASGI process.",
         "icon": "server",
         "modules": ["tai42_skeleton.asgi"],
-    },
-    {
-        "slug": "skeleton-states",
-        "title": "State record validation (tai42_skeleton.states)",
-        "description": (
-            "The store-free record validator, the effective-schema composer, and the state-template document validator."
-        ),
-        "icon": "list-check",
-        "modules": [
-            "tai42_skeleton.states.schema",
-            "tai42_skeleton.states.templates.compose",
-            "tai42_skeleton.states.templates.validate",
-        ],
     },
 ]
 
