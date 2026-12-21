@@ -77,7 +77,8 @@ A step barrier: the consumer's `expected` map, the answers buffered so far, its 
 
 `deadlines` is the deadline each entry of the step stands to, `None` for an entry that has none. `waiters`
 are the runs that wait for the step's end, in the order they came. `under` is the chain key the step's run was
-dispatched under, `None` for the outermost run of its tree.
+dispatched under, `None` for the outermost run of its tree. `hands_on` are the members, each a call the step
+waits for, whose questions the step's run passes to its caller.
 
 **Attributes**
 
@@ -89,6 +90,7 @@ dispatched under, `None` for the outermost run of its tree.
 | `fields` | `dict[str, str]` |
 | `waiters` | `tuple[Waiter, ...]` |
 | `under` | `str \| None` |
+| `hands_on` | `frozenset[str]` |
 
 ### Members
 
@@ -361,6 +363,25 @@ The caller no longer holds the drive lease its write is guarded by; another writ
 | `step` | — |
 
 
+## MemberAnsweredError
+
+`tai42_kit.interactions._park_types.MemberAnsweredError`
+
+```python
+class MemberAnsweredError(ParkIndexError)
+```
+
+A member already answered was given a different answer; the first stands and nothing is written.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `thread_id` | — |
+| `step` | — |
+| `member` | — |
+
+
 ## ParkIndex
 
 `tai42_kit.interactions.park_index.ParkIndex`
@@ -393,6 +414,7 @@ async persist(
     other_steps: Sequence[StepFields] = (),
     waiter: Waiter | None = None,
     under: str | None = None,
+    hands_on: Collection[str] = (),
 ) -> None
 ```
 
@@ -420,6 +442,9 @@ waiter's pointer names this step, and lasts as long as its barrier.
 `under`: the chain key the step's run was dispatched under, `None` for the outermost run of its tree. A step
 parked again, or one that `replaces` another, keeps the one the first park gave.
 
+`hands_on`: the members, each the chain key of a call the step waits for, whose questions the step's run
+passes to its caller; each park gives its own.
+
 **Parameters**
 
 | Parameter | Type | Default | Description |
@@ -436,6 +461,7 @@ parked again, or one that `replaces` another, keeps the one the first park gave.
 | `other_steps` | `Sequence[StepFields]` | `()` | — |
 | `waiter` | `Waiter \| None` | `None` | — |
 | `under` | `str \| None` | `None` | — |
+| `hands_on` | `Collection[str]` | `()` | — |
 
 
 #### threads_with_live_barriers
@@ -561,12 +587,14 @@ async buffer(
 
 Buffer one member's answer into its barrier, idempotently, and report progress.
 
-A redelivered answer for a member already answered keeps the first one. Of answers given at the
-same moment, only the last one written reports no member open. The deadlines reported are read
+The same answer given again changes nothing of the step's answers. Of answers given at the same
+moment, only the last one written reports no member open. The deadlines reported are read
 before the write, so a drive that ends the step once it is written takes none of them away.
 
 `waiter`: the run that gives the answer and waits for the step's end, added to the step's waiters in the
-answer's own write, with its pointer, unless one of its chain key is there.
+answer's own write, with its pointer, unless one of its chain key is there. A run nested in a call the step
+still waits for cannot wait for the step: the answer's giver is nested where the current context is
+(`chained_lineage`).
 
 **Parameters**
 
@@ -577,6 +605,28 @@ answer's own write, with its pointer, unless one of its chain key is there.
 | `member_id` | `str` | — | — |
 | `answer` | `Any` | — | — |
 | `waiter` | `Waiter \| None` | `None` | — |
+
+
+#### remove_waiter
+
+`tai42_kit.interactions.park_index.ParkIndex.remove_waiter`
+
+```python
+async remove_waiter(self, thread_id: str, step: str, chain_key: str) -> int | None
+```
+
+Take the waiter of `chain_key` off the live step; how many waiters the step has left.
+
+The count is the step's own, whether or not it listed this waiter; `None` where the step stands no more. The
+waiter's pointer stands, so a redelivered abort finds the step again, and lapses with the TTL it has.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `chain_key` | `str` | — | — |
 
 
 #### claim
@@ -610,6 +660,7 @@ async finalize(
     resolution: Resolution,
     value: Any,
     fields_read: FieldsRead | None = None,
+    notes: Any = None,
 ) -> ResolutionRecord
 ```
 
@@ -625,6 +676,9 @@ The record lists the step's waiters, none of them served, and the chain key its 
 prefix, the empty one for all of them, that it does not name refuses the end: nothing is written, and
 `lease` still holds the step. A named field's value is not compared.
 
+`notes`: what the driver has to say of the end to the runs of its own that wait for it, opaque here and kept
+beside `value`; `None` for nothing.
+
 **Parameters**
 
 | Parameter | Type | Default | Description |
@@ -634,6 +688,7 @@ prefix, the empty one for all of them, that it does not name refuses the end: no
 | `resolution` | `Resolution` | — | — |
 | `value` | `Any` | — | — |
 | `fields_read` | `FieldsRead \| None` | `None` | — |
+| `notes` | `Any` | `None` | — |
 
 
 #### extend_horizon
@@ -796,7 +851,9 @@ What a resolved step stored: how it resolved, the value a redelivery replays, an
 `under` is the chain key the step's run was dispatched under: with one, `value` is the result of the call made
 under it; with `None` it is that run's own end. `waiters` are the step's waiters where it ended, none where its
 run parked again. `served` are the chain keys of those the end reached or who went on without the call.
-`returned` holds what the platform delivers for the step once every waiter is served, `None` before.
+`returned` holds what the platform delivers for the step, noted once every waiter is served or, with nothing to
+deliver, once a run that waited inline took the end; `None` before. `notes` is what the driver noted on the end
+for the runs of its own that wait for it, opaque here, `None` for nothing.
 
 **Attributes**
 
@@ -810,6 +867,7 @@ run parked again. `served` are the chain keys of those the end reached or who we
 | `served` | `frozenset[str]` |
 | `under` | `str \| None` |
 | `returned` | `tuple[Any] \| None` |
+| `notes` | `Any` |
 
 ### Members
 
@@ -882,6 +940,27 @@ TombstoneKind = Literal['live', 'resolved', 'detached']
 ```
 
 
+## WaitCycleError
+
+`tai42_kit.interactions._park_types.WaitCycleError`
+
+```python
+class WaitCycleError(ParkIndexError)
+```
+
+An answer's giver would wait for a step that itself waits for a run the giver is nested in; nothing is written.
+
+Each would then wait for the other alone, with no question left to answer.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `thread_id` | — |
+| `step` | — |
+| `key` | — |
+
+
 ## Waiter
 
 `tai42_kit.interactions._park_types.Waiter`
@@ -890,19 +969,21 @@ TombstoneKind = Literal['live', 'resolved', 'detached']
 class Waiter
 ```
 
-A run that waits for a step's end: the routing its fire takes, where it is nested, the door it was started at.
+A run that waits for a step's end: the routing its fire takes and the run it is of.
 
 `routing` is the chain routing bound around the dispatch the run made; its `chain_key` is the key the run parks
-on in its own driver's index. `lineage` holds every other chained call the run is nested in, outermost first.
-`door` is what the run goes on under and where its own end goes, `None` for a run started outside any.
+on in its own driver's index. `door_run_id` is the run's delivery id, `None` for a run started outside any door;
+its door is the platform's to hold, under the chain key. `holder_landing` is the caller-ask declaration the run
+stood under as a holder, `None` where none was made: whether a caller ask of the step lands while nobody waits
+inline for it.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `routing` | `ChainedResume` |
-| `lineage` | `tuple[str, ...]` |
-| `door` | `RunDoor \| None` |
+| `door_run_id` | `str \| None` |
+| `holder_landing` | `CallerAskLanding \| None` |
 
 ### Members
 
@@ -1177,7 +1258,13 @@ at the end. Omit it (the default) to open a fresh ledger for the whole drive at 
 `tai42_kit.interactions.park_adoption.fire_terminal_chain`
 
 ```python
-async fire_terminal_chain(routing: ChainedResume, result: Any, *, app: TaiApp | None = None) -> Any
+async fire_terminal_chain(
+    routing: ChainedResume,
+    result: Any,
+    *,
+    notes: Any = None,
+    app: TaiApp | None = None,
+) -> Any
 ```
 
 Fire a chained run's terminal `result`, settled where it was recorded, along `routing`; return the fire's.
@@ -1191,6 +1278,7 @@ the bound `tai42_app`.
 |---|---|---|---|
 | `routing` | `ChainedResume` | — | — |
 | `result` | `Any` | — | — |
+| `notes` | `Any` | `None` | — |
 | `app` | `TaiApp \| None` | `None` | — |
 
 
@@ -1286,7 +1374,7 @@ continuation bound here — so the claim point downstream reaches the same verdi
 `tai42_kit.interactions.park_adoption.terminal_chain_notice`
 
 ```python
-terminal_chain_notice(routing: ChainedResume, result: Any) -> tuple[str, dict[str, Any]]
+terminal_chain_notice(routing: ChainedResume, result: Any, notes: Any = None) -> tuple[str, dict[str, Any]]
 ```
 
 The `(delivery tool, payload)` a run's terminal fires along its captured chain routing.
@@ -1294,7 +1382,7 @@ The `(delivery tool, payload)` a run's terminal fires along its captured chain r
 A `RunFailed` result is a failed terminal: its opaque `outcome`
 rides as the `result` under the `failed` status. Any other result is a success, carried whole; a
 `RunEnd` is the value it holds. The payload keys are exactly the chain
-key, `result` and `status`.
+key, `result` and `status`, and `notes` where the run's driver noted something on the end.
 
 **Parameters**
 
@@ -1302,6 +1390,7 @@ key, `result` and `status`.
 |---|---|---|---|
 | `routing` | `ChainedResume` | — | — |
 | `result` | `Any` | — | — |
+| `notes` | `Any` | `None` | — |
 
 
 The drivers that park runs on a park index of their own, each registered once, and the failures they end steps by.
@@ -1569,10 +1658,40 @@ A waiter of a step's end has no entry yet: it is between its dispatch's return a
 `tai42_kit.interactions.park_wait.bound_waiter`
 
 ```python
-bound_waiter() -> Waiter | None
+async bound_waiter(until: datetime | None) -> Waiter | None
 ```
 
-The run that waits under the chain routing bound now, with its door, `None` where none is bound.
+The run that waits under the chain routing bound now, for the step it is written on; `None` for none.
+
+Called before that write: the platform holds the run's door from here on, for a wait to `until`, the step's latest
+deadline. The door and the declaration are those the run made its dispatch under, whatever run is driven now.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `until` | `datetime \| None` | — | — |
+
+
+## buffer_answer
+
+`tai42_kit.interactions.park_wait.buffer_answer`
+
+```python
+async buffer_answer(index: ParkIndex, thread_id: str, step: str, member_id: str, answer: Any) -> BufferResult
+```
+
+Buffer one member's answer (`ParkIndex.buffer`), whoever gives it and waits written as a waiter with it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `index` | `ParkIndex` | — | — |
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `member_id` | `str` | — | — |
+| `answer` | `Any` | — | — |
 
 
 ## deliver_end
@@ -1597,13 +1716,16 @@ before its waiter is noted, so the next delivery fires it and those after it.
 
 A run that waits for this drive inline, and is a waiter, is neither fired nor noted: it reads the end returned.
 Where that never reaches it, the platform's next delivery, which nobody waits for inline, fires it as any other.
+Beside it, a waiter that cannot be told because a run has not parked yet is left unnoted, the others are told, and
+the platform is told that a delivery is still owed.
 
 `abandoned`: the failure the platform gave the answer up with, at its bound. A waiter that cannot be told is then
 given up on in its own driver's index, under its own chain key, and its own waiters told so by this same rule; one
-that never parked fails under its chain key with nothing ended.
+that never parked fails under its chain key with nothing ended. A waiter whose own identity is refused is given up
+on so at any delivery.
 
 Returned: to a run that waits inline, the run's own end, or the result of the call made under the record's key as a
-`RunEnd` that names no run. To the platform, the run's own end; of a call, `ResumeBuffered` with no id where a
+`RunEnd` that names no run. To the platform, the run's own end; of a call, `ResumeHandedOff` where a
 waiter was told, else the call's end under its own key. The record keeps the platform's with its last mark. A step
 whose run parked again returns its wait, its waiters grown as the re-park grows them.
 
@@ -1690,8 +1812,9 @@ async grow_waiters(index: ParkIndex, thread_id: str, step: str, deadline: dateti
 Move each waiter of a live step, and each of theirs, out to wait at least to `deadline`; never earlier.
 
 A waiter's park, its barrier, its live set and its deadline grow (`extend_horizon`), at most to its driver's
-bound, and its driver keeps its run state as long. A waiter that has not parked reads the step's deadline at its
-own park; one that went on without the call keeps its tombstone as long; one whose step ended is left.
+bound, and its driver keeps its run state, and the platform its door, as long. A waiter that has not parked
+reads the step's deadline at its own park; one that went on without the call keeps its tombstone as long; one
+whose step ended is left.
 
 **Parameters**
 
@@ -1703,20 +1826,50 @@ own park; one that went on without the call keeps its tombstone as long; one who
 | `deadline` | `datetime \| None` | — | — |
 
 
+## held_landing
+
+`tai42_kit.interactions.park_wait.held_landing`
+
+```python
+held_landing(barrier: Barrier) -> AbstractContextManager[None]
+```
+
+Declare, around the drive of the step of `barrier`, the caller-ask landing of the run that holds it.
+
+Where nobody waits inline for the drive, that is the declaration a waiter of the step stood under as a holder.
+Nothing is declared where one does wait, whose own stands, or where no waiter made one.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `barrier` | `Barrier` | — | — |
+
+
 ## kill
 
 `tai42_kit.interactions.park_wait.kill`
 
 ```python
-async kill(key: str, reason: str, *, continuation_tool: str | None) -> None
+async kill(
+    key: str,
+    reason: str,
+    *,
+    continuation_tool: str | None,
+    run_delivery_id: str | None,
+) -> None
 ```
 
-End the step `key` is of for a run taken down for `reason`, and every run that waits for it, across drivers.
+End the step `key` is of for `reason`, across drivers: for a run taken down, or the step alone.
 
-`continuation_tool` is the continuation of a park id, `None` for a chained call's key. A live step is ended by
-its driver and recorded aborted, then each of its waiters is killed. A resolved step's waiters the end did not
-reach are killed; then its record is dropped, an aborted one kept. Idempotent: a kill redelivered finds what it
-left.
+`continuation_tool` is the continuation of a park id, `None` for a chained call's key. `run_delivery_id` is
+the run taken down, `None` where the step alone is ended.
+
+Where the step alone is ended, it first leaves the runs it waits on (`_leave_waited_runs`). A live step is
+ended by its driver and recorded aborted. Then each waiter the end did not reach is taken down by this same rule
+where it is of the run taken down, and told the end where it is not: that run goes on, and its own end goes to its
+own door. An aborted record stays, any other is dropped. Idempotent: a kill redelivered finds what it left. Called
+in the platform's frame of the kill.
 
 **Parameters**
 
@@ -1725,6 +1878,7 @@ left.
 | `key` | `str` | — | — |
 | `reason` | `str` | — | — |
 | `continuation_tool` | `str \| None` | — | — |
+| `run_delivery_id` | `str \| None` | — | — |
 
 
 What a parked run waits for behind a chain key: the step of another run, its deadline, the questions it is open on.
@@ -1742,7 +1896,10 @@ class OpenQuestions(NamedTuple)
 
 The questions a step still waits on, its own and those behind its chained calls, and their latest deadline.
 
-`deadline` is `None` where none of them has one.
+`deadline` is `None` where none of them has one. `members` names, per id, the member of the step it lies
+behind: itself for a question of the step's own, else the key of the chained call. `handed` are the ids the
+step's run passes to its caller: its own, and each of a run that every step on the way to it hands on; which of them
+are asked of the caller is the platform's to say.
 
 **Attributes**
 
@@ -1750,6 +1907,8 @@ The questions a step still waits on, its own and those behind its chained calls,
 |---|---|
 | `ids` | `tuple[str, ...]` |
 | `deadline` | `datetime \| None` |
+| `members` | `dict[str, str]` |
+| `handed` | `tuple[str, ...]` |
 
 
 ## WaitedStep
@@ -1771,6 +1930,23 @@ The live step a waiter waits for: the index it stands in, its thread and its id.
 | `step` | `str` |
 
 
+## live_barrier
+
+`tai42_kit.interactions.park_waited.live_barrier`
+
+```python
+async live_barrier(key: str) -> Barrier | None
+```
+
+The barrier of the live step a run is parked on with `key` among its members, `None` where none stands.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
+
+
 ## open_questions_behind
 
 `tai42_kit.interactions.park_waited.open_questions_behind`
@@ -1781,7 +1957,8 @@ async open_questions_behind(index: ParkIndex, thread_id: str, step: str) -> Open
 
 Every open question the live step waits on, through each chained call it waits for, however deep, in any index.
 
-A chained call whose step ended, or has not parked, has none. A step that is gone has none.
+A chained call whose step ended, or has not parked, has none. A step that is gone has none. A step two calls wait
+for is reached through the one that hands it on, where one does.
 
 **Parameters**
 
