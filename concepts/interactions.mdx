@@ -75,10 +75,11 @@ object a synchronous asker reads.
 
 What a **lapsed** `expiry_at` does is the park's **`on_expiry`** policy:
 
-- **`kill`** (the default) tears the whole run chain down. The parked run — and every
-  run linked above it — is failed, and a door that started it with a receiver is
-  delivered a single failure. An unanswered deadline ends the work rather than
-  resuming it.
+- **`kill`** (the default) ends the parked run, and with it every run waiting on it that
+  belongs to the same start. A door that started them with a receiver is delivered a
+  single failure. An unanswered deadline ends the work rather than resuming it. A run
+  started from another place that waits on the parked run is not ended: it is told that
+  the run failed and goes on, and its own end goes back to the place it was started from.
 - **`resume`** resumes the continuation with a reserved *interaction expired* marker
   in place of an answer, so the run takes its **expiry branch** rather than a real
   answer. Choose it when the run has an expiry path to run. The marker arrives as
@@ -102,8 +103,8 @@ park on one raises loudly.
 A parked ask can also be taken down on purpose: by the cancel door
 (`POST /api/interactions/{id}/cancel`, `tai interactions cancel`), by a door contract's
 `cancel_expr` or the `cancel_parked` tool, or by erasing the conversation thread, route or
-person it belongs to. Each one tears the whole run chain down, exactly as an
-`on_expiry="kill"` lapse does.
+person it belongs to. Each one ends the same runs an `on_expiry="kill"` lapse ends, and a
+waiting run started from another place is told of a failure in the same way.
 
 Every takedown, a lapse included, frees the channel's hold on the person at once. A channel
 that keeps one open question per person releases that person, so the next ask to them goes
@@ -165,13 +166,19 @@ nested in a run that is no session's:
   error the model reads, and nothing is stored.
 - **A nested run's pause.** A tool whose own run paused keeps its own pause, and the
   model call pauses on that call: the nested run's end comes back as the tool call's
-  result, its failure as the tool's error. The model call waits no longer than the
-  nearest of the nested question's deadline, `TAI_MODEL_CALL_CHAINED_PARK_HORIZON_CAP_HOURS`
-  (168 hours by default) and its own thread's retention.
-- **Where the answer goes.** The run's caller has gone, so the end of a paused run, its
-  answer or its failure, goes to the run that resumed it where that run waits for it;
-  else to the run's delivery address (a [conversation route](/reference/conversation-bridge)'s,
-  so a late answer lands in the conversation the person is in); else it
+  result, its failure as the tool's error; an aborted nested run counts as failed. The
+  model call waits no longer than the nearest of the nested question's deadline,
+  `TAI_MODEL_CALL_CHAINED_PARK_HORIZON_CAP_HOURS` (168 hours by default) and its own
+  thread's retention. When the nested run pauses again on a later deadline, the model call
+  waits longer with it, the other two counted from then.
+- **Where the end goes.** Several runs can wait on one paused run: the run that called it, and
+  a run that answered its question and waits for its end. Each of them gets that end, the
+  answer or the failure, and goes on, and each one's own end goes back to the place that run
+  was started from. A [lapse or a takedown](#sync-and-async) of the paused run ends the
+  waiting runs of its own start with it. Where no run called the paused run, its end goes to the run that resumed
+  it where that run waits for it; else to the run's delivery address (a
+  [conversation route](/reference/conversation-bridge)'s, so a late answer lands in the
+  conversation the person is in); else it
   [waits on the run's subject](/concepts/asking-the-caller#waiting-outcomes) until a door
   takes it. On a `thread` it also stands in the conversation, for the next call.
 
@@ -214,8 +221,12 @@ teardown that has not completed. Such work is first driven again
 `INTERACTIONS_REDELIVERY_DELAY_SECONDS` (30 seconds by default) after it was recorded, so a
 resume or teardown still running inside that wait is not driven a second time. Later attempts
 back off from the same base, the wait doubling each time and never longer than
-`INTERACTIONS_IDLE_TTL_SECONDS`. The reaper interval only sets how often the reaper looks; the
-redelivery delay sets when a recorded resume or teardown is due.
+`INTERACTIONS_IDLE_TTL_SECONDS`. A resume that broke off before it could finish (a store that
+failed, a caller cancelled while it waited) is due at once where a caller was waiting for its
+end, so the reaper's next pass drives it again. Where nobody was, the next attempt keeps to that
+growing wait. A run that had already ended is not run again: its recorded end is delivered. The reaper
+interval only sets how often the reaper looks; the redelivery delay sets when a recorded resume
+or teardown is first due.
 
 A model call holds its asks to a tighter deadline. The platform may still deliver an ask's
 answer or expiry up to that retention horizon after the deadline, so a

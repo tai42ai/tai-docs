@@ -304,7 +304,8 @@ worker:
 - **`flow_status`** reports the run's lifecycle state. While a run waits at an async park
   (`waiting_for_client`) it also carries `park`: `{interaction_ids, expiry_at}`, the asks
   that park waits on and its latest deadline (ISO-8601, or `null` when no ask has one). A run
-  continued and parked again on a later ask reports that later park. A stepped run's pause,
+  continued and parked again on a later ask reports that later park, and so does a run waiting
+  on another run once that run asks again. A stepped run's pause,
   or a park whose record cannot be read, carries `park: null`.
 - **`flow_state`** reads the run's checkpointed values: the [run state](#run-state).
 - **`flow_result`** reads the final result of a run that has ended, from its checkpoint — the
@@ -345,7 +346,7 @@ authoring tool (`validate_flow`, `validate_binding`, `read_flow`) through
 A subflow also **joins the dispatching run's trace** rather than minting a separate
 one, and so does the model call a Model card makes — see [one run, one
 trace](/operate/observe#one-run-one-trace). A subflow's join survives parking, including a
-completing child cascading into its parked parent.
+parked parent that goes on when its child ends.
 
 Every flow jq also binds **`$run`** — the executor's identity for the run the
 expression evaluates in — as `{id, epoch}`. `$run.id` is the run's session id (the
@@ -356,10 +357,11 @@ validation-time compile — `$run` is `null`.
 
 <Warning>
 A subflow's state writes are invisible to a later parent node unless that node opts
-in. A run's `$states` view is its snapshot from run start plus its own writes: a
-subflow's writes land on the shared record immediately, but a later parent node folds
-them in only if it sets [refresh state](#refresh-opt-in-state-re-read). Without it the
-parent keeps reading its mint-time snapshot — a silent stale read.
+in. A run's `$states` view is its snapshot from run start plus its own writes. A
+subflow called inside a run that binds states saves its writes together with that run's, when
+the run ends or parks; a later parent node folds them in only if it sets
+[refresh state](#refresh-opt-in-state-re-read), which reads them before they are saved.
+Without it the parent keeps reading its mint-time snapshot — a silent stale read.
 
 A subflow reads only the states **its own** bindings declare, fresh at its own start. The
 [declared-reads check](#declaring-the-states-a-node-reads) runs per subflow against that
@@ -501,10 +503,11 @@ A preset's [output map](/concepts/presets#input-and-output-maps), whether the pr
 a saved flow or over any other tool, applies to the held run's result when it resumes, so the
 holder reads the same mapped value it would read from a call that never parked.
 
-A held call that **fails** — a model call whose resumed run raised (a model or provider error,
-say), or one whose resume the platform gave up on — reaches the holder as a failure, never
-as a result: the holder fails, so its [On Error](#handling-a-nodes-error) runs, or the flow
-fails when none is set.
+A held call that **fails** — a flow that ended failed or was aborted, a model call whose resumed
+run raised (a model or provider error, say), or either one whose resume the platform gave up
+on — reaches the holder as a failure, never as a result: the holder fails, so its
+[On Error](#handling-a-nodes-error) runs and reads the held run's own error message, type and
+kind, or the flow fails when none is set.
 
 The [holder panel](/babelfish/studio#the-holder-panel) in the editor authors these
 slots; a [hand-authored outcome](/babelfish/wire-form) routes the held call's result
@@ -706,11 +709,9 @@ the holder settles that two ways:
   floor, or longer when the latest deadline the held step reported (its own ask's and every
   caller ask's) plus the redelivery horizon (`INTERACTIONS_IDLE_TTL_SECONDS`, default 1 day)
   ends later. Each later re-park of the released run grows it the same way past the new
-  deadline. No deadline refuses an ask exit. A terminal of the released run that arrives
-  after the release has lapsed is refused at delivery as a failure, never as the held
-  call's result (`no park-index entry for interaction_id '<chain key>'; cannot resume`): the
-  resuming holder fails, so its On Error runs, or the flow fails when none is set. A held
-  flow is not chained: its ask exit has no release.
+  deadline. No deadline refuses an ask exit. When the released run ends after the release
+  has lapsed, the holder that resumed it fails and never reads that end as the held call's
+  result: its On Error runs, or the flow fails when none is set.
 - **Send up (`send_up`).** Turn the send-up switch on and the holder parks the ask as a
   nested park and hands it **up** to this flow's own caller unchanged, for a run
   further up to answer. With send-up on, there is no ask exit to wire.
@@ -724,7 +725,13 @@ ask exit as usual. When it asks a person, or asks the caller with send-up on, th
 parks on that run again, and a caller ask goes up as this flow's own.
 
 The flow goes on when the held run ends: the holder settles on its result, or fails when the
-held run failed.
+held run failed or was aborted.
+
+**Several runs can wait on one held run**: the flow that started it, and a flow whose holder
+resumed it from elsewhere. Each gets the held run's end and goes on, and each flow's own end goes
+back to the place that flow was started from. When the held run is cancelled, or an unanswered
+deadline kills it, the waiting flows of its own start end with it; a flow started from another
+place is told that the held run failed, and goes on.
 
 <Frame caption="A node card with its ask exit wired.">
   <img className="block dark:hidden" src="/images/studio/ask-exit-light.png" alt="A node card with its ask exit wired." />
@@ -964,7 +971,9 @@ A run cut for time fails this way too, with the error kind `timed_out` and the s
 [form reaction](/concepts/interactions#the-deadline-and-failing-loudly), and a backend's
 [job budget](/concepts/backends#the-job-budget). The cut comes up to three seconds before
 the budget ends, and the flow-level On Error runs in that time, so keep its work short: at
-the end of the budget it is stopped. An aborted run is not a failure, and no On Error runs.
+the end of the budget it is stopped. An aborted run is not a failure, and none of its own On
+Errors runs; a flow that waits on it is told that it failed, so
+[that flow's On Error runs](#calling-another-flow-cancel-resume-start).
 
 To recover from a failure and keep running, put the On Error on the failing node
 instead. The editor names which of the two you are editing on the form itself, so
@@ -1816,12 +1825,11 @@ states as its subset options — never the parent's.
   already-**finished** upstream node (or another completed flow) committed after this
   run's mint-time seed, or a write whose channel update was rolled back at an interrupt
   boundary. A [subflow](#inputs-and-results) a parent node invokes is this case — its
-  updates commit immediately but stay invisible to a later parent node until that node
-  refreshes. It is **not** a race primitive — the re-read is a single point-in-time
-  snapshot with no lock span, so a writer racing *concurrently* is still a
-  [keyed-op](#keyed-state-list-ops) or [compare-and-set guard](#cross-flow-state-writers)
-  concern, never this one. A record that reads **absent/erased** skips the landing
-  entirely: a refresh cannot observe a deletion.
+  updates stay invisible to a later parent node until that node refreshes. It is **not** a
+  race primitive — the re-read is a single point-in-time snapshot with no lock span, so a
+  writer racing *concurrently* is still a [keyed-op](#keyed-state-list-ops) or
+  [compare-and-set guard](#cross-flow-state-writers) concern, never this one. A record that
+  reads **absent/erased** skips the landing entirely: a refresh cannot observe a deletion.
 - **Once at loop entry.** On an **iterate** (and its **map** face) the re-read fires
   **once, at loop entry** — re-entries through the body back-edge skip the barrier — so
   every iteration's body, and any `while` predicate, inherits the same entry-time
@@ -2220,7 +2228,9 @@ deadline, or past that point, is refused loudly at suspend
 (`AsyncParkExpiryBeyondRetentionError`). An answer that still finds the run's checkpoint gone
 is answered failed with `ResumeCheckpointGoneError`. A holder that parks on its held call (a
 send-up caller ask, or a held flow's own park) parks under the latest deadline among the held
-call's open asks, so the same bound applies to it.
+call's open asks, so the same bound applies to it. When the held run parks again on a later
+deadline, the holder's run waits longer with it and its checkpoint is kept as long, within the
+same bound counted from then.
 
 <Note>
 `FLOW_` is an [owned settings prefix](/concepts/config-and-secrets#owned-settings-prefixes) of the engine.

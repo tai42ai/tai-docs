@@ -7,19 +7,19 @@ icon: "floppy-disk"
 
 Checkpoint savers for LLM graph state: the provider registry, the per-loop registry, and the retention seams.
 
-A checkpoint store is a registration of `CheckpointProvider` (its name, its facts, the hooks the
-kit applies its features through); the kit's built-in stores register at this package's import. The
-one delete of a checkpoint thread, the owner-declared thread retention, the finished-thread ledger calls,
-the live-thread filter registry, the `SharedValue` marker (a value stored once per thread, whatever
-its size) and the pieces a store's registration builds on (the shared-value chunker and resolver, the value
-store and ledger protocols, the msgpack value encoding) are exported here.
+A checkpoint store is a registration of `CheckpointProvider` (its name, its facts, the hooks the kit
+applies its features through); the kit's built-in stores register at this package's import. The one delete and
+the one keep of a checkpoint thread, the owner-declared thread retention, the finished-thread ledger calls,
+the live-thread filter registry, the `SharedValue` marker (a value stored once per thread, whatever its
+size) and the pieces a store's registration builds on (the shared-value chunker and resolver, the value store
+and ledger protocols, the msgpack value encoding) are exported here.
 
 ## CHECKPOINT_STORE_FORMAT_GENERATION
 
 `tai42_kit.llm.checkpoint.store_format.CHECKPOINT_STORE_FORMAT_GENERATION`
 
 ```python
-CHECKPOINT_STORE_FORMAT_GENERATION: Final[int] = 4
+CHECKPOINT_STORE_FORMAT_GENERATION: Final[int] = 5
 ```
 
 
@@ -210,6 +210,45 @@ store's retention is `native_ttl`.
 |---|---|---|---|
 | `resource` | `CheckpointResource` | — | — |
 | `waiting_minutes` | `int` | — | — |
+
+
+#### keep_thread
+
+`tai42_kit.llm.checkpoint.providers.CheckpointProvider.keep_thread`
+
+```python
+async keep_thread(self, resource: CheckpointResource, thread_id: str, until: datetime) -> None
+```
+
+Keep every key `thread_id` holds in `resource` at least until `until`, its shared values included.
+
+It shortens no life and creates no key. Required when the store's retention is `native_ttl`, the
+only one the kit calls it for: every other store's threads never expire by themselves.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `resource` | `CheckpointResource` | — | — |
+| `thread_id` | `str` | — | — |
+| `until` | `datetime` | — | — |
+
+
+#### check_thread_name
+
+`tai42_kit.llm.checkpoint.providers.CheckpointProvider.check_thread_name`
+
+```python
+check_thread_name(self, name: str) -> None
+```
+
+Raise where the store cannot keep a thread of `name`; nothing is written. Default: every name is kept.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
 
 
 #### serializer
@@ -1039,7 +1078,8 @@ class ThreadRetention
 
 How long a checkpoint thread is kept, in minutes, bounded by the platform's values.
 
-`waiting_minutes`: after its last write, while its owner may still continue it.
+`waiting_minutes`: after its last write, while its owner may still continue it; longer where a run
+waits on it for longer.
 `finished_minutes`: after its owner marked it finished.
 
 Every value is checked when it is built, so every seam that takes one (the saver views, the
@@ -1249,6 +1289,46 @@ as_utc(at: datetime) -> datetime
 | `at` | `datetime` | — | — |
 
 
+## check_checkpoint_thread_name
+
+`tai42_kit.llm.checkpoint.thread_name.check_checkpoint_thread_name`
+
+```python
+check_checkpoint_thread_name(provider: str | None, name: str) -> None
+```
+
+Raise where the store `provider` names cannot keep a thread of `name`; nothing is written.
+
+`None` is the deployment's configured checkpoint provider. Called before a run does any work, so a run whose
+thread no save could write is refused before its first step.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `provider` | `str \| None` | — | — |
+| `name` | `str` | — | — |
+
+
+## checkpoint_needed_until
+
+`tai42_kit.llm.checkpoint.providers.checkpoint_needed_until`
+
+```python
+checkpoint_needed_until(deadline: datetime) -> datetime
+```
+
+Until when the checkpoint of a run waiting on an ask due at `deadline` is needed.
+
+The platform may deliver the ask's answer or expiry up to its redelivery horizon after the deadline.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `deadline` | `datetime` | — | — |
+
+
 ## checkpoint_park_horizon
 
 `tai42_kit.llm.checkpoint.providers.checkpoint_park_horizon`
@@ -1257,11 +1337,10 @@ as_utc(at: datetime) -> datetime
 checkpoint_park_horizon(provider: str, retention: ThreadRetention | None = None) -> timedelta | None
 ```
 
-How long a parked run's checkpoint is kept on `provider`; `None` when the store does not outlive the process.
+How long a park keeps its run's checkpoint on `provider`; `None` when the store does not outlive the process.
 
-On a durable provider a parked thread's last write is its park checkpoint, and the thread is kept its
-waiting retention after it — the owner's declared one, else the platform's — so a park may wait at
-most that long.
+On a durable provider a park keeps the whole thread its waiting retention from then — the owner's
+declared one, else the platform's — so a park may wait at most that long.
 
 **Parameters**
 
@@ -1434,6 +1513,42 @@ as spans of the live trace.
 | `resource` | `CheckpointResource` | — | — |
 
 
+## keep_checkpoint_thread
+
+`tai42_kit.llm.checkpoint.thread_keep.keep_checkpoint_thread`
+
+```python
+async keep_checkpoint_thread(
+    thread_id: str,
+    *,
+    until: datetime,
+    provider: str | None = None,
+    conn_string: str | None = None,
+) -> None
+```
+
+Keep every key `thread_id` holds, in every namespace, at least until `until`.
+
+No life is shortened and no key is created: a thread the store does not hold is left alone.
+`until` must be timezone-aware. `provider` and `conn_string` resolve independently:
+`None` is the deployment's configured checkpoint provider, respectively its configured connection
+string. A store error propagates.
+
+Only a store whose keys expire by themselves (`native_ttl`) has anything to lengthen; on any other
+this does nothing. A swept store's threads leave it only through the checkpoint sweep, which spares a
+thread a live-thread filter claims whatever its age, and an in-process store's threads end with the
+process.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `thread_id` | `str` | — | — |
+| `until` | `datetime` | — | — |
+| `provider` | `str \| None` | `None` | — |
+| `conn_string` | `str \| None` | `None` | — |
+
+
 ## latest_park_deadline
 
 `tai42_kit.llm.checkpoint.providers.latest_park_deadline`
@@ -1444,9 +1559,8 @@ latest_park_deadline(provider: str, retention: ThreadRetention | None = None) ->
 
 The latest ask deadline a park taken now on `provider` can serve; `None` on a store dying with the process.
 
-The park's checkpoint is written at or after now and kept `checkpoint_park_horizon` after
-it. The platform may deliver an ask's answer or expiry up to its redelivery horizon after the
-deadline, so the latest deadline is the checkpoint's earliest expiry less that horizon: a
+The park keeps the whole thread `checkpoint_park_horizon` from a moment at or after now. The
+latest deadline is the one whose `checkpoint_needed_until` is the end of that time: a
 delivery at any moment the platform still holds the ask finds the checkpoint.
 
 **Parameters**
@@ -1592,8 +1706,8 @@ Register `cls` under its `name`; usable as a class decorator.
 
 Raises `TypeError` for a class that is not a `CheckpointProvider`, misses a hook or
 declares facts that are not `CheckpointProviderFacts`, and `ValueError` for a malformed
-name, a `native_ttl` store without `saver_with_waiting`, or a name
-another class holds. The same class registered again is a no-op.
+name, a `native_ttl` store without `saver_with_waiting` or
+`keep_thread`, or a name another class holds. The same class registered again is a no-op.
 
 
 ## register_live_thread_filter

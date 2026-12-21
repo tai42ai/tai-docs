@@ -295,15 +295,17 @@ PAGES: list[dict] = [
         "slug": "kit-interactions",
         "title": "Park index and park seams (tai42_kit.interactions)",
         "description": (
-            "The shared park index, the terminal chain notice, and the give-up handler seam a driver "
-            "that parks registers so the waiter of a park its driver ends (an abandoned resume, or a "
-            "resumed answer a preset's output map refused) is told."
+            "The shared park index, the terminal chain notice, the driver seam a consumer that parks runs "
+            "registers, and the acts on the runs that wait for a parked step: deliver its end, wait longer "
+            "with it, give up on it, end them with it."
         ),
         "icon": "square-parking",
         "modules": [
             "tai42_kit.interactions.park_index",
             "tai42_kit.interactions.park_adoption",
-            "tai42_kit.interactions.park_giveup",
+            "tai42_kit.interactions.park_drivers",
+            "tai42_kit.interactions.park_wait",
+            "tai42_kit.interactions.park_waited",
         ],
     },
     {
@@ -381,9 +383,10 @@ REQUIRED_SYMBOLS = [
     "RunFailed",
     "ParkIndex",
     "terminal_chain_notice",
-    "ParkGiveUpOutcome",
-    "register_park_giveup_handler",
-    "fire_park_giveup",
+    "ParkDriver",
+    "register_park_driver",
+    "deliver_end",
+    "give_up",
     "CheckpointProvider",
     "CheckpointValueStore",
     "FinishedThreadLedger",

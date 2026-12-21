@@ -145,7 +145,6 @@ a resuming driver's resume state is keyed by this id, not carried here.
 | `resume_owner` | `str \| None` |
 | `interaction_ids` | `list[str]` |
 | `caller_interaction_ids` | `list[str]` |
-| `output_stages` | `list[PresetOutputStage]` |
 
 
 ## ResumeBuffered
@@ -156,22 +155,39 @@ a resuming driver's resume state is keyed by this id, not carried here.
 class ResumeBuffered(BaseModel)
 ```
 
-A resume that did NOT drive its step to a terminal: sibling asks are still open.
+A resume that did NOT drive its run to a terminal: questions the run waits on are still open.
 
-One step of a held run can park SEVERAL asks in parallel. Answering one of them
-buffers that answer and leaves the step suspended until the last sibling resolves. A resuming
-driver returns this in place of a terminal to say exactly that: `remaining_ids` are the
-still-unanswered asks of the same step. It is NOT terminal — the platform's delivery chokepoint
+A held run can wait on SEVERAL asks at once, its own and those of the runs nested in it.
+Answering one of them buffers that answer and leaves the run suspended until the last resolves. A
+resuming driver returns this in place of a terminal to say exactly that: `remaining_ids` are the
+questions the waiting run still has open. It is NOT terminal — the platform's delivery chokepoint
 delivers nothing for it (the run stays parked), and `visit` normalises it to the caller/user
-partition of the remaining ids. Generic: it names interaction ids only, no driver
-or engine state. Kept by TYPE through the run-tool seam alongside `SuspendedInteraction` so a
-caller recognises a still-suspended step rather than mistaking it for a terminal result.
+partition of the remaining ids. Kept by TYPE through the run-tool seam alongside
+`SuspendedInteraction` so a caller recognises a still-suspended run rather than mistaking it
+for a terminal result.
+
+A remaining id may name a chained call, of which the interactions store holds nothing, so the
+driver reports what it alone knows of the waiting step. Both facts stay in process: the wire
+marker carries `remaining_ids` alone.
+
+No remaining id means every answer is in and this resume has no end to deliver: another worker
+drives the run on and delivers it, or the end was handed to the caller that waited for it, or
+the driver gave up on the delivery this resume was made for. A caller that waits for the outcome
+is turned away.
+
+`resume_owner` is the resume continuation the waiting step is resumed under; `None` means the
+driver names none, and the continuation the open asks store stands.
+
+`expiry_at` is the latest deadline among `remaining_ids`, `None` when the driver reports
+none.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `remaining_ids` | `list[str]` |
+| `resume_owner` | `str \| None` |
+| `expiry_at` | `datetime \| None` |
 
 
 ## RunFailed
@@ -194,6 +210,9 @@ fixed failure line, under the same rules as `RunTerminalFailed`'s
 `reply`: the platform never inspects or changes it, and the target that sets it owns that it
 is safe for the participant. `None` means no reply.
 
+`run_delivery_id` names the run that failed, whose id the failure is delivered under; `None` is the run
+whose question was answered, as in `RunEnd`.
+
 **Attributes**
 
 | Attribute | Type |
@@ -201,4 +220,5 @@ is safe for the participant. `None` means no reply.
 | `model_config` | — |
 | `outcome` | `dict[str, Any]` |
 | `reply` | `ReplyText \| None` |
+| `run_delivery_id` | `str \| None` |
 
