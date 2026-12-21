@@ -730,12 +730,12 @@ nothing of the refused batch staged.
 While the unit is open, a read of a subject the unit has staged is served from the
 **projection** — the committed document overlaid with the scope's staged writes in
 order, so a later step reads its own earlier writes — while every other scope still
-sees only the committed document.
+sees only what was saved.
 
-`commit` writes the unit's validated intent — every staged batch, plus any calls deferred
-with `defer_call` — as one **pending save** in one small transaction. On the serving loop `commit` returns before
-the records are applied, so the run's reply never waits on the record writes; the save is applied
-after the reply (see [Pending saves](#pending-saves)): every staged subject lands in one
+`commit` writes the unit's validated intent — every batch staged since the unit was last saved, plus
+any calls deferred with `defer_call` — as one **pending save** in one small transaction. On the
+serving loop `commit` returns before the records are applied, so the run's reply never waits on the
+record writes; the save is applied after the reply (see [Pending saves](#pending-saves)): every staged subject lands in one
 transaction, all-or-nothing, and the save is removed in that same transaction. A subject whose
 committed record and declaration are unchanged since it was staged gets its already validated
 projected document written as it stands; a subject whose record, declaration, or `op_id` ledger
@@ -745,15 +745,32 @@ schema is checked once per staged batch. The guards and `op_id` idempotency are 
 apply; a replay whose answer differs from the staged projection is logged and counted. `commit`
 returns the staged answers, the pending save's id, and the number of deferred calls. A unit that
 staged nothing and deferred nothing writes no save.
-`discard` drops the staging. A unit left open when its scope ends is discarded at
-teardown and the discard is logged.
+`discard` drops the staging; what was saved before it stays. A unit left open when its scope ends is
+discarded at teardown and the discard is logged.
+
+A unit can be saved before its commit. `tai42_app.states.save_staged()` writes what the unit open
+around the caller has staged so far as a pending save of its own, and the unit **stays open**. A run
+that pauses under a unit another run opened saves this way first, so what the run writes to a
+subject after the answer lands after everything staged on that subject before the pause.
+
+- From that save on, every other reader sees those writes: a read of their subjects waits for the
+  save as for any pending save.
+- Inside the unit the next read or stage starts from the store, waits for the save too, and may
+  therefore read what others wrote meanwhile. `commit` later writes only what was staged since.
+- The deferred calls and the writes and calls held for the reply stay with the unit until its commit.
+- With no unit open, or nothing staged, nothing is written.
+- A save that cannot be written ends the unit. The error is raised to the run that is pausing, which
+  then does not pause; what was staged is dropped, and every later stage, save, commit, discard or
+  deferred call on the unit raises `StateUnitSaveFailedError`, naming the first error. The run that
+  opened the unit therefore fails too, also where it handled the failure of the run it called.
 
 A committed or discarded unit refuses any further stage, commit, discard, or
-deferred call with `StateUnitClosedError` (a `RuntimeError`).
+deferred call with `StateUnitClosedError` (a `RuntimeError`); `StateUnitSaveFailedError` is one too.
 
-`defer_call(tool, arguments)` queues a tool call to run after the save's
-records apply. The arguments must be plain JSON and the tool must exist, or the call is refused
-at once with `DeferredCallRefusedError`. The call runs later under the identity, run attribution,
+`defer_call(tool, arguments)` queues a tool call to run after all the unit's writes apply, those
+saved before the commit included: while such a save is pending the call waits, and where it failed
+the call does not run. The arguments must be plain JSON and the tool must exist, or the call is
+refused at once with `DeferredCallRefusedError`. The call runs later under the identity, run attribution,
 state context, and trace the caller had when it deferred it, as an outermost tool dispatch (so
 authorization, retry policy, run recording, and tracing all apply), with the idempotency key
 `<save id>:<index>` in its extras under `tai42/idempotency_key`. A discarded unit drops the
@@ -792,18 +809,23 @@ TTL, or on every read while that cache is off) produces different text.
 
 ## Pending saves
 
-A **pending save** is the durable intent a unit commit writes before the reply: the staged
-writes of every subject the run touched, and the calls it deferred. It is applied after the
-reply, and every reader of its subjects waits for it, so a participant's next message reads its
-own previous turn.
+A **pending save** is the durable intent a unit of work writes before the reply: the staged
+writes of every subject the run touched, and, at the unit's commit, the calls it deferred. It is
+applied without holding up the reply, and every reader of its subjects waits for it, so a
+participant's next message reads its own previous turn.
 
 **Who writes one.** A unit of work's commit, a door binding's updates on a tool call, and a
-parked run's deferred binding updates each write one pending save. The
+parked run's deferred binding updates each write one pending save. A run also saves what is staged
+**before it pauses**: a run with a unit of its own commits it, and a nested run saves
+[what the unit around it has staged](#unit-of-work), its caller's writes included, and leaves that
+unit open. A flow does so whether or not it binds a state, and so does a
+[model call](/concepts/agents#a-pause). One unit of work can therefore write several pending saves;
+those that share a subject apply in the order they were written. The
 [writes a turn holds for its reply's outcome](#a-write-on-the-replys-outcome) are a pending save
 of their own, written by the same commit and applied once the reply lands.
 
-**Applying.** On the serving loop the save is applied in its own task right after the commit
-returns. Off it — a backend whose jobs run on their own loop, such as Celery — the records are
+**Applying.** On the serving loop the save is applied in its own task right after it is
+written. Off it — a backend whose jobs run on their own loop, such as Celery — the records are
 applied inline and the deferred calls are left to the next sweep pass; a backend whose jobs run
 on the process's serving loop, such as ARQ, runs them in the worker right after the job. A
 **sweep** runs in every serve process and backend worker every `STATES_OUTBOX_SWEEP_SECONDS`,
