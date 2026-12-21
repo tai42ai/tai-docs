@@ -118,8 +118,9 @@ current one while records exist, send a migration beside it: see
 
 A **state template** is a reusable schema fragment with fillable parameters,
 per-path writer regimes, attach-time declarations, a set of **template jq** programs,
-an optional **reconcile** program, and a trace switch. It is a document the platform
-owns:
+an optional **reconcile** section (the programs that settle open records when an attachment's
+declarations change, and what a close takes from the caller), and a trace switch. It is a
+document the platform owns:
 
 ```json
 {
@@ -160,6 +161,7 @@ Every section is typed:
 | `parameters` | `{name: {schema, default?}}` — `default` is absent when the parameter has none (an explicit `null` is a default) |
 | `regimes` | `[{path, regime}]` — `path` is a list of non-empty keys or `"*"` (`[]` is the root); `regime` is `single`, `composing`, or `free` |
 | `reads` | `programs` or `free` (the default) — who may read the record subtree under each attachment; see [Reads](#reads) |
+| `reconcile` | `{orphans, close, input?}` — `input` is `{schema, check?}`; `null` when the template declares none; see [Attach reconciliation](#attach-reconciliation) |
 | `trace` | `{enabled}` — a boolean, `false` when the template declares no switch |
 
 <Frame caption="A state template in the studio, each section shown typed.">
@@ -211,7 +213,7 @@ template's jq file.
 
 A body may also be a stored text, `{"id": "<stored id>"}`, rendered before it runs. A save
 renders and compiles every body — `declarations.check`, each `template_jq.<name>.jq`, each
-`reconcile.orphans|close|resolutions` — and refuses a template whose body does not render or
+`reconcile.orphans|close|input.check` — and refuses a template whose body does not render or
 compile. The same compile guards the stored texts afterwards: a write of a text a saved
 template's body reads (the body's own id, or a text it includes, extends or imports at any
 depth) recompiles that template with the new text, as the writer, and is refused (`409`, naming
@@ -263,7 +265,9 @@ unit. The atomicity is automatic; nothing configures it.
 
 **Attaching** a template places its fragment at a path in a state's document. The template is
 named in the URL segment (`PUT …/attachments/{template}`), never in the body; the body carries
-only `path`/`parameters`/`declarations`/`options` (the last a per-operation, never-stored bag):
+only `path`, `parameters`, `declarations`, `options` (per-operation directives for the
+[reconcilers](#attach-reconciliation), never stored) and `migration` (see
+[Changing a state's shape](#changing-a-states-shape)), and any other key is refused. For example:
 
 ```json
 { "path": ["extras"], "parameters": {}, "declarations": {}, "options": {} }
@@ -327,23 +331,92 @@ attachment's own path).
 ### Attach reconciliation
 
 Replacing a live attachment's `declarations` can retire part of a template while the state
-still holds OPEN records shaped by the old declarations. The platform runs a built-in
-**reconciler** that reads the template's `reconcile` program, and a consumer may register its
+still holds OPEN records shaped by the old declarations. A template that declares a
+**`reconcile`** section says how to find those records and how to close them:
+
+| Key | What it is |
+|---|---|
+| `orphans` | a jq program run over each record's attached subtree. It returns a list of `{id, label}` objects (both strings), one per item the new declarations no longer cover. Any other key on an item travels to `close` |
+| `close` | a jq program run once per orphan over that record's attached subtree. It returns the list of template-relative ops that closes the orphan |
+| `input` | optional: what a close takes from the caller. `schema` is the JSON Schema of the close input, an object, and the optional `check` is a jq predicate over it: `true` admits the input, and a string is the refusal's message |
+
+Each program is written inline as `{"content": "…"}`, or names a stored template as
+`{"id": "…"}`. All three bind the attachment's `$parameters`, `$declarations` (the ones the update
+writes) and `$previous` (the ones before it). `close` also binds `$orphan`, the item `orphans`
+returned, and `$input`, the close input (`{}` when the template declares no `input`). See
+[jq variables](/concepts/jq-variables#template-jq).
+
+With these two sections, a template keeps items of the kinds its declarations list and asks for a
+reason to close an open item whose kind is dropped:
+
+```json
+{
+  "declarations": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "kinds": { "type": "array", "items": { "type": "string" } },
+        "reasons": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["kinds", "reasons"]
+    }
+  },
+  "reconcile": {
+    "orphans": { "content": "[(.items // [])[] | select(.open and (.kind | IN($declarations.kinds[]) | not)) | {id, label: .kind}]" },
+    "close": { "content": "[{op: \"merge_by_key\", path: [\"items\"], key_field: \"id\", value: [{id: $orphan.id, open: false, reason: $input.reason}]}]" },
+    "input": {
+      "schema": {
+        "type": "object",
+        "properties": { "reason": { "type": "string", "title": "Reason" } },
+        "required": ["reason"],
+        "additionalProperties": false
+      },
+      "check": { "content": "if (.reason | IN($declarations.reasons[])) then true else \"reason \\(.reason) is not one the declarations allow\" end" }
+    }
+  }
+}
+```
+
+An update that drops the kind `alert` while a record holds an open `alert` item is refused
+(`422`) and writes nothing. Beside the message, the answer carries `reconcile: true` and the
+`orphans`, each with its `subject`, `kind`, `id` and `label`:
+
+```text
+updating the declarations of template 'utilities' on state 'status' would orphan 1 open record item(s) the new declarations no longer cover: [thread:t-1] alert (id a-1). Repeat the update with options.close — the close input the template's reconcile declares ({} when it declares none) — to close them.
+```
+
+To close them, repeat the update (`PATCH /api/states/status/attachments/utilities`) with the
+close input under `options.close`:
+
+```json
+{
+  "declarations": { "kinds": ["notice"], "reasons": ["withdrawn", "replaced"] },
+  "options": { "close": { "reason": "withdrawn" } }
+}
+```
+
+The close input is judged whenever it is sent, also when nothing is orphaned: an input the
+`schema` or the `check` does not admit is refused (`422`). A template without an `input` takes
+`"close": {}` and refuses any key in it. The closes and the new declarations commit in one
+transaction, so a refusal at any step leaves both the records and the declarations as they were.
+
+The platform runs this section through its own **reconciler**, on every declarations update; a
+first attach has no earlier declarations, so there it does nothing. A backup import that
+overwrites an attachment's declarations runs no reconciler. A consumer may register its
 own with `register_attach_reconciler(reconciler)` — a pre-write hook run inside every `attach`
 and `update_attachment_declarations` write, after the validators and before the write. It
-receives an `AttachReconcileContext`: the `state` name, the template document, the `operation`
+receives an `AttachReconcileContext`: the `state` name, the template document, the `path` the
+template is attached at, the attachment's effective `parameters`, the `operation`
 (`attach` | `update_declarations`), the `previous_declarations` (`None` on a first attach) and
-`new_declarations`, the attach `options`, and a record door bound to the state. The reconciler
-either **raises** to refuse the attach (naming the records the new declarations would orphan)
-or **writes resolutions** through the context's record door and returns, letting the attach
-commit with those writes.
+`new_declarations`, the attach `options`, and a record door bound to the state (`records`). The
+reconciler either **raises** to refuse the write (naming the records the new declarations would
+orphan) or **writes its record changes** through the record door and returns, letting the write
+commit with them.
 
 The `options` bag on the `PUT`/`PATCH` attach body (`AttachBody.options`, `--options` on the
-CLI) is a free-form, **per-operation** directive bag the reconciler reads to decide how to
-settle open records against the new declarations — for example, whether to close records the
-new declarations no longer cover. It is passed to the reconcilers for THIS attach only,
-**never stored or served back**; any key outside
-`path`/`parameters`/`declarations`/`options` is refused.
+CLI) carries **per-operation** directives for the reconcilers. The platform's own reconciler
+reads one key, `close`; any other key is for a registered reconciler. The bag is passed to the
+reconcilers for THIS write only, **never stored or served back**.
 
 ### Detaching
 
@@ -1123,7 +1196,7 @@ subject's pending save is still not applied after `STATES_OUTBOX_DRAIN_TIMEOUT_S
 Two command groups mirror the HTTP surface. `tai states` manages declarations,
 attachments, subjects, records, and the audit trail — `list`, `get`, `put`, `delete`,
 `migrations`, `stats`, `attachments`, `attach`, `get-attachment`, `update-attachment` (its `--options`
-carrying the per-operation reconcile directives),
+carrying `close`, the input that closes the orphaned records),
 `detach`, `subjects`, `search`, `validate`, `check`, `read`, `replace`, `merge`, `apply`, `template-jq`
 (`eval` an input program, `apply` an update program), `erase`,
 `fold`, `writes`, `consumers`, `prune`, and `pending-saves` (`list`, `retry`,
