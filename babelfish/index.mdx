@@ -287,6 +287,23 @@ graph invocations; a running tool call finishes first (`hard=True` cancels it). 
 reaches every worker by event, and a worker that misses the event still sees the request
 within 20 seconds.
 
+Aborting a flow that waits for an answer withdraws its open questions. What else ends depends on
+who started the flow and who waits:
+
+- **A flow started from a door** (a conversation route, a hook, a schedule, a tool call) ends with
+  its whole run, the flows nested in it included. The place it was started from is delivered
+  `withdrawn`, as for any
+  [question taken down on purpose](/concepts/interactions#withdrawing-a-parked-ask), so the person
+  is told nothing.
+- **A nested flow** ends alone. The flow that called it goes on: the call reads as failed, with the
+  error kind `cancelled`, and its [On Error](#handling-a-nodes-error) runs.
+- **A run started from another place** that waits on the aborted flow is told that it failed, and
+  goes on.
+- **A run the aborted flow was waiting on** ends only when nobody is left waiting for it, and its
+  open questions are withdrawn with it. It goes on where another run still waits for it, or where
+  it was started from a place of its own, which still waits for its reply. A run that ends this
+  way is followed by the same check on the runs it was waiting on, and so on down.
+
 ### Reading a run: status, state and result
 
 A run keeps a copy of the flow it was started with, written into its checkpoint at its
@@ -302,11 +319,12 @@ Three tools read a run by its `session_id` (and an optional `checkpoint_provider
 worker:
 
 - **`flow_status`** reports the run's lifecycle state. While a run waits at an async park
-  (`waiting_for_client`) it also carries `park`: `{interaction_ids, expiry_at}`, the asks
-  that park waits on and its latest deadline (ISO-8601, or `null` when no ask has one). A run
-  continued and parked again on a later ask reports that later park, and so does a run waiting
-  on another run once that run asks again. A stepped run's pause,
-  or a park whose record cannot be read, carries `park: null`.
+  (`waiting_for_client`) it also carries `park`: `{interaction_ids, expiry_at}`, the questions
+  open now and their latest deadline (ISO-8601, or `null` when none has one). They are the run's
+  own questions and those of every run it waits on, however deep. A question already answered is
+  not listed, and one a waited-on run asks later is. The list is empty while a run it waits on is
+  going on and has no question open. A stepped run's pause, or a park whose record cannot be read,
+  carries `park: null`.
 - **`flow_state`** reads the run's checkpointed values: the [run state](#run-state).
 - **`flow_result`** reads the final result of a run that has ended, from its checkpoint — the
   envelope the run's last drive returned, so a run that paused for an answer and was
@@ -470,8 +488,8 @@ interactions bound as `$parked`:
   on the resolved node input; a jq giving null starts nothing; any other result **merges
   over the resolved node input** (a non-dict result wrapped as `{input: …}`), the
   expression's keys winning on collision.
-- **`cancel_expr`** — null, one parked-ask id, or a list of ids to cancel; a cancel
-  tears the whole held chain down.
+- **`cancel_expr`** — null, one parked-ask id, or a list of ids to cancel; a cancel ends the
+  held run, as [withdrawing a parked ask](/concepts/interactions#withdrawing-a-parked-ask) says.
 - **`resume_expr`** — a list of rows, one per ask of a step. Each row's `id_expr` names
   the parked ask to resume and an optional `payload_expr` carries the answer; an absent
   payload **takes** the ask's own default answer, a payload giving null resumes with
@@ -507,7 +525,7 @@ A held call that **fails** — a flow that ended failed or was aborted, a model 
 run raised (a model or provider error, say), or either one whose resume the platform gave up
 on — reaches the holder as a failure, never as a result: the holder fails, so its
 [On Error](#handling-a-nodes-error) runs and reads the held run's own error message, type and
-kind, or the flow fails when none is set.
+kind (`cancelled` for an aborted flow), or the flow fails when none is set.
 
 The [holder panel](/babelfish/studio#the-holder-panel) in the editor authors these
 slots; a [hand-authored outcome](/babelfish/wire-form) routes the held call's result
@@ -731,7 +749,18 @@ held run failed or was aborted.
 resumed it from elsewhere. Each gets the held run's end and goes on, and each flow's own end goes
 back to the place that flow was started from. When the held run is cancelled, or an unanswered
 deadline kills it, the waiting flows of its own start end with it; a flow started from another
-place is told that the held run failed, and goes on.
+place is told that the held run failed, and goes on. An
+[abort of the held flow](#how-a-run-runs-tool-calls-loops-and-abort) alone ends none of the flows
+that wait on it: each is told that it failed.
+
+When two holders answer the same question, the first answer stands and the second is not used. The
+second holder's flow still waits on the held run and gets its end, also where the held run has by
+then asked its next question.
+
+**A flow cannot answer a run that is waiting for it.** Where the held run waits on this flow, or on
+a flow this one is nested in, each would wait only for the other. The holder fails at once with an
+error that says so: its On Error runs, or the flow fails when none is set, and whoever waits for
+the flow is told.
 
 <Frame caption="A node card with its ask exit wired.">
   <img className="block dark:hidden" src="/images/studio/ask-exit-light.png" alt="A node card with its ask exit wired." />
@@ -972,7 +1001,8 @@ A run cut for time fails this way too, with the error kind `timed_out` and the s
 [job budget](/concepts/backends#the-job-budget). The cut comes up to three seconds before
 the budget ends, and the flow-level On Error runs in that time, so keep its work short: at
 the end of the budget it is stopped. An aborted run is not a failure, and none of its own On
-Errors runs; a flow that waits on it is told that it failed, so
+Errors runs; the flow that called it, or that waits on it from another place, is told that it
+failed with the kind `cancelled`, so
 [that flow's On Error runs](#calling-another-flow-cancel-resume-start).
 
 To recover from a failure and keep running, put the On Error on the failing node
