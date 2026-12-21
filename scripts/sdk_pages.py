@@ -246,7 +246,7 @@ PAGES: list[dict] = [
     {
         "slug": "kit-llm",
         "title": "LLM factories and the classifier contract (tai42_kit.llm)",
-        "description": "LLM, embedding, checkpoint, and store factories, plus the classifier contract models.",
+        "description": "LLM, embedding, and checkpoint factories, plus the classifier contract models.",
         "icon": "brain",
         "modules": ["tai42_kit.llm", "tai42_kit.llm.classifier"],
     },
