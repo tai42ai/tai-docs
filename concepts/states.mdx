@@ -571,7 +571,8 @@ The program also reads these variables, and can call the [jq library](/concepts/
   quiet time.
 - A program that does not compile is refused (`422`, code `state-migration-program`).
 - A migration does not lift the other refusals: a subject kind still present in records cannot be
-  removed, and a [held save](#held-subjects) on the state must be retried or discarded first.
+  removed, and a [held save](#held-subjects) on the state, one whose records have not applied, must
+  be retried or discarded first.
 
 The answer of each door carries the schema's new `version`, and `migrated`, the number of records
 rewritten.
@@ -936,20 +937,31 @@ call that raises its own `CancelledError`.
 
 ### Held subjects
 
-A failed save **holds** its subjects until an operator retries or discards it. A newer save that
-shares a subject with it is held behind it. A read or write of a held subject raises
-`StatePendingSaveFailedError` (`409`, naming the save) rather than serve a record that silently
-lacks the save; a wait that runs out raises `StatePendingSaveTimeoutError` (`503`). The run-tool
-door answers the same `409` / `503`, and a turn that meets a held subject fails through the
+A failed save **holds** its subjects until an operator retries or discards it. What it stops
+depends on whether its records had applied when it failed:
+
+| What comes next | Failed before its records applied | Failed at a deferred call, its records in place |
+|---|---|---|
+| a read, a write, a history, a `fold` or an `erase` of a record it writes | refused | goes on |
+| a scan or a change of the whole state | as the next table says | goes on |
+| the records of a newer save | wait, when the two share a record | apply |
+| the deferred calls of a newer save | wait, when the two share a subject | wait, when the two share a subject |
+| a run on one of its subjects: a tool call, a hook or schedule fire, a continuation, a turn | refused | refused |
+
+A refusal is `StatePendingSaveFailedError` (`409`, naming the save), so a read never serves a
+record that silently lacks a save. A wait that runs out raises `StatePendingSaveTimeoutError`
+(`503`). The run-tool door answers the same `409` / `503`, and a refused turn fails through the
 route's ordinary error reply.
 
-The scans over a whole state treat a held save in one of two ways:
+The doors that work on a whole state apply its pending saves first. A save whose records still
+have not applied is a **held save** there, and each door treats it in its own way:
 
-| Scan | Held save |
+| Door | Held save |
 |---|---|
-| backup export and restore of the state, `fold`, `erase`, deleting the declaration | refused, naming the save |
-| `list_subjects`, `search`, `stats`, retention prune, attach, updating an attachment's declarations | skipped: the scan serves the committed records, logs a WARNING, and names the held saves in its `held` field |
-| re-declare (`PUT /api/states/{name}`) | counted: the held saves' records count as present, so a re-declare that would invalidate one, or remove a subject kind one writes, is refused (`409`, naming the saves); any other re-declare is accepted and names the held saves in `held`. A change that carries a [migration](#changing-a-states-shape) is refused while any save is held |
+| backup export and restore of the state, deleting the declaration | refused, naming the save |
+| `list_subjects`, `search`, `stats`, the [record check](#checking-records), retention prune | skipped: the scan serves the committed records, logs a WARNING, and names the held saves in its `held` field |
+| attach, detach, replacing a template, re-declare (`PUT /api/states/{name}`) | refused (`409`, naming the saves) when the new schema refuses a held save's document, or when the change carries a [migration](#changing-a-states-shape); a re-declare also when it removes a subject kind a held save writes. Any other change is accepted with a WARNING; attach and re-declare name the held saves in `held` |
+| updating an attachment's declarations | accepted, since the schema does not change; names the held saves in `held` |
 
 A save [awaiting its reply's outcome](#a-write-on-the-replys-outcome), or held behind one, is
 waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that; a
@@ -975,8 +987,8 @@ and applies nothing.
 | Method & path | Purpose |
 |---|---|
 | `GET /api/state-pending-saves` | list outstanding saves, newest first (`?status=` `outstanding`, `failed`, `awaiting_outcome` or `parked`, `?page_size=`, `?cursor=`), with the totals of outstanding, failed, `awaiting_outcome` and `parked` saves |
-| `POST /api/state-pending-saves/{id}/retry` | retry a failed save: its attempts reset and its records apply at once; answers its status after the records phase |
-| `DELETE /api/state-pending-saves/{id}` | discard a failed save, or a write set held for its turn's reply (`awaiting_outcome` or `parked`): its writes and calls are never applied and its subjects are released |
+| `POST /api/state-pending-saves/{id}/retry` | retry a failed save with its attempts reset: one that failed before its records applied applies them at once, one that failed at a deferred call goes back to its calls; answers the save's status after that |
+| `DELETE /api/state-pending-saves/{id}` | discard a failed save, or a write set held for its turn's reply (`awaiting_outcome` or `parked`): the save is deleted and its subjects are released. What it had not applied never will be; records it had already applied stay |
 
 Only a failed save can be retried. Retrying any other save answers `409`, and a held one says
 why: `pending save {id} holds writes awaiting a reply's outcome; it is not failed`, or `pending
@@ -1204,9 +1216,9 @@ refuses loudly.
 | `POST /api/state-retention/prune` | prune expired records |
 
 Errors map to status: `501` when the store's database is unbound (a stable code
-`states-not-configured`), `404` not found, `409` exists / in use / conflict / a subject held by
-a failed pending save, `422` validation (schema, subject, regime, path, value), and `503` when a
-subject's pending save is still not applied after `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`.
+`states-not-configured`), `404` not found, `409` exists / in use / conflict / refused by a
+[failed pending save](#held-subjects), `422` validation (schema, subject,
+regime, path, value), and `503` when a subject's pending save is still not applied after `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`.
 
 ## The command line
 
