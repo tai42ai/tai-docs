@@ -1413,21 +1413,34 @@ intake (its intake lease lapsed) is failed in place and the participant reads it
 line; the next turn's [`turn.unseen`](#what-the-target-has-not-seen) lists that line even
 though the message is older than that turn's last completed turn.
 
-A **send record** has its own path. It is written `sending` before the message goes out,
-then moves to `provisional` when the medium accepts it (and on to `delivered` by a
-receipt or the grace period, as an answer does), `failed` when the send raised, or
-`outcome_unknown` when nobody can tell whether the message went out: the send passed its
-bound, it was cancelled while the medium call was in flight, an ask attempt timed out and
-no later one succeeded, or the process stopped after the `sending` write. A send record is
-**never re-sent**: an `outcome_unknown` record keeps its `error`, a WARNING names it (the
-texts are in [Send outcomes and delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)),
-and a send that passed its bound raises a non-retryable error, so no caller retry sends it
-twice. A `sending` row the process left behind is settled to `outcome_unknown` by the sweep
-or the boot redrive once its settle deadline passes. An ask whose attempt timed out before a
-later attempt succeeded completes from the later attempt, with `ask.timed_out_attempts`
-naming the earlier ones and a WARNING that the participant may have received the question
-more than once. A reply over the channel moves an ask's record to `delivered`, whatever its
-delivery state was. `sends` holds one entry per part the medium accepted.
+A **send record** has its own path. It is written `sending` before the message goes out, then
+moves to one of:
+
+- `provisional` when the medium accepts it, and on to `delivered` by a receipt or the grace
+  period, as an answer does;
+- `failed` when the send raised;
+- `outcome_unknown` when nobody can tell whether the message went out.
+
+A send ends `outcome_unknown` when:
+
+- the send passed its bound;
+- it was cancelled while the medium call was in flight;
+- an ask attempt timed out and no later one succeeded;
+- the process stopped after the `sending` write. The sweep or the boot redrive settles the
+  `sending` row left behind once its settle deadline passes.
+
+A send record is **never re-sent**. An `outcome_unknown` record keeps its `error`, and a WARNING
+names it (the texts are in
+[Send outcomes and delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)). A
+send that passed its bound raises a non-retryable error, so no caller retry sends it twice.
+
+An ask whose attempt timed out before a later attempt succeeded completes from the later
+attempt. Its `ask.timed_out_attempts` names the earlier ones, and a WARNING says that the
+participant may have received the question more than once.
+
+A reply over the channel moves an ask's record to `delivered`, whatever its delivery state was.
+
+`sends` holds one entry per part the medium accepted.
 
 The write comes first: a send whose `sending` write fails is not made, and the store error
 is raised (a platform notice logs it at ERROR instead). A send the medium accepted whose
@@ -1438,51 +1451,76 @@ caller, never raised, so it is not sent twice; its row is later settled as
 **Each outcome fires a platform event.** Every write that lands a recorded outgoing message —
 an answer, an operator's message or a send — in `provisional` or a terminal status fires the
 [`conversations_delivery_status_changed`](/concepts/hooks#platform-events) platform event, once
-per landing write; the steps on the way (`accepted`, `pending_delivery`, `sending`) fire
-nothing. A hook on that topic acts on the outcome: its payload names the message, where it
-sits, the turn it answers (`turn_message_id`) and the `status` it landed in. A message that
-goes out unrecorded fires nothing. Before firing the event, the landing of a turn's reply also
-settles the turn's [state writes held for the reply's outcome](/concepts/states#a-write-on-the-replys-outcome):
-it releases them on its first announced status, parks them when the turn parked with its reply
-still pending, and finishes them unmade when the turn landed without its reply (an `error`
-answer, `merged`, `superseded`). A send record settles nothing. A reply record that enters
-`pending_delivery` first re-arms what its turn left parked, so the writes wait on that reply.
+per landing write. The steps on the way (`accepted`, `pending_delivery`, `sending`) fire
+nothing, and neither does a message that goes out unrecorded.
+
+A hook on that topic acts on the outcome: its payload names the message, where it sits, the turn
+it answers (`turn_message_id`) and the `status` it landed in.
+
+Before firing the event, the landing of a turn's reply also settles the turn's
+[state writes held for the reply's outcome](/concepts/states#a-write-on-the-replys-outcome):
+
+- it releases them on the reply's first announced status;
+- it parks them when the turn parked with its reply still pending;
+- it finishes them unmade when the turn landed without its reply (an `error` answer, `merged`,
+  `superseded`).
+
+A reply record that enters `pending_delivery` first re-arms what its turn left parked, so the
+writes wait on that reply. A send record settles nothing.
 
 **A receipt that arrives before the send finishes is held, not lost.** A channel can deliver a
 delivery receipt (a status callback) for an outbound message before the platform has finished
-recording that send. When it does, the receipt is **parked** on the record — the callback is
-acknowledged normally, so the provider does not redeliver in a loop — and applied the moment
-the send completes, moving the record straight to its `delivered` or `failed` outcome. If the
-send itself reaches a failure terminal first, the sender's verdict wins and the parked receipt
-is dropped with a logged warning. An in-flight record holding a receipt shows it in the whole
-record, the route owner's read, under `pending_receipt`.
+recording that send. The receipt is then **parked** on the record, and the callback is
+acknowledged normally, so the provider does not redeliver in a loop.
+
+The parked receipt is applied the moment the send completes, moving the record straight to its
+`delivered` or `failed` outcome. If the send itself reaches a failure terminal first, the
+sender's verdict wins and the parked receipt is dropped with a logged warning.
+
+An in-flight record holding a receipt shows it in the whole record, the route owner's read,
+under `pending_receipt`.
 
 **Sends to one participant go out in the order they were sent.** On a channel that confirms
 delivery by receipt (WhatsApp and Twilio), a send that returns has only been accepted for later
 delivery, and the medium may place two accepted messages in either order. So the platform holds
 each send until the previous message to the same participant — the same channel, route identity
-and client address — is reported delivered. The hold applies between the parts of one answer
-and between one record and the next to that participant: an answer, a `notify_user` send, a
-question, or a platform notice, with or without a route. A `delivered` receipt (or `read`, which
-implies delivery) releases the next send at once. The hold is bounded by
-`delivery_receipt_wait_seconds`: when no receipt arrives in time, the next send goes out anyway
-and one WARNING names the message that was never confirmed (the text is in [Send outcomes and
-delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)). A `failed` receipt
-for an earlier part of the same answer stops the answer: the later parts are not sent, the
-record ends `failed`, and the participant gets the could-not-deliver notice described below. A
-receipt that arrives while the answer is still being sent is kept for the answer's retention, so a
-worker that resumes the send after the delivery claim lapsed (a process outage) sees the same
-`failed` receipt and stops the answer the same way. A
-`failed` receipt for a message another record sent is that record's failure: it is logged at
-INFO and the next send goes out. A channel that sends one notification as several messages
-(WhatsApp sends a body, a location and a media file as separate messages) holds between them in
-the same way, and a `failed` receipt there fails the notification. Such a hold inside one
-notification does not spend `delivery_send_timeout_seconds` and keeps the delivery claim (or the
-send record) covering the send refreshed. The order follows the address
-each sender used: one person reached under two different address forms is two sequences, each
-ordered on its own. Channels that place a message in the participant's view when the send
-returns (Telegram, Slack, web) hold nothing, and neither does a deployment without a
-conversations store.
+and client address — is reported delivered.
+
+The hold applies between the parts of one answer and between one record and the next to that
+participant: an answer, a `notify_user` send, a question, or a platform notice, with or without
+a route.
+
+A `delivered` receipt (or `read`, which implies delivery) releases the next send at once. The
+hold is bounded by `delivery_receipt_wait_seconds`: when no receipt arrives in time, the next
+send goes out anyway and one WARNING names the message that was never confirmed (the text is in
+[Send outcomes and delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)).
+
+What a `failed` receipt for a message of the answer does depends on when it arrives:
+
+- **While the answer's next message waits for it** — the answer stops: the rest is not sent, the
+  record ends `failed`, and the could-not-deliver notice described below goes out where one is
+  due.
+- **At any other time, or for the last message** — it stops nothing, and no notice goes out. The
+  record takes the first receipt that reaches it, so it ends `failed` where that is this one.
+
+A `failed` receipt for a message another record sent is that record's failure: it is logged at
+INFO and the next send goes out.
+
+A receipt that arrives while the answer is still being sent is kept for the answer's retention.
+A worker that resumes the send after the delivery claim lapsed (a process outage) therefore sees
+the same `failed` receipt and stops the answer the same way.
+
+A channel that sends one notification as several messages (WhatsApp sends a body, a location and
+a media file as separate messages) holds between them in the same way, and a `failed` receipt
+there fails the notification. Such a hold inside one notification does not spend
+`delivery_send_timeout_seconds` and keeps the delivery claim (or the send record) covering the
+send refreshed.
+
+The order follows the address each sender used: one person reached under two different address
+forms is two sequences, each ordered on its own.
+
+Channels that place a message in the participant's view when the send returns (Telegram, Slack,
+web) hold nothing, and neither does a deployment without a conversations store.
 
 When a reachable channel terminally refuses a turn's reply — an answer over the
 channel's cap, an unrenderable part, a permanent input refusal, or a non-retryable
@@ -1491,6 +1529,9 @@ fixed could-not-deliver notice (the route's `reply_texts.error` when set, else
 the built-in default); a transport exhaustion — retryable failures that spend
 every attempt — stays `failed` with no such notice, the failed-delivery listing being
 the only signal.
+
+The notice is due only for the reply to something the participant sent. An operator's message,
+the reply to an event turn and the reply of a session turn the participant did not open get none.
 
 A pending or provisional delivery row that can never be parsed is moved to the terminal
 `failed` state — it stops being retried on every sweep and appears on the failed-delivery
@@ -1526,10 +1567,11 @@ A target supplies its reply on the failure it reports. A tool raises
 `RunTerminalFailed(outcome, reply="...")`; a parked run that fails on resume raises the
 same, or returns `RunFailed(outcome=..., reply="...")`. A [Babelfish](/babelfish) flow, for
 example, supplies one through its flow-level On Error's
-[Reply](/babelfish#the-participant-reply-on-a-failed-run). The reply follows the same rule as
-every `reply_texts` member: a string of 1 to 2,000 characters that is not blank. An invalid reply
-is refused where the target raises or returns it, and a reply that reaches a completion
-delivery malformed is refused loudly there, with no record written.
+[Reply](/babelfish#the-participant-reply-on-a-failed-run).
+
+The reply follows the same rule as every `reply_texts` member: a string of 1 to 2,000 characters
+that is not blank. An invalid reply is refused where the target raises or returns it, and a reply
+that reaches a completion delivery malformed is refused loudly there, with no record written.
 
 The target's reply covers only the target's own failure. Every failure the platform owns
 keeps the fixed text above: an infrastructure error or any other exception raised in place
