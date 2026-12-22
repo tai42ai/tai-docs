@@ -94,7 +94,7 @@ Once records exist, a re-declare is accepted only when its new effective schema 
   not fit it refuses the re-declare (`409`), and the error names that record.
 
 Removing a subject kind still present in records is refused the same way.
-`retention_days` is metadata, not schema, so changing it alone is never gated.
+`retention_days` is metadata, not schema, so the stored records never refuse a change of it alone.
 
 Over HTTP the declaration travels under `declaration` in the body of
 `PUT /api/states/{name}`:
@@ -927,8 +927,8 @@ failure, or the last attempt, marks the save **failed**, and the failure is loud
 an entry in the operator notifications inbox, the `states_outbox_save_failed` platform event (see
 [Hooks](/concepts/hooks)), and the `tai42_state_outbox_*` metrics (see
 [Observe](/operate/observe)). A wait for the subject's lock that runs out, and a failure met before
-the save's next retry is due, count as no attempt. A deferred call's interrupted run counts as an
-attempt, so a call that keeps being cut ends failed.
+the save's next retry is due, count as no attempt. Each deferred call of a save has its own
+attempts, and an interrupted run counts as one, so a call that keeps being cut ends failed.
 
 A deferred call whose tool answers an error result has failed. It is retried when a mounted MCP
 server was unavailable or timed out; any other error result fails the save at once, and so does a
@@ -955,6 +955,14 @@ A save [awaiting its reply's outcome](#a-write-on-the-replys-outcome), or held b
 waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that; a
 parked save holds no scan.
 
+A save written after one of these doors has applied the pending ones is not overlooked. Deleting
+the declaration, a re-declare, and any other change of the state's schema are refused (`409`,
+naming the saves): retry once they are applied. A save the asking turn itself holds for its reply
+refuses them the same way, and is applied after that reply. A retention prune keeps every record
+that a save not yet applied writes, a parked one aside. The scans that only read (`list_subjects`,
+`search`, `stats`, the [record check](#checking-records), and a backup export) serve what was
+committed when they read.
+
 A widening re-declare followed by a retry repairs a save that failed on the
 declaration. A tool rename is refused while any save is outstanding under the tool — pending,
 still running its deferred calls, failed, awaiting its reply's outcome, or parked — and the
@@ -978,7 +986,8 @@ carries its status (`pending`, `calls`, `running`, `failed`, `awaiting_outcome`,
 delivery status a held save was released with (`landed_status`, null otherwise), `run_id` (the
 [runs index](/operate/observe) row of the dispatch whose writes the save holds, null where it was committed in no
 dispatch's scope), states,
-subjects, the calls it runs (kind and target), attempts, last error, failed phase, and times
+subjects, the calls it runs (kind and target), the attempts and last error of the step it is at,
+failed phase, and times
 (`created_at`, `failed_at`) — never its record data or
 call arguments. A discard is logged at WARNING with the principal who made it and writes an
 operator notification. The same three operations are MCP tools, and `tai states pending-saves
@@ -1013,7 +1022,8 @@ on them waits for it as for any pending save: a turn, tool call, hook or schedul
 subjects waits at its start, and a read waits, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`.
 A wait that runs out raises `StatePendingSaveTimeoutError` (`503`) naming the held save, for
 example `subject agent/assistant/thread/t-001 still has pending save 42 after 30.0s`. Inside its own turn the save
-holds nothing: the turn's later steps and reads run without waiting for it. The held writes and
+makes nothing wait: the turn's later steps and reads run without it. A delete or a schema change
+of the state is still refused there (see [Held subjects](#held-subjects)). The held writes and
 calls are stored when the unit of work that holds them commits; once stored, they are released on
 the reply's first status, or finished unmade when the turn lands without its reply (below).
 
