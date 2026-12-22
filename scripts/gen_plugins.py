@@ -136,6 +136,11 @@ _ITEM_KIND_LABELS: dict[str, str] = {
     "studio-plugin": "Studio plugin",
 }
 
+PUBLIC_ROUTES_SENTENCE = (
+    "This install needs `--accept-public-routes` added to it: the plugin declares public routes, "
+    "which it answers without signing in, and the server refuses the install until you accept them."
+)
+
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 # A relative markdown/JSX image reference into the docs image tree.
 _IMG_REF_RE = re.compile(r"(!\[[^\]]*\]\(\s*)(\.?/?(?:docs/)?images/[^)\s]+)")
@@ -328,6 +333,11 @@ def install_command(spec: dict, required_env: list[dict]) -> str:
     return " ".join(parts)
 
 
+def declares_public_route(spec: dict) -> bool:
+    """Whether any item of the listing declares a route that answers unauthenticated."""
+    return any(route["public"] for item in spec["provides"] if item.get("routes") for route in item["routes"]["paths"])
+
+
 def render_page(spec: dict, required_env: list[dict], body: str) -> str:
     """The full plugin page: GENERATED header (from the spec and its required env) + the docs body."""
     ns, name = spec["namespace"], spec["name"]
@@ -355,6 +365,7 @@ def render_page(spec: dict, required_env: list[dict], body: str) -> str:
         install_command(spec, required_env),
         "```",
         "",
+        *([PUBLIC_ROUTES_SENTENCE, ""] if declares_public_route(spec) else []),
         "## Permissions",
         "",
         "| Capability | Declared |",

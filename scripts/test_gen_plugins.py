@@ -131,6 +131,28 @@ def test_install_command_names_the_listing_and_its_required_env() -> None:
         )
 
 
+def test_public_routes_sentence_follows_the_install_line() -> None:
+    """A listing with a public route says the install needs the accept flag and leaves the
+    line itself without it; one with authenticated routes, or none, says nothing."""
+
+    def page_with(routes: dict | None) -> str:
+        spec = _spec()
+        spec["provides"][1]["routes"] = routes
+        return gen_plugins.render_page(spec, [], "")
+
+    def routes_of(*public: bool) -> dict:
+        return {
+            "base": "demo",
+            "paths": [{"path": f"/r{i}", "methods": ["POST"], "public": flag} for i, flag in enumerate(public)],
+        }
+
+    line = "```bash\ntai marketplace install tai42/demo\n```\n\n"
+    assert f"{line}{gen_plugins.PUBLIC_ROUTES_SENTENCE}\n\n## Permissions" in page_with(routes_of(False, True))
+    for routes in (routes_of(False), None):
+        assert f"{line}## Permissions" in page_with(routes)
+    assert "`--accept-public-routes`" in gen_plugins.PUBLIC_ROUTES_SENTENCE
+
+
 def test_fetch_listing_joins_the_items_required_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each var is listed once, in first-seen order, secret when any item says so."""
     items = [
@@ -409,6 +431,7 @@ def main() -> int:
     test_process_listing_renders_header_and_anchors()
     test_descriptor_listing_install_line_and_registry()
     test_install_command_names_the_listing_and_its_required_env()
+    test_public_routes_sentence_follows_the_install_line()
     test_item_group_tag_rendered_when_present()
     test_absent_and_null_group_are_ungrouped()
     test_malformed_group_fails_loud()
