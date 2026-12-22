@@ -138,7 +138,7 @@ _ITEM_KIND_LABELS: dict[str, str] = {
 
 PUBLIC_ROUTES_SENTENCE = (
     "This install needs `--accept-public-routes` added to it: the plugin declares public routes, "
-    "which it answers without signing in, and the server refuses the install until you accept them."
+    "which answer without authentication, and the server refuses the install until you accept them."
 )
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
