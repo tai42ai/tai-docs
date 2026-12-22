@@ -93,7 +93,9 @@ Once records exist, a re-declare is accepted only when its new effective schema 
 - A compatible schema is then checked against every stored record. A record that does
   not fit it refuses the re-declare (`409`), and the error names that record.
 
-Removing a subject kind still present in records is refused the same way.
+Removing a subject kind still present in records is refused the same way. So is a re-declare that
+removes a subject kind a [held save](#held-subjects) writes, or whose schema refuses the document
+one was staged with.
 `retention_days` is metadata, not schema, so the stored records never refuse a change of it alone.
 
 Over HTTP the declaration travels under `declaration` in the body of
@@ -572,7 +574,7 @@ The program also reads these variables, and can call the [jq library](/concepts/
 - A program that does not compile is refused (`422`, code `state-migration-program`).
 - A migration does not lift the other refusals: a subject kind still present in records cannot be
   removed, and a [held save](#held-subjects) on the state, one whose records have not applied, must
-  be retried or discarded first.
+  be applied or discarded first.
 
 The answer of each door carries the schema's new `version`, and `migrated`, the number of records
 rewritten.
@@ -961,12 +963,14 @@ have not applied is a **held save** there, and each door treats it in its own wa
 |---|---|
 | backup export and restore of the state, deleting the declaration | refused, naming the save |
 | `list_subjects`, `search`, `stats`, the [record check](#checking-records), retention prune | skipped: the scan serves the committed records, logs a WARNING, and names the held saves in its `held` field |
-| attach, detach, replacing a template, re-declare (`PUT /api/states/{name}`) | refused (`409`, naming the saves) when the new schema refuses a held save's document, or when the change carries a [migration](#changing-a-states-shape); a re-declare also when it removes a subject kind a held save writes. Any other change is accepted with a WARNING; attach and re-declare name the held saves in `held` |
+| re-declare (`PUT /api/states/{name}`) | counted: a re-declare that removes a subject kind a held save writes, or whose schema refuses the document a held save was staged with, is refused (`409`, naming the saves); any other re-declare is accepted and names the held saves in `held`. A save of [writes on a reply's outcome](#a-write-on-the-replys-outcome) has no document before it is applied, so a schema that refuses what it then writes fails that save. A change that carries a [migration](#changing-a-states-shape) is refused while any save is held |
+| attach, detach, replacing a template | judged as a re-declare is, by the new schema and the migration; attach names the held saves in `held` |
 | updating an attachment's declarations | accepted, since the schema does not change; names the held saves in `held` |
 
 A save [awaiting its reply's outcome](#a-write-on-the-replys-outcome), or held behind one, is
-waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that; a
-parked save holds no scan.
+waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that. A
+parked save holds up none of these doors, and none names it. A change of the schema accepted beside
+held saves logs a WARNING naming them and their subjects.
 
 A save written after one of these doors has applied the pending ones is not overlooked. Deleting
 the declaration, a re-declare, and any other change of the state's schema are refused (`409`,
@@ -1114,7 +1118,7 @@ after a declaration or attachment changes what the schema admits.
   records but found none wanting therefore carries an empty `items` beside a non-zero
   `checked`. It pages like the subjects listing and record search — a keyset `?cursor=`,
   an optional `?kind=`, and a `?page_size=` — and `held` lists
-  the [held saves](#held-subjects) the scan skipped: a failed save, a save whose reply's outcome is
+  the [held saves](#held-subjects) the scan skipped, each with its subjects: a failed save, a save whose reply's outcome is
   still awaited when the wait runs out, and a save held behind either.
 
 - **Without a store.** The kit's
