@@ -19,11 +19,11 @@ PAGES: list[dict] = [
         "modules": ["tai42_contract.app", "tai42_contract.app.facets"],
     },
     {
-        "slug": "contract-agent",
-        "title": "Agents (tai42_contract.agent)",
-        "description": "The Agent base class plugin authors subclass.",
+        "slug": "contract-agent-kinds",
+        "title": "Agent kinds (tai42_contract.agent_kinds)",
+        "description": "The AgentKind protocol an agent kind implements and the SessionRuntime the platform hands it.",
         "icon": "robot",
-        "modules": ["tai42_contract.agent"],
+        "modules": ["tai42_contract.agent_kinds"],
     },
     {
         "slug": "contract-versioning",
@@ -42,9 +42,9 @@ PAGES: list[dict] = [
     {
         "slug": "contract-connectors",
         "title": "Connectors (tai42_contract.connectors)",
-        "description": "The ProviderDescriptor a connector plugin declares.",
+        "description": "The ConnectorDescriptor a connector plugin declares, and the hosts its ways declare.",
         "icon": "plug",
-        "modules": ["tai42_contract.connectors.providers"],
+        "modules": ["tai42_contract.connectors.providers", "tai42_contract.connectors.way_hosts"],
     },
     {
         "slug": "contract-extensions",
@@ -246,7 +246,7 @@ PAGES: list[dict] = [
     {
         "slug": "kit-llm",
         "title": "LLM factories and the classifier contract (tai42_kit.llm)",
-        "description": "LLM, embedding, checkpoint, and store factories, plus the classifier contract models.",
+        "description": "LLM, embedding, and checkpoint factories, plus the classifier contract models.",
         "icon": "brain",
         "modules": ["tai42_kit.llm", "tai42_kit.llm.classifier"],
     },
@@ -295,15 +295,17 @@ PAGES: list[dict] = [
         "slug": "kit-interactions",
         "title": "Park index and park seams (tai42_kit.interactions)",
         "description": (
-            "The shared park index, the terminal chain notice, and the give-up handler seam a driver "
-            "that parks registers so the waiter of a park its driver ends (an abandoned resume, or a "
-            "resumed answer a preset's output map refused) is told."
+            "The shared park index, the terminal chain notice, the driver seam a consumer that parks runs "
+            "registers, and the acts on the runs that wait for a parked step: deliver its end, wait longer "
+            "with it, give up on it, end them with it."
         ),
         "icon": "square-parking",
         "modules": [
             "tai42_kit.interactions.park_index",
             "tai42_kit.interactions.park_adoption",
-            "tai42_kit.interactions.park_giveup",
+            "tai42_kit.interactions.park_drivers",
+            "tai42_kit.interactions.park_wait",
+            "tai42_kit.interactions.park_waited",
         ],
     },
     {
@@ -352,14 +354,14 @@ PAGES: list[dict] = [
 # helpers, and the store-free record validator. Every one MUST appear as a
 # rendered heading or the run fails.
 REQUIRED_SYMBOLS = [
-    "Agent",
+    "AgentKind",
     "VersionedStore",
     "AppVersioning",
     "AppPresets",
     "PresetStore",
     "MonitoringReader",
     "MonitoringWriter",
-    "ProviderDescriptor",
+    "ConnectorDescriptor",
     "ExtensionKind",
     "TaiApp",
     "Backend",
@@ -381,9 +383,10 @@ REQUIRED_SYMBOLS = [
     "RunFailed",
     "ParkIndex",
     "terminal_chain_notice",
-    "ParkGiveUpOutcome",
-    "register_park_giveup_handler",
-    "fire_park_giveup",
+    "ParkDriver",
+    "register_park_driver",
+    "deliver_end",
+    "give_up",
     "CheckpointProvider",
     "CheckpointValueStore",
     "FinishedThreadLedger",

@@ -54,7 +54,7 @@ volumes are never touched — only the app containers are replaced.
   </Step>
   <Step title="Rebuild the plugin environments">
     ```bash
-    docker compose run --rm --no-deps serve plugins rebuild
+    docker compose run --rm --no-deps serve marketplace rebuild
     ```
 
     A deployment with plugins installed through the marketplace rebuilds their
@@ -117,7 +117,7 @@ beyond the migration run.
 
 Plugins installed through the marketplace do not overlap this way. Every node loads
 them from the one plugins directory, and
-[`tai plugins rebuild`](#rebuild-the-plugin-environments) switches that directory's
+[`tai marketplace rebuild`](#rebuild-the-plugin-environments) switches that directory's
 environments to builds for the new image. Stop every node of the old image before
 the rebuild, and start nodes of the new image after it.
 
@@ -260,10 +260,10 @@ new one after the migrations, with every app service stopped and before any star
 on the new image:
 
 ```bash
-docker compose run --rm --no-deps serve plugins rebuild
+docker compose run --rm --no-deps serve marketplace rebuild
 ```
 
-`tai plugins rebuild` runs with the deployment's environment and manifest, as
+`tai marketplace rebuild` runs with the deployment's environment and manifest, as
 `tai serve` does, so a setting kept only in the env store applies to it. It holds
 the fleet-wide lock the installer holds, checks every environment against the
 install store and the running image, rebuilds each one that does not match
@@ -289,15 +289,15 @@ and the running image. It only reads. A mismatch is a loud refusal that names th
 fix:
 
 ```text
-plugin environment was built for Python 3.12 on linux-x86_64 but this image runs Python 3.13 on linux-x86_64 — refusing to start. Run 'tai plugins rebuild' against this image
+plugin environment was built for Python 3.12 on linux-x86_64 but this image runs Python 3.13 on linux-x86_64 — refusing to start. Run 'tai marketplace rebuild' against this image
 ```
 
 The same check refuses when a plugin in the layer provides a package the image
 already ships at another version (`plugin environment conflicts with this image`),
 when a plugin's own requirements are not met by the image (`plugin environment is
 inconsistent with this image`), and when a server package's environment has no
-interpreter or records no Python version. Each of these ends `Run 'tai plugins
-rebuild' against this image`.
+interpreter or records no Python version. Each of these ends
+`Run 'tai marketplace rebuild' against this image`.
 
 It also refuses when the directory does not match the install store (`plugin
 environment is out of date: the plugins directory <dir> does not match the install
@@ -309,11 +309,11 @@ one is incomplete, and a record that is not the document a build writes does not
 read:
 
 ```text
-plugin environment has no build record <build>/tai42-build.json — refusing to start: its current build <build id> is incomplete. Run 'tai plugins rebuild' against this deployment, then start again
-plugin environment has an unreadable build record <build>/tai42-build.json — refusing to start: <reason>. Run 'tai plugins rebuild' against this deployment, then start again
+plugin environment has no build record <build>/tai42-build.json — refusing to start: its current build <build id> is incomplete. Run 'tai marketplace rebuild' against this deployment, then start again
+plugin environment has an unreadable build record <build>/tai42-build.json — refusing to start: <reason>. Run 'tai marketplace rebuild' against this deployment, then start again
 ```
 
-These end `Run 'tai plugins rebuild' against this deployment, then start again`. A
+These end `Run 'tai marketplace rebuild' against this deployment, then start again`. A
 server package's environment reads `plugin environment of server package <package>`
 in place of `plugin environment`. When packaged plugins are recorded but
 `TAI_PLUGINS_DIR` is unset, the refusal reads `installed plugins need
@@ -329,20 +329,21 @@ is **left out** of the rebuilt layer and recorded in the build record as exclude
 with the reason: the rebuild lists it as `left out <ref> <version>: <reason>`, an
 install or update that rebuilds the layer adds the same line to its notes, the
 installed inventory shows it as incompatible, and
-`tai plugins upgrade --all` moves it to a version that supports the new core, or
+`tai marketplace upgrade --all` moves it to a version that supports the new core, or
 reports that none is published. While the manifest still names one of its modules,
 as an install leaves it, the server refuses to start (the Warning below): remove
-the plugin with `tai plugins uninstall <ref> --offline`, or drop its entries from
+the plugin with `tai marketplace uninstall <ref> --offline` (a plugin whose skill files
+are stored is refused there), or drop its entries from
 the manifest, start the server, then install a version that fits. A layer that
 still holds such a plugin, or that leaves out one the image now supports, is out
-of date to the boot check, and `tai plugins rebuild` puts it right.
+of date to the boot check, and `tai marketplace rebuild` puts it right.
 
 ### Update the plugins
 
 Update them as a step of their own, after the image upgrade:
 
 ```bash
-tai plugins upgrade --all
+tai marketplace upgrade --all
 ```
 
 This resolves each installed plugin to the newest version compatible with the
@@ -371,25 +372,27 @@ ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/latest/topics
 
 ### A plugin that blocks the upgrade
 
-A plugin whose own dependency pin rejects the new image cannot be rebuilt: `tai
-plugins rebuild` stops with pip's report, the server refuses to start, and the
-running-server uninstall cannot be reached. Remove the plugin from the host
+A plugin whose own dependency pin rejects the new image cannot be rebuilt:
+`tai marketplace rebuild` stops with pip's report, the server refuses to start, and
+the running-server uninstall cannot be reached. Remove the plugin from the host
 instead:
 
 ```bash
-docker compose run --rm --no-deps serve plugins uninstall <ref> --offline
+docker compose run --rm --no-deps serve marketplace uninstall <ref> --offline
 ```
 
-`tai plugins uninstall <ref> --offline` runs with no server, on the deployment
+`tai marketplace uninstall <ref> --offline` runs with no server, on the deployment
 host, with the deployment's environment (the same variables `tai serve` runs
 with, `TAI_PLUGINS_DIR` included) and the server package installed beside the
 CLI, as it is in the image. It holds the same fleet-wide lock the installer and
-`tai plugins rebuild` hold. It changes only the environment the plugin lives in:
+`tai marketplace rebuild` hold. It changes only the environment the plugin lives in:
 for an in-process plugin it rebuilds the plugin layer from the other installed
 plugins, and for an `mcp-server` package it withdraws and deletes that package's
 own environment. It then strips the plugin's entries from the manifest through the
 same validated config write the running server uses and removes its row from the
 install store. A server that is running keeps what it loaded until its next start.
+
+A plugin whose skill files are stored cannot be uninstalled offline: what holds a stored file is read only by a running server, so the command refuses with `stored files cannot be deleted here: what holds them is read only by a running server` and removes nothing. Drop the plugin's entries from the manifest, start the server, then uninstall it through the server.
 
 Every other server package's environment is left as it was, so after an image
 upgrade it can still be built for the previous image. Run the rebuild again before
@@ -397,7 +400,7 @@ you start the app services, so it brings those environments up to date and the
 boot check passes:
 
 ```bash
-docker compose run --rm --no-deps serve plugins rebuild
+docker compose run --rm --no-deps serve marketplace rebuild
 ```
 
 Then start the app services and install a version of the removed plugin that fits
@@ -414,7 +417,7 @@ A manifest-declared plugin that is incompatible with the new core — or otherwi
 cannot load — **aborts boot loudly**: the process exits naming the module, its
 kind, and the reason, rather than coming up missing a plugin the manifest asked
 for. Fix or update the plugin, point the manifest at a working one, or remove it
-— from the manifest, or with `tai plugins uninstall <ref> --offline` — then boot
+— from the manifest, or with `tai marketplace uninstall <ref> --offline` — then boot
 again. A plugin that cannot load during a live config reload aborts that reload
 instead: the previous generation keeps serving and the reload call returns the
 failure (a non-2xx naming the module, which `tai config reload` prints before

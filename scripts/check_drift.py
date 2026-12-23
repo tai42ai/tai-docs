@@ -3,7 +3,7 @@
 
 Re-runs every reference generator and compares their output against the files
 committed in this repository. If a merged code change altered the HTTP API, CLI,
-Python SDK, the settings reference, the standard-toolbox table, or the capability
+Python SDK, the door registry, the settings reference, the standard-toolbox table, or the capability
 map without the reference being regenerated, the committed files differ from a
 fresh run and this exits non-zero -- the standard "generated files are checked in
 AND verified fresh in CI" pattern.
@@ -42,6 +42,7 @@ DOCS_ROOT = SCRIPT_DIR.parent
 # after gen_openapi so it reads the freshly regenerated openapi.json.
 GENERATORS = [
     "gen_openapi.py",
+    "gen_doors.py",
     "gen_cli.py",
     "gen_sdk.py",
     "gen_studio_sdk.py",
@@ -53,6 +54,7 @@ GENERATORS = [
 
 GENERATED_PATHS = [
     "openapi.json",
+    "concepts/doors.mdx",
     "docs.json",
     "reference/cli",
     "reference/python-sdk",

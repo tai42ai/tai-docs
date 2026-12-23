@@ -60,41 +60,53 @@ tai schedules delete <name>
 
 ## The backend tools
 
-Every backend offers the same 22 `backend_*` tools, tagged `backend`. The kit builds
+Every backend offers the same 25 `backend_*` tools, tagged `backend`. The kit builds
 them once over the backend's seams, so each tool takes one argument list on every
 backend; a backend supplies only what its engine reads and writes.
 
-The ten schedule tools read and write the backend's schedule store:
+The thirteen schedule tools read and write the backend's schedule store. A schedule is
+an owned record: each tool a caller dispatches reads and writes only the schedules in the
+caller's reach. The export, the import and the input-schedule write are the platform's own
+halves: each runs only when a platform door entered it, and a direct call is refused
+before anything is read or written.
 
 | Tool | Reply |
 | --- | --- |
-| `backend_list_schedules` | One row per schedule: `name`, the `tool` it fires, `cadence`, `enabled`, `next_run_at_ts` / `next_run_at_iso`, and its last scheduling `error`. Never its arguments. |
-| `backend_get_schedule` | A `ScheduleDetail`: the listing row plus the `args` and `kwargs` the schedule fires the tool with. |
-| `backend_update_schedule` | Changes the cadence, the next run, or both in one step: `{"status": "updated", "name", "previous_schedule", "new_schedule", "next_run_at_ts", "next_run_at_iso"}`. |
-| `backend_enable_schedule` | `{"status": "enabled", "name"}` |
-| `backend_disable_schedule` | `{"status": "disabled", "name"}` |
-| `backend_run_schedule_now` | `{"status": "queued", "name"}`. The cadence is kept. |
+| `backend_list_schedules` | One row per schedule in the caller's reach: `name`, the `target_kind` and `target_name` it fires, `cadence`, `paused`, its [ownership fields](/concepts/ownership#what-every-record-carries), `next_run_at_ts` / `next_run_at_iso` (for a paused schedule, the run it makes if resumed before then), and its last scheduling `error`. Never its arguments. |
+| `backend_get_schedule` | A `ScheduleDetail`: the listing row plus the `args` and `kwargs` the schedule fires its target with. |
+| `backend_update_schedule` | Changes the cadence, the next run, or both in one step: `{"status": "updated", "name", "previous_schedule", "new_schedule", "next_run_at_ts", "next_run_at_iso"}`. A new cadence without a next run first runs at its next time from now: one interval on, or the crontab's next match. A next run already past is due at once; one before 1970 or after the year 9999 is refused. |
+| `backend_pause_schedule` | `{"status": "paused", "name"}`: the schedule is kept and fires no more until it is resumed. |
+| `backend_resume_schedule` | `{"status": "resumed", "name"}`: the schedule fires on its cadence again. The runs it missed are not made up. |
+| `backend_run_schedule_now` | `{"status": "queued", "name"}`: the schedule runs once at once. Its cadence and its next run are kept, and a paused schedule stays paused. |
 | `backend_schedule_exists` | `true` or `false`. |
 | `backend_delete_schedule` | `{"status": "deleted", "name"}` |
-| `backend_export_schedules` | `ScheduleRecord` dumps: each schedule's definition, never its runtime state. |
-| `backend_import_schedules` | A `ScheduleImportReport` (`created`, `updated`, `skipped`, `skipped_existing`, `errors`). |
+| `backend_share_schedule` | `{"status": "shared", "name", "shared_with"}` |
+| `backend_unshare_schedule` | `{"status": "private", "name", "shared_with": null}` |
+| `backend_export_schedules` | `ScheduleRecord` dumps of every schedule: each one's definition, never its runtime state. Run only by the platform's own export; a direct call is refused with `DirectScheduleExportError` before any schedule is read. |
+| `backend_import_schedules` | A `ScheduleImportReport` (`created`, `updated`, `skipped`, `skipped_existing`, `errors`). The write half of the platform's own restore; a call no platform door entered is refused with `ReservedScheduleKeyError` before any record is read, nothing written. |
+| `backend_write_input_schedule` | The write half of the platform's create of a schedule that hands an input to a session or an agent; a call no platform door made is refused before anything is written. |
 
 A schedule tool's status reply is `{"status": ..., "name": name}`, and a name with no
-schedule replies `{"status": "not_found", "name": name}`. An update given no new cadence
-and no next run writes nothing and replies
+schedule in the caller's reach replies `{"status": "not_found", "name": name}`. An update
+given no new cadence and no next run writes nothing and replies
 `{"status": "skipped", "name": name, "message": "No changes provided; nothing updated."}`.
-What a backend's store cannot represent is refused on every write: a relative interval on
-a backend that honours none, and a disabled schedule on a backend that holds none. On such
-a backend every stored schedule is enabled already, so `backend_enable_schedule` replies
-`enabled` and writes nothing, and `backend_disable_schedule` raises
-`UnsupportedBackendTool`, leaving the schedule as it is.
+
+What a backend's store cannot represent is refused on every write: a schedule name it cannot
+hold, a cadence its scheduler cannot fire, a next run that is no date (before 1970 or after the
+year 9999), and a paused schedule on a backend that holds none. Creating a schedule under such
+a name or cadence answers `400` with the reason. On a backend that holds no paused schedule no
+stored schedule is paused, so `backend_resume_schedule` replies `resumed` and writes nothing,
+and `backend_pause_schedule` raises `UnsupportedBackendTool`, leaving the schedule as it is.
 
 The twelve task and worker tools read the backend's own views of its tasks and workers:
 `backend_ping_worker`, `backend_list_active_workers`, `backend_task_status`,
 `backend_task_result`, `backend_cancel_task`, `backend_active_tasks`,
 `backend_reserved_tasks`, `backend_scheduled_tasks`, `backend_registered_tasks`,
 `backend_list_failed_tasks`, `backend_worker_stats` and `backend_worker_queues`. Each
-replies what the backend reports, in the backend's own shape and words.
+replies what the backend reports, in the backend's own shape and words, except
+`backend_scheduled_tasks`, which has one shape on every backend: each task deferred by an
+`eta` or `countdown`, by its id, with the time it is due as `next_run_at_ts` (a Unix timestamp in seconds) and
+`next_run_at_iso` (the same time in UTC, ISO 8601).
 `backend_task_result` replies `Task <id> is not ready (status: <status>)` while the task
 is unfinished, and raises a failed task's failure.
 
@@ -194,10 +206,11 @@ not offer, and the tools refuse it the same way on every backend.
   declare the backend's own task options beside the ones every backend honours
   (`countdown`, `expires`, `eta`, `callback_kwargs`, `queue`).
 - **The schedule store.** A `ScheduleStore` is the engine's durable home of schedules:
-  `read`, `read_all`, `exists`, `delete`, `set_enabled`, `run_now` and `update`, read back
-  as `StoredSchedule`. Its `ScheduleWriter` part is the one writer every write door
-  shares (`write`), and its capabilities say what it can represent: `relative_intervals`
-  and `holds_disabled`.
+  `read`, `read_all`, `exists`, `delete`, `set_paused`, `run_now`, `set_ownership`,
+  `set_fire_error` and `update`, read back as `StoredSchedule`. Its `ScheduleWriter` part
+  is the one writer every write door shares (`write`) and says which names the store can hold
+  (`check_name`) and which cadences its scheduler can fire (`check_cadence`);
+  `holds_paused` says whether it holds a paused schedule.
 - **The worker inspection.** A `WorkerInspection` answers the task and worker views. The
   kit's `BackendInspection` base refuses each view with `UnsupportedBackendTool` until the
   backend overrides it; `addresses_workers` and `terminates` say whether the backend can
@@ -206,9 +219,9 @@ not offer, and the tools refuse it the same way on every backend.
 The backend registers the tools at import with `register_task_branches` (the
 `sync_task`, `async_task` and `schedule_task` `BACKEND` extensions over its door and
 writer), `register_schedule_tools` (over its store) and `register_inspection_tools` (over
-its inspection). A schedule's tool rides inside the stored job kwargs under the backend's
-own tool-name key; the kit splits it out into the record's `tool` on export and list, and
-injects it back on import.
+its inspection). A schedule's target rides inside the stored job kwargs: its name under the backend's own
+tool-name key and its kind beside it; the kit splits them out into the record's
+`target_name` and `target_kind` on export and list, and injects them back on import.
 
 The kit's conformance checks certify a backend in its own tests:
 `check_backend_declarations` checks its runtimes, and `check_tool_surface` checks that

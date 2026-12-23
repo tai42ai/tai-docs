@@ -3,17 +3,17 @@
 
 Unlike the generated reference (guarded by ``check_drift.py``), these values are
 hand-authored in the narrative ``.mdx`` pages and rot the moment a source renames
-a distribution, a console script or a repository, or changes a compose default. The
+a distribution, a console script or a repository, or changes a compose preset. The
 check fails loudly -- exit non-zero, naming every offending ``file:line`` -- so a
 source change the docs did not follow is caught on the docs gate. Each check function's own docstring
 states what it compares and against which source.
 
 Every check is NETWORK-FREE and gated on the source it reads: a source absent
 offline yields a loud note and is skipped; a source present is a hard compare; a
-source present but unloadable (the settings registry check 5 reads) FAILS rather
+source present but unloadable (the settings registry check 4 reads) FAILS rather
 than silently skipping. The distribution set (check 1) comes from the committed
 registry snapshot plus the ``tai42-*`` console scripts of the installed environment,
-so most checks need no source env; check 5 imports the bundled plugins' settings, so
+so most checks need no source env; check 4 imports the bundled plugins' settings, so
 run from the monorepo skeleton environment (``uv sync --all-packages --all-extras``)
 when tai-distribution is present::
 
@@ -23,7 +23,6 @@ when tai-distribution is present::
 from __future__ import annotations
 
 import importlib.metadata
-import json
 import re
 import sys
 import tomllib
@@ -42,8 +41,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from registry import load_registry  # noqa: E402
 
-# The tai-distribution compose bundle: the authoritative home of the
-# ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES default the docs mirror.
+# The tai-distribution compose bundle: the home of the env presets the
+# bundled-plugin-env block mirrors.
 COMPOSE_REL = Path("tai-distribution") / "compose" / "docker-compose.yml"
 
 # The tai-distribution pinned first-party set: the file that IS the release
@@ -72,29 +71,6 @@ _BUNDLED_PLUGIN_ENV_BLOCK_RE = re.compile(
     re.escape(BUNDLED_PLUGIN_ENV_MARKER_START) + r"(.*?)" + re.escape(BUNDLED_PLUGIN_ENV_MARKER_END), re.DOTALL
 )
 
-# Placeholder convention for values the operator MUST fill: the dist ships an
-# operator-fill placeholder that would otherwise churn (a fresh digest, a real
-# secret) and break an exact compare, so the table shows a stable reference token
-# and the gate maps the source placeholder to that same token BEFORE comparing.
-# The image NAME (everything before ``@``) and every non-placeholder value stay
-# exact, so a name drift or a real value landing in the source is still caught.
-#   - an all-zero ``@sha256:<64 zeros>`` image digest -> ``@<digest>``
-#   - an empty value -> ``<set by operator>``
-_PLACEHOLDER_SET_BY_OPERATOR = "<set by operator>"
-_ZERO_DIGEST_RE = re.compile(r"@sha256:0{64}\b")
-
-
-def _normalize_placeholder(value: str) -> str:
-    """Map a dist operator-fill placeholder to its stable table token.
-
-    Other values pass through unchanged (so a name change or a real value is
-    still compared).
-    """
-    if value == "":
-        return _PLACEHOLDER_SET_BY_OPERATOR
-    return _ZERO_DIGEST_RE.sub("@<digest>", value)
-
-
 # A `| `pkg` | `VAR` | `value` |` row inside the bundled-plugin-env block: three
 # code-span cells (package, variable, value). The value cell is captured up to its
 # closing backtick so trailing prose in the same cell is ignored.
@@ -113,10 +89,11 @@ _COMPOSE_SUBST_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*(?P<op>:-|:\?)(?P<re
 # prefix can be matched); the second excludes file names such as the image asset
 # path `/tai42-logo-icon.png` or the build record `tai42-build.json` (a `tai42-`
 # token immediately followed by an image or JSON extension), which are files, not
-# distribution names. A slash prefix alone is NOT excluded, so a distribution token
-# inside a URL is still detected.
+# distribution names. A dot before the token marks a dot-file name such as
+# `.tai42-session`, never a distribution. A slash prefix alone is NOT excluded, so a
+# distribution token inside a URL is still detected.
 _DIST_RE = re.compile(
-    r"(?<![a-z0-9-])tai42-[a-z0-9]+(?:-[a-z0-9]+)*(?![a-z0-9-])(?!\.(?:png|svg|ico|jpe?g|gif|webp|json))"
+    r"(?<![a-z0-9.-])tai42-[a-z0-9]+(?:-[a-z0-9]+)*(?![a-z0-9-])(?!\.(?:png|svg|ico|jpe?g|gif|webp|json))"
 )
 
 # The monorepo that houses every first-party package. Its member directories are
@@ -133,18 +110,6 @@ _MONOREPO_RE = re.compile(r"github\.com/tai42ai/tai42(?:/tree/[^/\s)]+/([^\s)#]+
 # git+https, or bare). The monorepo's own name (`tai42`) has no `tai-` prefix, so
 # this pattern never matches it -- monorepo references go through `_MONOREPO_RE`.
 _REPO_RE = re.compile(r"github\.com/tai42ai/(tai-[a-z0-9]+(?:-[a-z0-9]+)*)")
-
-# A documented ALWAYS_PUBLIC assignment. The array may be single-quoted
-# (`...PREFIXES='[...]'`, the shell form), double-quoted (`...PREFIXES="[...]"`),
-# or a bare JSON array (`...PREFIXES=[...]`); the optional surrounding quote is
-# tolerated in either style so the value is verified regardless of quoting.
-_ALWAYS_PUBLIC_DOC_RE = re.compile(r"""ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES\s*=\s*['"]?(\[.*?\])['"]?""")
-
-# The compose default: `...PREFIXES: '${...:-[...]}'`.
-_ALWAYS_PUBLIC_COMPOSE_RE = re.compile(
-    r"ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES:\s*'\$\{ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES:-(\[.*?\])\}'"
-)
-
 
 # The generated Plugins section is authored by plugin publishers, not by this
 # repo, and carries their own package/repo tokens (a plugin may name a PyPI
@@ -306,69 +271,6 @@ def check_repo_urls(
     return problems, notes
 
 
-def compare_always_public(docs: list[tuple[str, str]], default: list) -> list[str]:
-    """Compare every documented ALWAYS_PUBLIC value against ``default`` (parsed JSON)."""
-    problems: list[str] = []
-    for rel, text in docs:
-        for lineno, raw in _iter_matches(text, _ALWAYS_PUBLIC_DOC_RE, group=1):
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                problems.append(
-                    f"{rel}:{lineno}: ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES value is not valid JSON: {exc}"
-                )
-                continue
-            if parsed != default:
-                problems.append(
-                    f"{rel}:{lineno}: ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES example "
-                    f"{json.dumps(parsed)} != compose default {json.dumps(default)}"
-                )
-    return problems
-
-
-def check_always_public(
-    docs: list[tuple[str, str]],
-    workspace_root: Path = WORKSPACE_ROOT,
-) -> tuple[list[str], list[str]]:
-    """Verify documented always-public path-prefix examples against the compose default.
-
-    Returns (problems, notes); a missing compose file offline yields a note
-    rather than a problem.
-    """
-    problems: list[str] = []
-    notes: list[str] = []
-    doc_hits = [
-        f"{rel}:{lineno}" for rel, text in docs for lineno, _ in _iter_matches(text, _ALWAYS_PUBLIC_DOC_RE, group=1)
-    ]
-
-    compose = workspace_root / COMPOSE_REL
-    if not compose.is_file():
-        if doc_hits:
-            notes.append(
-                f"{COMPOSE_REL} not present offline; the ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES "
-                f"example(s) at {', '.join(doc_hits)} were NOT verified against the compose default "
-                f"(a full checkout / the hosted docs CI verifies them)."
-            )
-        return problems, notes
-
-    m = _ALWAYS_PUBLIC_COMPOSE_RE.search(compose.read_text(encoding="utf-8"))
-    if not m:
-        problems.append(
-            f"{COMPOSE_REL}: no ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES default found; the "
-            f"documented example(s) cannot be verified against source (did the compose var change?)"
-        )
-        return problems, notes
-
-    try:
-        default = json.loads(m.group(1))
-    except json.JSONDecodeError as exc:
-        problems.append(f"{COMPOSE_REL}: ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES default is not valid JSON: {exc}")
-        return problems, notes
-
-    problems += compare_always_public(docs, default)
-    return problems, notes
-
-
 def _requirement_names(text: str) -> set[str]:
     """The distribution names pinned in a pypi-requirements file.
 
@@ -446,10 +348,10 @@ def check_core_roster(
 
 
 def _parse_env_example(text: str) -> dict[str, str]:
-    """The uncommented ``KEY=value`` assignments in a compose ``.env.example``.
+    """The values a compose ``.env.example`` sets, from its uncommented ``KEY=value`` lines.
 
-    A commented line (``# ...``) sets nothing; an empty value (``KEY=``) records the
-    empty string (the operator must fill it). Values are taken verbatim.
+    A commented line (``# ...``) and an empty value (``KEY=``, left for the operator
+    to fill) set nothing. Values are taken verbatim.
     """
     values: dict[str, str] = {}
     for line in text.splitlines():
@@ -457,31 +359,35 @@ def _parse_env_example(text: str) -> dict[str, str]:
         if not stripped or stripped.startswith("#"):
             continue
         key, sep, value = stripped.partition("=")
-        if sep and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        if sep and value and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             values[key] = value
     return values
 
 
 def _resolve_compose_subst(value: str) -> str | None:
-    """A compose value with its ``${VAR:-default}`` / ``${VAR:?msg}`` resolved.
+    """The value a compose entry sets, its ``${VAR:-default}`` / ``${VAR:?msg}`` resolved.
 
-    ``${VAR:-default}`` yields the default (possibly empty); ``${VAR:?msg}``
-    (required, no default) yields ``None``; a literal yields itself. The YAML load
-    already stripped any surrounding quotes.
+    ``${VAR:-default}`` yields the default and a literal yields itself; ``None``
+    when the entry sets no value: a ``${VAR:?msg}`` (required, no default), an
+    empty default or an empty literal. The YAML load already stripped any
+    surrounding quotes.
     """
     subst = _COMPOSE_SUBST_RE.match(value)
-    if subst:
-        return None if subst.group("op") == ":?" else subst.group("rest")
-    return value
+    if subst is None:
+        return value or None
+    if subst.group("op") == ":?":
+        return None
+    return subst.group("rest") or None
 
 
-def _compose_env_presets(compose_text: str) -> dict[str, str | None]:
-    """Every env key the compose bundle presets and its resolved value.
+def _compose_env_presets(compose_text: str) -> dict[str, str]:
+    """Every env key the compose bundle presets to a value, and that value.
 
     The shared ``x-tai-app-env`` anchor merged with each service's own
     ``environment`` block (YAML resolves the anchor merge), each value resolved
-    through :func:`_resolve_compose_subst`. A key two services set to disagreeing
-    values is a source ambiguity and raises rather than silently picking one.
+    through :func:`_resolve_compose_subst`; a key that resolves to no value is no
+    preset. A key two services set to disagreeing values is a source ambiguity and
+    raises rather than silently picking one.
     """
     data = yaml.safe_load(compose_text)
     env_blocks: list[dict] = []
@@ -499,7 +405,8 @@ def _compose_env_presets(compose_text: str) -> dict[str, str | None]:
             if key in raw and raw[key] != text:
                 raise RuntimeError(f"{COMPOSE_REL}: {key} is preset to conflicting values {raw[key]!r} and {text!r}")
             raw[key] = text
-    return {key: _resolve_compose_subst(text) for key, text in raw.items()}
+    resolved = {key: _resolve_compose_subst(text) for key, text in raw.items()}
+    return {key: value for key, value in resolved.items() if value is not None}
 
 
 def _console_script_names() -> set[str]:
@@ -548,23 +455,22 @@ def _load_bundled_namespaces(requirements: Path) -> BundledEnvNamespaces:
     return _plugin_settings.bundled_env_namespaces({info.top_level for info in bundled_plugins})
 
 
-def _bundled_plugin_env_expected(
-    compose_text: str, env_text: str, namespaces: BundledEnvNamespaces
-) -> dict[str, str | None]:
+def _bundled_plugin_env_expected(compose_text: str, env_text: str, namespaces: BundledEnvNamespaces) -> dict[str, str]:
     """The bundle-preset variables in a bundled plugin's env namespace.
 
     Mapped to the value the bundle ships: the ``.env.example`` value when the
     template sets the variable, else the compose preset (anchor or a service's
-    ``environment`` block).
+    ``environment`` block). A variable left for the operator to set (unset or
+    empty in the template, required or empty in compose) ships no value, so it
+    is no preset.
     """
     compose_presets = _compose_env_presets(compose_text)
     env_example = _parse_env_example(env_text)
-    expected: dict[str, str | None] = {}
-    for key in set(compose_presets) | set(env_example):
-        if not namespaces.owns(key):
-            continue
-        expected[key] = env_example[key] if key in env_example else compose_presets.get(key)
-    return expected
+    return {
+        key: env_example[key] if key in env_example else compose_presets[key]
+        for key in set(compose_presets) | set(env_example)
+        if namespaces.owns(key)
+    }
 
 
 def _bundled_plugin_env_block(docs: list[tuple[str, str]]) -> tuple[str, int, list[tuple[str, str, str]]] | None:
@@ -585,7 +491,7 @@ def _bundled_plugin_env_block(docs: list[tuple[str, str]]) -> tuple[str, int, li
 
 def _compare_bundled_env_block(
     block: tuple[str, int, list[tuple[str, str, str]]],
-    expected: dict[str, str | None],
+    expected: dict[str, str],
 ) -> list[str]:
     """The mismatches between a docs bundled-plugin-env block and the expected set.
 
@@ -600,7 +506,8 @@ def _compare_bundled_env_block(
     extra = set(documented) - set(expected)
     if extra:
         problems.append(
-            f"{rel}:{lineno}: bundled-plugin-env block names variable(s) that are not bundled-plugin presets: "
+            f"{rel}:{lineno}: bundled-plugin-env block names variable(s) the bundle presets no value for "
+            f"(outside every bundled plugin's namespace, or left for the operator to set): "
             f"{', '.join(sorted(extra))}"
         )
     missing = set(expected) - set(documented)
@@ -611,7 +518,7 @@ def _compare_bundled_env_block(
         )
 
     for var in sorted(set(expected) & set(documented)):
-        want = _normalize_placeholder(expected[var] or "")
+        want = expected[var]
         if documented[var] != want:
             problems.append(
                 f"{rel}:{lineno}: {var} documented value {documented[var]!r} != dist value {want!r} "
@@ -698,10 +605,6 @@ def evaluate(
     problems += p
     notes += n
 
-    p, n = check_always_public(docs, workspace_root)
-    problems += p
-    notes += n
-
     p, n = check_core_roster(docs, workspace_root)
     problems += p
     notes += n
@@ -726,14 +629,14 @@ def main() -> int:
             print(f"  - {p}", file=sys.stderr)
         print(
             "\nUpdate the offending docs to match the source of truth "
-            "(plugins/_registry.json packages, the tai42ai repos, or the compose default).",
+            "(plugins/_registry.json packages, the tai42ai repos, or the tai-distribution bundle).",
             file=sys.stderr,
         )
         return 1
 
     print(
-        "check_docs_refs: OK -- distribution names, repo URLs, the ALWAYS_PUBLIC example, "
-        "the core-roster block, and the bundled-plugin-env block all match source."
+        "check_docs_refs: OK -- distribution names, repo URLs, the core-roster block, "
+        "and the bundled-plugin-env block all match source."
     )
     return 0
 

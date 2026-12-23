@@ -15,6 +15,14 @@ question up rather than out to a human; that variant is [asking the
 caller](/concepts/asking-the-caller). To turn interactions on and answer one, follow
 [Use interactions](/guides/use-interactions).
 
+Inside a [session](/concepts/sessions) every ask of a person — the kind's, the builtin
+`ask` tool's, a tool's own, an elicitation's — is a session ask: addressed to the
+session's owner, answered in the inbox and on the session's question card, and the asking
+call waits for the answer. Nothing of the session parks, and nothing resumes by a run's
+continuation: the answer rides the platform's one `session_answer` continuation to the
+session's queue. An `audience`, a `channel` or a `recipient` naming anyone else is refused
+there.
+
 ## The loop
 
 ```mermaid
@@ -67,10 +75,13 @@ object a synchronous asker reads.
 
 What a **lapsed** `expiry_at` does is the park's **`on_expiry`** policy:
 
-- **`kill`** (the default) tears the whole run chain down. The parked run — and every
-  run linked above it — is failed, and a door that started it with a receiver is
-  delivered a single failure. An unanswered deadline ends the work rather than
-  resuming it.
+- **`kill`** (the default) ends the parked run, and with it every run waiting on it that
+  belongs to the same start. A door that started them with a receiver is delivered a
+  single failure. An unanswered deadline ends the work rather than resuming it. A run
+  started from another place that waits on the parked run is not ended: it is told that
+  the run failed and goes on, and its own end goes back to the place it was started from.
+  The runs the parked run was itself waiting on are checked as for
+  [any run that is ended while it waits](#ending-a-run-that-waits).
 - **`resume`** resumes the continuation with a reserved *interaction expired* marker
   in place of an answer, so the run takes its **expiry branch** rather than a real
   answer. Choose it when the run has an expiry path to run. The marker arrives as
@@ -94,8 +105,10 @@ park on one raises loudly.
 A parked ask can also be taken down on purpose: by the cancel door
 (`POST /api/interactions/{id}/cancel`, `tai interactions cancel`), by a door contract's
 `cancel_expr` or the `cancel_parked` tool, or by erasing the conversation thread, route or
-person it belongs to. Each one tears the whole run chain down, exactly as an
-`on_expiry="kill"` lapse does.
+person it belongs to. Each one ends the same runs an `on_expiry="kill"` lapse ends, and a
+waiting run started from another place is told of a failure in the same way. An
+[abort of one flow](/babelfish#how-a-run-runs-tool-calls-loops-and-abort) is narrower: aborting a
+nested flow ends that flow and lets the run that called it go on.
 
 Every takedown, a lapse included, frees the channel's hold on the person at once. A channel
 that keeps one open question per person releases that person, so the next ask to them goes
@@ -107,8 +120,9 @@ values).
 
 What differs is the terminal the door that started the run receives. A run ends in one of
 three terminals: `succeeded` (its result is delivered), `failed` (any non-success; a
-conversation route sends the failing target's reply when the failure carries one, else the
-route's `reply_texts.error`, else the built-in line) and `withdrawn` (taken down on purpose;
+conversation route sends the failing target's reply when the failure carries one, and
+otherwise what [a failed turn](/concepts/client-conversations#when-a-turn-fails) owes the
+person) and `withdrawn` (taken down on purpose;
 nothing is delivered). A deliberate takedown delivers `withdrawn`, so a conversation route
 sends nothing and announces nothing: the person is told nothing. Among takedowns, only an
 `on_expiry="kill"` lapse delivers `failed`.
@@ -120,6 +134,26 @@ the bound context merged with the fire's own keys: `thread_id`, `result`, `compl
 context that carries any of those five keys is refused when the address is bound, so a
 context can never stand in for the fire's own data. An address tool for a door that shows
 text to a person accepts an optional `reply` and shows it in place of its fixed failure line.
+
+### Ending a run that waits
+
+A paused run can itself be waiting on other paused runs: on a run it called, and on a run
+whose question it answered and whose end it waits for
+([where the end goes](#a-model-call-pauses)). However such a run is ended while it waits —
+[aborted](/babelfish#how-a-run-runs-tool-calls-loops-and-abort), taken down (a lapsed
+[`on_expiry="kill"`](#sync-and-async) deadline, a [takedown](#withdrawing-a-parked-ask), or the
+kill of its whole run), or given up on by the platform (a resume it could not drive, or an answer
+a preset's output map refuses) — it stops waiting on each of those runs, and each is checked:
+
+- A run nobody is left waiting for ends, and its open questions are withdrawn with it.
+- A run another run still waits for goes on.
+- A run started from a place of its own goes on: that place still waits for its reply.
+
+A run that ends this way is checked the same way for the runs it was waiting on, and so on down.
+
+An abort or a takedown that reaches a run while it is running asks it to stop. A run that pauses
+again before it stops is ended at the pause it reaches next, exactly as if it had been paused
+there when the stop came.
 
 ### Parking several at once
 
@@ -135,31 +169,57 @@ together. An `on_expiry="kill"` ask that lapses is different — it tears the wh
 fan-out down rather than resuming it. A lone async ask is the one-ask case of this
 same path.
 
-### A run parks
+### A model call pauses
 
-The resuming driver is engine-agnostic: any run that parks is a driver, an agent run
-included. An agent whose tool raises an async `ask` parks the whole agent run and
-resumes it on the answer or expiry exactly as any other parked run resumes — the same
-stored continuation, the same asker identity, the same once-only resume. Parking an agent run needs the
-same durable, cross-worker checkpointer as any park (`redis` or `postgres`); an agent
-run on an in-memory or sqlite checkpointer refuses the async ask loudly rather than
-parking a run nothing could resume. It also needs the agents package's own durable
-park index — a configured Redis that reverses a parked interaction id back to the
-run that parked it, independent of the checkpoint provider; a park-capable run with
-no park index configured refuses the async ask loudly before any state is written.
+The resuming driver is engine-agnostic: any run that parks is a driver, a
+[model call](/concepts/agents) included. Where the model call is the outermost run, or
+nested in a run that is no session's:
 
-Parallel subagents each park in one step: when several nested subagents raise an
-async `ask` together, all their parks collapse into one suspend, and the run
-resumes **once** when the last of them resolves — answers and expiries arriving in
-any order, from any surface, on any worker, exactly as parallel asks resolve on any
-other parked run.
+- **A question that waits.** A `mode="sync"` ask waits inside the call for its answer,
+  up to its timeout.
+- **What pauses.** An `ask` in `mode="async"`, an ask with `to="caller"`, and a tool the
+  model calls whose own run paused (a saved model call, a flow) **pause** the run: it
+  stops, its worker is free, and it goes on from where it stood when the answer comes,
+  hours later and on any worker. The calls of one model step all run to their end first;
+  the run then pauses once for every question they raised and resumes **once**, when the
+  last is answered — the same stored continuation, the same asker identity, the same
+  once-only resume as any other parked run.
+- **When a run can pause.** Only where its thread's checkpoint store survives a restart
+  (`redis` or `postgres`) and the pause index has its Redis (`TAI_MODEL_CALL_REDIS_URL`,
+  else `TAI_DEFAULT_REDIS_URL`). Otherwise an async ask is refused with
+  `async ask requires a resuming driver (no resume_continuation_tool is bound)`, an
+  error the model reads, and nothing is stored.
+- **A nested run's pause.** A tool whose own run paused keeps its own pause, and the
+  model call pauses on that call: the nested run's end comes back as the tool call's
+  result, its failure as the tool's error; an aborted nested run counts as failed. The
+  model call waits no longer than the nearest of the nested question's deadline,
+  `TAI_MODEL_CALL_CHAINED_PARK_HORIZON_CAP_HOURS` (168 hours by default) and its own
+  thread's retention. When the nested run pauses again on a later deadline, the model call
+  waits longer with it, the other two counted from then.
+- **Where the end goes.** Several runs can wait on one paused run: the run that called it, and
+  a run that answered its question and waits for its end. Each of them gets that end, the
+  answer or the failure, and goes on, and each one's own end goes back to the place that run
+  was started from. A conversation, or any other door that answers a question and waits
+  for the outcome, gets that of the outermost run the question was asked in, however deep in it
+  the question stands: its end, its failure or its next question. A question takes one answer: a run that answers one somebody else has already
+  answered is refused, and does not wait for that end. A run cannot answer a run that is
+  [waiting for it](/concepts/asking-the-caller#resume-take-and-cancel). A [lapse or a takedown](#sync-and-async) of the paused run ends the
+  waiting runs of its own start with it. Where no run called the paused run, its end goes to the run that resumed
+  it where that run waits for it; else to the run's delivery address (a
+  [conversation route](/reference/conversation-bridge)'s, so a late answer lands in the
+  conversation the person is in); else it
+  [waits on the run's subject](/concepts/asking-the-caller#waiting-outcomes) until a door
+  takes it. On a `thread` it also stands in the conversation, for the next call.
 
-When a parked agent was reached over a chat channel, its resumed final reply is
-posted back into the originating conversation thread, so the late answer lands where
-the person is talking. A parked **tool** turn (a preset or any other tool target)
-reached over that same channel delivers its resumed reply back the same way — mapped through the route's reply
-mapping — so a conversation target of any kind lands its late answer in the same
-thread.
+Inside a [session](/concepts/sessions#asks-inside-a-session)'s call nothing pauses:
+every ask is the session's, and the asking call waits for the owner's answer whatever
+`mode` it passed.
+
+### A parked turn over a chat channel
+
+A parked **tool** turn (a preset or any other tool target) reached over a chat channel
+delivers its resumed reply back into the originating conversation thread — mapped through
+the route's reply mapping — so the late answer lands where the person is talking.
 
 ### Deadlines and retention
 
@@ -185,20 +245,25 @@ resolved: it is logged at ERROR and stated once as an `interactions_ask_expiry_a
 No `on_expiry` action runs and nothing is delivered to the door.
 
 Each reaper pass also drives the work that was recorded but has not finished: a resume whose
-run never returned (a worker crash after the answer was taken, for example) and a run-chain
+run never returned (a worker crash after the answer was taken, for example) and a run's
 teardown that has not completed. Such work is first driven again
 `INTERACTIONS_REDELIVERY_DELAY_SECONDS` (30 seconds by default) after it was recorded, so a
 resume or teardown still running inside that wait is not driven a second time. Later attempts
 back off from the same base, the wait doubling each time and never longer than
-`INTERACTIONS_IDLE_TTL_SECONDS`. The reaper interval only sets how often the reaper looks; the
-redelivery delay sets when a recorded resume or teardown is due.
+`INTERACTIONS_IDLE_TTL_SECONDS`. A resume that broke off before it could finish (a store that
+failed, a caller cancelled while it waited) is due at once where a caller was waiting for its
+end, so the reaper's next pass drives it again. Where nobody was, the next attempt keeps to that
+growing wait. A run that had already ended is not run again: its recorded end is delivered. The reaper
+interval only sets how often the reaper looks; the redelivery delay sets when a recorded resume
+or teardown is first due.
 
-An agent run holds its asks to a tighter deadline. The platform may still deliver an ask's
-answer or expiry up to that retention horizon after the deadline, so an
-[agent](/plugins/tai42/agents) parks only an ask whose deadline leaves the whole horizon
+A model call holds its asks to a tighter deadline. The platform may still deliver an ask's
+answer or expiry up to that retention horizon after the deadline, so a
+[model call](/concepts/agents) pauses only on an ask whose deadline leaves the whole horizon
 before its checkpoint's retention runs out (with the defaults, within 6 days). An ask past
-that point is refused loudly before anything is parked, and a resume that finds the
-checkpoint gone ends the run as a failed terminal.
+that point cannot pause: the call ends failed, naming the question, its deadline and the
+store's horizon, nothing of the pause is kept, and its questions are withdrawn. A resume
+that finds the checkpoint gone ends the run failed.
 
 ## Answer formats
 
@@ -232,9 +297,18 @@ every consumer and channel:
   send — each option a `value` (what the answer carries), an optional `label` (the
   text shown in its place), and an optional `description` (a second line drawn with
   the label) — so a variant needs no republished form.
-- **`pages`** — an ordered list of pages, each a `title` and the property names it
-  groups, splitting a longer form into steps. Every top-level property appears
-  exactly once across the pages; an absent `pages` is a single page.
+- **`pages`** — an ordered list of pages, splitting a longer form into steps. Each page
+  has a `title` and `elements`, one list of what the page draws, in order: a field is
+  `{"kind": "field", "name": <property>}`, and [display blocks](#display-elements-and-a-review-page)
+  go in the same list. Every top-level property appears exactly once across the pages.
+
+A form without `pages` is a single page that draws its fields in the order the schema
+writes its `properties`. To state the order yourself, give one page whose `elements`
+lists the fields. Do that for a form with a field named as a whole number (`"1"`,
+`"2"`): a browser puts such names first, lowest number first, wherever the schema writes
+them. In both cases a time that belongs to a date is drawn
+[right after its date](#date-constraints), and a date range drawn as one control stands
+whole at the place of its start field.
 
 A **field** can carry a second line of its own: the standard JSON-Schema `description`
 on the property draws as a hint under the field's `title` label, so a short label keeps
@@ -265,14 +339,14 @@ rather than dropping it silently.
     "values": {"count": 2},
     "options": {
       "date": [
-        {"value": "a", "label": "Option A", "description": "Morning slot"},
-        {"value": "b", "label": "Option B", "description": "Evening slot"}
+        {"value": "2026-07-06", "label": "Monday", "description": "Morning slot"},
+        {"value": "2026-07-07", "label": "Tuesday", "description": "Evening slot"}
       ]
     }
   },
   "pages": [
-    {"title": "Basics", "fields": ["date", "count"]},
-    {"title": "Extras", "fields": ["notes"]}
+    {"title": "Basics", "elements": [{"kind": "field", "name": "date"}, {"kind": "field", "name": "count"}]},
+    {"title": "Extras", "elements": [{"kind": "field", "name": "notes"}]}
   ]
 }
 ```
@@ -432,16 +506,17 @@ field — is **dropped, never an error**.
 
 ### Display elements and a review page
 
-A page may carry ordered **display blocks** beside its input fields — a `heading`, a
-`body`, or an `image` — through its optional `display` list, and may be a terminal
-**review** page:
+A page may carry **display blocks** beside its input fields — a `heading`, a `body`, or
+an `image`. They go in the page's `elements` list with the fields, and each is drawn at
+its place in that list. Keep the two dates of a range next to each other: with a block
+between them, some surfaces draw the range whole at its start field and others draw two
+dates around the block. A page may also be a terminal **review** page:
 
 ```json
 {
   "title": "Summary",
-  "fields": [],
   "kind": "review",
-  "display": [
+  "elements": [
     {"kind": "heading", "text": "Review your entry"},
     {"kind": "image", "src": "https://cdn.example.com/logo.png", "alt": "Acme"},
     {"kind": "body", "slot": "total"}
@@ -466,9 +541,9 @@ Each surface applies to that value the check it applies to a block's own `src`. 
 name is unique across the form.
 
 A page is an **input** page (`kind: "input"`, the default) or a **review** page
-(`kind: "review"`): a terminal summary step that carries **no input fields** (an empty
-`fields`). A surface renders a review page as a readback of the entered values
-alongside its display blocks and the confirm/submit control.
+(`kind: "review"`): a terminal summary step that carries **no input fields** (its
+`elements` holds display blocks only). A surface renders a review page as a readback of
+the entered values alongside its display blocks and the confirm/submit control.
 
 ## Media on a question
 
@@ -510,7 +585,10 @@ document) an optional `filename`:
   admits `https:`, `data:`, and same-origin sources but not `http:`, so an `http:`
   file source would be a record that could never render — it is rejected up front, not
   silently dropped. Anchors are not governed by that policy, so an `http:` link stays
-  valid.
+  valid. A reference may name the asking principal's own `POST /api/media` upload that no
+  record holds yet only where the question's channel send is
+  [recorded in a conversation thread](/concepts/notifications#what-a-notification-carries):
+  that record takes the upload. Any other question names only media the platform already holds.
 - **`caption`** — optional accessibility text: an image's alt text, a file's label, or
   a link's display label.
 - **`filename`** — optional suggested display name for a **`document`** download; it is
@@ -776,6 +854,18 @@ the schema. A `free` or `external` ask's schema is held to the same rules. A `$s
 not a URI string is refused, at the root or on any subschema; a subschema naming another
 dialect is held to that dialect's rules.
 
+A schema whose subschemas nest too deeply to check is refused when it is asked: `form schema
+nests too deeply to check`, or `answer schema …` on a `free` or `external` ask.
+
+A question is refused when it is asked, on every format, where the store could not read it
+back: `the request of interaction '<id>' cannot be stored and read back: <why>`. A payload,
+or a value inside a schema, nested about 200 levels deep or more is refused so. Nothing of
+the question parks.
+
+An answer that passes its format's check but nests as deep is refused in
+the same words (`the answer of interaction '<id>' …`), a `400` at the answer and callback
+doors, and its question stays open.
+
 References follow the same rules. A `$ref` or `$dynamicRef` must resolve to a valid subschema
 inside the schema itself (`#`, a `#/…` pointer, a `#anchor`, or an absolute reference under the
 schema's own root `$id`), or into a JSON Schema meta-schema by its URI. A reference naming any
@@ -864,7 +954,7 @@ where there is no honest approximation, refuses loudly at the ask door.
 | --- | --- | --- | --- | --- | --- |
 | date bounds (`minDate`/`maxDate`) | native picker bounds | **degrade**: enforced on submit | native `<input type=date>` min/max | native `<input type=date>` min/max | **refused** |
 | unavailable days (`unavailableDates`) | native picker exclusions | **degrade**: enforced on submit | **degrade**: min/max drawn, the rest on submit | **degrade**: min/max drawn, the rest on submit | **refused** |
-| date range (two date fields) | two date fields (may draw as one range control); each end's time a text field right after its date | two datepickers, each end's `timepicker` right after its date | two date inputs, each end's time right after its date | two date inputs, each end's time right after its date | **refused** |
+| date range (two date fields) | two date fields (may draw as one range control); each end's time a text field right after its date | two datepickers, each end's `timepicker` right after its date | two date inputs, each end's time right after its date | two date inputs (may draw together at the start field), each end's time right after its date | **refused** |
 | multiple choice (array of strings) | checkbox group | multi-select / checkboxes | multi-select | multi-select | **refused** |
 | radio for a short list | radio group (`≤` threshold), else dropdown | radio (`≤` threshold), else select | radio (`≤` threshold), else select | radio (`≤` threshold), else select | **refused** |
 | display block (heading/body/image) | text/image blocks | section/header/image/context | rendered block | rendered block | **refused** |
@@ -1105,9 +1195,9 @@ are public:
 
 | Door | Auth | Purpose |
 |---|---|---|
-| `GET /api/interactions` | authenticated | paged list of pending questions (`page`/`pageSize`) |
+| `GET /api/interactions` | authenticated | paged list of pending questions (`cursor`/`page_size`) |
 | `GET /api/interactions/stream` | authenticated | tail-only SSE feed of live `add`/`answered`/`removed` frames |
-| `POST /api/interactions/{id}/answer` | authenticated | the human answer door (in-client formats) |
+| `POST /api/interactions/{id}/answer` | authenticated | the human answer door (in-client formats): a value in `answer`, or a person's plain-text reply in `answer_text` |
 | `POST /api/interactions/{id}/cancel` | authenticated | withdraw a pending ask without answering it (fires no continuation; the delivering channel releases its hold on the person and nothing is said to them) |
 | `POST /api/interactions/{id}/react` | authenticated | the in-app [mid-form reaction](#forms-that-react-while-open) door (`channel=None`) — runs the reaction, records nothing |
 | `GET /api/interactions/media/{id}` | **public** | serves media stored by reference — the id is the capability |

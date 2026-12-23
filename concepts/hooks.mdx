@@ -6,10 +6,10 @@ icon: "anchor"
 
 import RegisterHook from '/snippets/examples/hooks/register_hook.mdx';
 
-A hook binds an inbound event topic to a tool. When an external system delivers an
-event on a topic, the hooks manager keeps the event as one run per hook registered
-for that topic, then runs each hook whose condition matches the payload, with its
-bound tool in the background. A run that fails before its hook acts, for a reason
+A hook binds an inbound event topic to a target — a tool, a session or an agent. When
+an external system delivers an event on a topic, the hooks manager keeps the event as
+one run per hook registered for that topic, then fires each hook whose condition
+matches the payload at its target in the background. A run that fails before its hook acts, for a reason
 that can pass, is retried; a run that fails after, or for a reason no retry can change
 (such as a condition that cannot evaluate), is held as failed for an operator
 ([Kept and retried](#kept-and-retried)).
@@ -20,21 +20,24 @@ This page explains the model. To register one, use the Studio's
 
 ## The dispatch model
 
-A hook is a small record: a topic, the tool to run, the static keyword arguments to
-pass it, an optional condition, and the jqs that shape and drive the fired run.
+A hook is a small record: a topic, its target (`target_kind` and `target_name`), what
+each fire hands the target, an optional condition, and the jqs that shape and drive the
+fire.
 Registration is keyed by topic, so one topic can drive several hooks and the manager
 dispatches to all of them: an event on a topic becomes one **hook run** per hook,
 kept in the hooks store until it finishes:
 
 ```json
 {
+  "name": "notify-ops",
   "topic": "event_created",
-  "tool": "notify_team",
+  "target_kind": "tool",
+  "target_name": "notify_team",
   "tool_kwargs": { "channel": "ops" }
 }
 ```
 
-Registering a hook checks what it names. An unknown `tool` is a `400`
+Registering a hook checks what it names. An unknown tool target is a `400`
 (`hook tool 'ghost' is not a registered tool`), and the static `tool_kwargs` are checked
 the way a [preset body](/concepts/presets#every-stored-reference-is-checked-at-write) is,
 whatever kind of tool the hook targets, with one `400` line per miss:
@@ -42,24 +45,57 @@ whatever kind of tool the hook targets, with one `400` line per miss:
 - a base tool that declares a `tool_refs` extractor names its references in its own
   words, printed as given — for example, a config that calls `ghost` at its step `fetch`
   is refused with `composed tool 'ghost' at tool_kwargs > step 'fetch' is not a registered tool`;
-- an agent whose `tool_kwargs.tool_names` is `["ghost"]` is refused with
-  `tool_kwargs.tool_names entry 'ghost' is not a registered tool`;
+- a model call whose `tool_kwargs.tools` is `["ghost"]` is refused with
+  `composed tool 'ghost' at tool_kwargs > tools[0] is not a registered tool`;
 - a toolbox chain branch `t_chain` whose `jq_expression` is `{"id": "jq/missing"}` is
   refused with `stored id 'jq/missing' at tool_kwargs > jq_expression is not a stored template`,
   read from the branch's own input annotations.
+
+A value nested about 200 levels deep or more cannot be stored and is refused with a `400`
+that says so.
+
+### A session or an agent target
+
+A `target_kind` of `session` (a session by its id) or `agent` (an agent template by its
+name) gets an **input** per fire instead of a run:
+
+- **Which session.** A `session` target delivers every fire to that one session, which
+  must be a session of the hook's `runs_as` key's owner (`400 session <id> is not yours`
+  otherwise). An `agent` target reaches one session per key: the value of the hook's
+  subject `key_expr` over the event's payload where it names a [subject](#targeting-a-state-subject),
+  else the hook's name, so with no subject every event reaches one session. A key's first
+  fire opens the session from the template as the key's principal, within that person's
+  [limits](/concepts/sessions#the-limits-a-person-meets); the next fire opens a new one
+  once it has ended, once the key's principal is no longer its owner, or once the hook
+  names another agent.
+- **The input.** The hook's stored `input`, `{text, attachments}`, where it holds one;
+  else `{text: <the event's payload as JSON text>}`. A `start_expr` runs over the event's
+  payload and builds the whole input instead; `null` delivers nothing and opens no
+  session. A session or agent target takes no `tool_kwargs` and no cancel, resume or
+  extras program, and a [trigger link](/concepts/triggers-and-webhooks)'s `tool_kwargs`
+  shape a tool target alone.
+- **The order of a fire.** The start program, then the hook's state binding, then the
+  hand-over, all at the fire, under the fire's key.
+- **Nobody is answered.** A hook has no reply address: the turn's words are in the
+  session's log and its cost on the turn's row in the runs index, and an ask the turn
+  raises is the session owner's.
+
+A fire the target refuses fails with the refusal's own text, held as the hook's failed
+run.
 
 The condition is what makes dispatch selective — a hook fires only when its
 condition matches the event payload, so one topic can route different events to
 different tools.
 
 A hook is also a **parkable door**: beside `condition` it carries the [door
-contract](/concepts/asking-the-caller#the-door-contract) — `start_expr` builds the
-fired tool's kwargs from the payload (the static `tool_kwargs` win on a key clash;
+contract](/concepts/asking-the-caller#the-door-contract) — on a tool target `start_expr`
+builds the fired tool's kwargs from the payload (the static `tool_kwargs` win on a key clash;
 absent, the tool fires with `tool_kwargs` only), and `cancel_expr` / `resume_expr` /
 `extras_expr` cancel, resume, or hand extras to the run's [parked
 interactions](/concepts/asking-the-caller). A hook fire has no receiver, so a resumed
-run's terminal [waits on the subject](/concepts/asking-the-caller#waiting-outcomes) for
-its next owner to take.
+run's terminal goes back to where that run was started from; with no delivery address there,
+it [waits on the subject](/concepts/asking-the-caller#waiting-outcomes) for its next owner to
+take.
 
 `condition` and the door-contract jqs are jq, and they say so in the schema: each
 carries the [`x-tai42-expression` annotation](/reference/api/index#expression-fields),
@@ -213,8 +249,10 @@ evaluated over the event payload at fire, which must yield a non-empty string:
 
 ```json
 {
+  "name": "record-status",
   "topic": "event_created",
-  "tool": "record_status",
+  "target_kind": "tool",
+  "target_name": "record_status",
   "subject": {
     "target_kind": "agent",
     "target_name": "A-42",
@@ -245,19 +283,20 @@ pager, a ticket — or runs a tool on the outcome. The platform fires these topi
 |---|---|---|
 | `interactions_ask_expired_unanswered` | an ask expires with no answer ([Interactions](/concepts/interactions)) | `interaction_id`, `group_id`, `channel`, `recipient`, `expired_at` |
 | `interactions_ask_expiry_abandoned` | a parked ask's keys aged out past its retention horizon before the expiry reaper reached it, so no `on_expiry` action ran and no door terminal was committed ([Interactions](/concepts/interactions#deadlines-and-retention)) | `interaction_id`, `expiry_at` |
-| `interactions_kill_abandoned` | the teardown of a run chain an ask's `kill` policy ends is given up: it was still failing past its give-up deadline, or its record aged out first, so no door terminal was committed ([Interactions](/concepts/interactions#deadlines-and-retention)) | `interaction_id`, `run_delivery_id` (`null` when the record had aged out) |
+| `interactions_kill_abandoned` | a kill an ask's `kill` policy ordered, whose attempts never completed, is closed at its bound — the platform ends the run and delivers its terminal — or its record aged out first, with nothing delivered ([Interactions](/concepts/interactions#deadlines-and-retention)) | `interaction_id`, `run_delivery_id` (`null` when the record had aged out) |
+| `interactions_resume_abandoned` | a resume never driven, whose give-up never completed, is closed at its bound, or its record aged out first ([Interactions](/concepts/interactions#deadlines-and-retention)) | `interaction_id`, `run_delivery_id` (`null` for a park with no run, and when the record had aged out) |
 | `interactions_outcome_dropped_untaken` | a waiting outcome no owner took is dropped past its retention horizon ([Asking the caller](/concepts/asking-the-caller#waiting-outcomes)) | `completion_id`, `interaction_id`, `run_delivery_id`, `subjects` (each of the last three `null` when the stored outcome no longer holds it) |
 | `interactions_delivery_failed` | the delivery of a question to a channel is given up for good (retries spent, a non-retryable error, or no time left); the question is pruned and the delivery error still raises ([Interactions](/concepts/interactions#delivering-to-a-channel)) | `channel`, `interaction_id`, `recipient`, `error` |
 | `interactions_answer_rejected` | the answer door rejects an answer a participant sent over a channel ([Interactions](/concepts/interactions#when-a-channel-reply-doesnt-match)) | `channel`, `interaction_id`, `client_address`, `our_identity`, `reason`, `field`, `retry_in_place`, `notice_owner` (`core`, `channel` or `none`: who told the participant), `policy` (`retry` or `bridge`) |
 | `interactions_callback_discarded` | a participant's answer is not forwarded to an ask's stored callback, because the callback's host or path is not the configured public base, the public base is unset, or the URL is malformed ([Interactions](/concepts/interactions#the-callback-url-and-its-pin)) | `channel`, `interaction_id`, `client_address`, `reason` (`host_mismatch`, `path_mismatch`, `public_base_unset` or `malformed_url`) |
-| `conversations_turn_failed` | a conversation turn fails, whether or not the participant is sent a line ([Failure replies](/reference/conversation-bridge#failure-replies)) | `message_id`, `thread_id`, `route_name`, `door`, `channel`, `client_address`, `inbound_kind`, `error` |
+| `conversations_turn_failed` | a conversation turn's record is stored as a failure, whether or not the participant is sent a line ([The failed-turn platform event](/reference/conversation-bridge#the-failed-turn-platform-event)) | `message_id`, `thread_id`, `route_name`, `door`, `client_address`, `inbound_kind`, `error` |
 | `conversations_delivery_status_changed` | a recorded outgoing message lands in a delivery outcome: `provisional` (the medium accepted it) or a terminal status (`delivered`, `failed`, `outcome_unknown`, `silent`, `shed`, `merged`, `superseded`). It fires once per write that lands an outcome, never on the steps on the way (`accepted`, `pending_delivery`, `sending`), so a message accepted and later confirmed fires twice. A message sent with no record (no route for its identity, or no conversations store) fires nothing ([The delivery lifecycle](/reference/conversation-bridge#the-delivery-lifecycle)) | `message_id`, `thread_id`, `person_id` (the linked person a person thread names, else `null`), `route_name`, `door`, `channel`, `our_identity`, `client_address`, `origin`, `sent_by`, `turn_message_id` (the turn this message answers: the turn's own `message_id` on its answer record, else the record's [`turn_message_id`](/reference/conversation-bridge#send-records)), `inbound_kind`, `status`, `provider_message_ids`, `error`. For a stored row that no longer decodes, only `message_id` and `status` are set, `error` is `"the stored record is unreadable"` and every other key is `null` |
 | `conversations_inbound_unrouted` | a reply arrives for an address with no bound conversation route ([Inbound platform events](/reference/conversation-bridge#inbound-platform-events)) | `channel`, `client_address`, `reason` |
 | `conversations_inbound_rejected` | a channel receives content it recognises but cannot bridge as a turn, and the participant is sent a notice instead ([Inbound platform events](/reference/conversation-bridge#inbound-platform-events)) | `channel`, `client_address`, `kind`, `reason` |
 | `conversations_inbound_media_ingested` | a file a participant sent is fetched and stored ([Inbound media](/reference/conversation-bridge#inbound-media)) | `channel`, `client_address`, `message_id`, `media_id`, `kind`, `size`, `sha256`, `mime`, `pending` (`true` while the file is bound to no message yet) |
 | `conversations_inbound_media_rejected` | a file a participant sent cannot be stored; it fires before the error raises ([Inbound media](/reference/conversation-bridge#inbound-media)) | `channel`, `client_address`, `message_id`, `kind`, `reason` |
 | `conversations_media_reap_failed` | the media reaper cannot delete a stored file past its retention, for any reason but the file being gone already; the file is kept for the next pass ([Storage](/operate/storage#inbound-media)) | `media_id` |
-| `states_outbox_save_failed` | a pending state save fails and holds its subjects ([States](/concepts/states#pending-saves)) | `save_id`, `run_id`, `phase` (`records` or `calls`), `subject_keys`, `error_kind`, `error` |
+| `states_outbox_save_failed` | a pending state save fails and holds its subjects ([States](/concepts/states#pending-saves)) | `save_id`, `run_id` (the runs-index row of the dispatch whose writes the save holds, or `null`), `phase` (`records` or `calls`), `subject_keys`, `error_kind`, `error` |
 | `hooks_run_failed` | a hook run is held as failed ([Kept and retried](#kept-and-retried)); a failed run of a hook on this topic fires nothing more | `run_id`, `topic`, `hook`, `attempts`, `acted`, `acted_ids`, `error_kind`, `error` |
 | `monitoring_export_failed` | monitoring's dropped or failed record totals grew since the last alert ([Observe](/operate/observe#dropped-and-failed-records-are-counted-and-alerted)) | the growth of each total: `spans_dropped`, `spans_failed`, `export_failures`, `attributes_dropped`, `records_failed` |
 
@@ -282,7 +321,7 @@ CLI:
 
 ```bash
 tai hooks list
-tai hooks register --params '{"name":"notify-ops","topic":"event_created","tool":"notify_team","tool_kwargs":{"channel":"ops"}}'
+tai hooks register --params '{"name":"notify-ops","topic":"event_created","target_kind":"tool","target_name":"notify_team","tool_kwargs":{"channel":"ops"}}'
 tai hooks delete <name>
 ```
 

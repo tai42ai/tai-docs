@@ -27,7 +27,9 @@ import sys
 from pathlib import Path
 
 import sdk_pages
-from sdk_mdx import frontmatter, mdx_escape_prose, table_code, table_text
+from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_code_span, mdx_table_cell
+from page_frontmatter import frontmatter
+from sdk_mdx import normalize_rst
 
 try:
     from griffe import Alias, Class, Docstring, Function, GriffeLoader, Object
@@ -239,13 +241,18 @@ def _doc_sections(obj: Object):
     return "\n\n".join(prose_parts).strip(), param_docs, returns_doc
 
 
+def _docstring_mdx(text: str) -> str:
+    """Docstring prose as MDX: RST normalised to Markdown, then escaped."""
+    return escape_mdx_text(normalize_rst(text))
+
+
 def _first_line(text: str) -> str:
     text = text.strip()
     if not text:
         return ""
     # First sentence / first line, whichever is shorter, as a one-line summary.
     line = text.splitlines()[0].strip()
-    return mdx_escape_prose(line)
+    return _docstring_mdx(line)
 
 
 def render_params_table(func: Function, param_docs: dict[str, str]) -> str:
@@ -254,10 +261,10 @@ def render_params_table(func: Function, param_docs: dict[str, str]) -> str:
     for p in func.parameters:
         if p.name in ("self", "cls"):
             continue
-        typ = table_code(p.annotation) if p.annotation is not None else "—"
-        default = table_code(p.default) if p.default is not None else "—"
-        desc = table_text(param_docs.get(p.name, "")) or "—"
-        rows.append(f"| `{p.name}` | {typ} | {default} | {desc} |")
+        typ = mdx_code_cell(p.annotation) if p.annotation is not None else "—"
+        default = mdx_code_cell(p.default) if p.default is not None else "—"
+        desc = mdx_table_cell(normalize_rst(param_docs.get(p.name, ""))) or "—"
+        rows.append(f"| {mdx_code_cell(p.name)} | {typ} | {default} | {desc} |")
     if not rows:
         return ""
     header = "| Parameter | Type | Default | Description |\n|---|---|---|---|\n"
@@ -284,9 +291,9 @@ def render_attrs_table(cls: Object) -> str:
         if _has_docstring(member):
             continue
         labels = getattr(member, "labels", set()) or set()
-        typ = table_code(member.annotation) if getattr(member, "annotation", None) is not None else "—"
+        typ = mdx_code_cell(member.annotation) if getattr(member, "annotation", None) is not None else "—"
         note = " *(property)*" if "property" in labels else ""
-        rows.append(f"| `{name}`{note} | {typ} |")
+        rows.append(f"| {mdx_code_cell(name)}{note} | {typ} |")
     if not rows:
         return ""
     header = "| Attribute | Type |\n|---|---|\n"
@@ -297,13 +304,13 @@ def render_object(obj: Object, level: int = 2) -> str:
     """Render one top-level object (class / function / attribute) to MDX."""
     hashes = "#" * level
     parts: list[str] = [f"{hashes} {obj.name}\n"]
-    parts.append(f"`{obj.path}`\n")
+    parts.append(f"{mdx_code_span(obj.path)}\n")
 
     parts.append("```python\n" + render_signature(obj) + "\n```\n")
 
     prose, param_docs, returns_doc = _doc_sections(obj)
     if prose:
-        parts.append(mdx_escape_prose(prose) + "\n")
+        parts.append(_docstring_mdx(prose) + "\n")
 
     if isinstance(obj, Class) or obj.kind.value == "class":
         attrs = render_attrs_table(obj)
@@ -326,7 +333,7 @@ def render_object(obj: Object, level: int = 2) -> str:
         if table:
             parts.append(table)
         if returns_doc:
-            parts.append(f"**Returns** — {mdx_escape_prose(returns_doc)}\n")
+            parts.append(f"**Returns** — {_docstring_mdx(returns_doc)}\n")
 
     return "\n".join(parts) + "\n"
 
@@ -336,7 +343,7 @@ def _module_lead(module: Object) -> str:
     if not module.docstring:
         return ""
     lead = _doc_sections(module)[0]
-    return mdx_escape_prose(lead) + "\n" if lead else ""
+    return _docstring_mdx(lead) + "\n" if lead else ""
 
 
 def _coverage_names(obj: Object) -> list[str]:

@@ -102,6 +102,7 @@ you change it, keep it green:
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev
+npm --prefix scripts/mdx_escape_remark ci   # the site's Markdown reader and writer, which the generators escape through
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pytest

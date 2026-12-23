@@ -436,5 +436,5 @@ def test_factory_defaults_render_as_computed_except_empty_containers() -> None:
     qualname = f"{ComputedDefaultsSettings.__module__}.{ComputedDefaultsSettings.__qualname__}"
     assert gen.computed_default_fields(qualname) == frozenset({"workers"})
     assert gen.render_default({"default": 7, "computed": True}) == gen.COMPUTED_DEFAULT
-    assert gen.render_default({"default": [], "computed": False}) == gen.code_cell("[]")
-    assert gen.render_default({"default": 3}) == gen.code_cell("3")
+    assert gen.render_default({"default": [], "computed": False}) == gen.mdx_code_cell("[]")
+    assert gen.render_default({"default": 3}) == gen.mdx_code_cell("3")

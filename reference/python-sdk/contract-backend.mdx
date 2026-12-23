@@ -7,11 +7,12 @@ icon: "server"
 
 Execution-backend contract.
 
-Exposes the ``Backend`` ABC, the ``BackendRuntime`` ABC one launch subcommand implements with
-its liveness declarations, the ``CallbackSchema``, the scheduling protocol's names and models, and
-the three seams a backend plugs its engine into: the ``TaskDoor`` (its queue), the ``ScheduleStore``
-(its schedule storage, read back as ``StoredSchedule``; its ``ScheduleWriter`` part is the one
-schedule writer) and the ``WorkerInspection`` (its worker views).
+Exposes the `Backend` ABC, the `BackendRuntime` ABC one launch subcommand implements with
+its liveness declarations, the `CallbackSchema`, the scheduling protocol's names and models, the
+`UnsupportedScheduleError` refusing a schedule a backend cannot represent, and the three seams a
+backend plugs its engine into: the `TaskDoor` (its queue), the `ScheduleStore` (its schedule
+storage, read back as `StoredSchedule`; its `ScheduleWriter` part is the one schedule writer)
+and the `WorkerInspection` (its worker views, the scheduled tasks one read as `ScheduledTask`).
 
 ## CONSUMING_RUNTIME
 
@@ -107,12 +108,39 @@ SCHEDULE_EXTENSION: Final = 'schedule_task'
 ```
 
 
+## SCHEDULE_GET_TOOL
+
+`tai42_contract.backend.scheduling.SCHEDULE_GET_TOOL`
+
+```python
+SCHEDULE_GET_TOOL: Final = 'backend_get_schedule'
+```
+
+
 ## SCHEDULE_IMPORT_TOOL
 
 `tai42_contract.backend.scheduling.SCHEDULE_IMPORT_TOOL`
 
 ```python
 SCHEDULE_IMPORT_TOOL: Final = 'backend_import_schedules'
+```
+
+
+## SCHEDULE_INPUT_WRITE_TOOL
+
+`tai42_contract.backend.scheduling.SCHEDULE_INPUT_WRITE_TOOL`
+
+```python
+SCHEDULE_INPUT_WRITE_TOOL: Final = 'backend_write_input_schedule'
+```
+
+
+## SCHEDULE_KIND
+
+`tai42_contract.backend.scheduling.SCHEDULE_KIND`
+
+```python
+SCHEDULE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key='schedules', noun=KindNoun(one='schedule', many='schedules'))
 ```
 
 
@@ -143,6 +171,24 @@ SCHEDULE_NAME_KEY: Final = 'backend_schedule_name'
 ```
 
 
+## SCHEDULE_SHARE_TOOL
+
+`tai42_contract.backend.scheduling.SCHEDULE_SHARE_TOOL`
+
+```python
+SCHEDULE_SHARE_TOOL: Final = 'backend_share_schedule'
+```
+
+
+## SCHEDULE_UNSHARE_TOOL
+
+`tai42_contract.backend.scheduling.SCHEDULE_UNSHARE_TOOL`
+
+```python
+SCHEDULE_UNSHARE_TOOL: Final = 'backend_unshare_schedule'
+```
+
+
 ## Backend
 
 `tai42_contract.backend.base.Backend`
@@ -153,10 +199,10 @@ class Backend(ABC)
 
 Abstract execution backend for a Tai app.
 
-A backend runs the task runtime (``launch``) and executes the work its
+A backend runs the task runtime (`launch`) and executes the work its
 workers pull from the broker. The app core depends only on this interface
 and stays backend-agnostic; concrete backends (celery/rq/arq) implement it
-and register via ``@tai42_app.backends.register_backend``.
+and register via `@tai42_app.backends.register_backend`.
 
 Fleet propagation of config changes is not a backend concern: it is the
 app's own worker bus, internal to the app. A backend-runtime process
@@ -191,7 +237,7 @@ Read at call time, so a settings change applies to the next stop.
 async launch(self, args: Sequence[str]) -> None
 ```
 
-Start the worker runtime for the backend registered via ``@tai42_app.backends.register_backend``.
+Start the worker runtime for the backend registered via `@tai42_app.backends.register_backend`.
 
 **Parameters**
 
@@ -284,7 +330,7 @@ mutation does not reach them, so the pool must be turned over. False for a
 runtime that runs work in-process, and for one that spawns a fresh child per
 job (the next child inherits the mutation).
 
-Declared per class like the rest, but deliberately NOT a ``ClassVar``: a
+Declared per class like the rest, but deliberately NOT a `ClassVar`: a
 launch option can decide whether this engine's pool persists, so an instance
 may set it. The host therefore reads it off the live runtime.
 
@@ -297,13 +343,13 @@ may set it. The host therefore reads it off the live runtime.
 process_prelude: str | None = None
 ```
 
-The ``module:callable`` the process must have run before any other import, or ``None``.
+The `module:callable` the process must have run before any other import, or `None`.
 
 Declared by a runtime whose engine reshapes the interpreter's blocking primitives (its
 threads, locks, sockets and sleeps) and so must do it before any other module has bound
 them. The host's entry runs it, with no arguments, first thing in a fresh process, and the
 launch refuses a runtime whose prelude this process was not started with
-(`ProcessPreludeRequired`). Not a ``ClassVar``, like `pool_turnover_required`:
+(`ProcessPreludeRequired`). Not a `ClassVar`, like `pool_turnover_required`:
 a launch option can decide it, so the host reads it off the live runtime.
 
 
@@ -330,7 +376,7 @@ an orchestrator's HTTP probe requests.
 bind_progress(self, report: ProgressReporter) -> None
 ```
 
-Bind the host's progress reporter: once, before `build`. A second bind raises ``RuntimeError``.
+Bind the host's progress reporter: once, before `build`. A second bind raises `RuntimeError`.
 
 **Parameters**
 
@@ -347,14 +393,14 @@ Bind the host's progress reporter: once, before `build`. A second bind raises ``
 report_progress(self, *, next_within: float) -> None
 ```
 
-Report one pass of this runtime's engine loop and promise the next one within ``next_within`` seconds.
+Report one pass of this runtime's engine loop and promise the next one within `next_within` seconds.
 
-Called from inside the loop on every pass, idle or busy, from any thread. ``next_within``
+Called from inside the loop on every pass, idle or busy, from any thread. `next_within`
 is the loop's own sleep or poll bound for the pass that follows; the probe judges this
 process against it, so a loop that stops passing stops reporting and is seen as such.
-Raises ``RuntimeError`` when no reporter is bound (a runtime driven without the host's
-binding, or one that declares `HttpLiveness`) and ``ValueError`` when
-``next_within`` is not positive.
+Raises `RuntimeError` when no reporter is bound (a runtime driven without the host's
+binding, or one that declares `HttpLiveness`) and `ValueError` when
+`next_within` is not positive.
 
 **Parameters**
 
@@ -400,7 +446,7 @@ What it builds is everything the run body and the stop path use: a config reload
 re-imports this runtime's package after it returns (see the class docstring).
 
 Concrete rather than abstract: a runtime whose engine object is built by
-``from_args`` alone must not be forced to declare an empty override.
+`from_args` alone must not be forced to declare an empty override.
 
 
 #### run_on_loop
@@ -413,7 +459,7 @@ async run_on_loop(self) -> None
 
 Consume until stopped, driven by the serving loop.
 
-REQUIRED iff ``mode`` is ``on_loop``.
+REQUIRED iff `mode` is `on_loop`.
 
 
 #### run_blocking
@@ -426,7 +472,7 @@ run_blocking(self) -> None
 
 Consume until stopped, blocking the calling thread.
 
-REQUIRED iff ``mode`` is ``worker_thread`` or ``inline``.
+REQUIRED iff `mode` is `worker_thread` or `inline`.
 
 
 #### request_drain
@@ -439,16 +485,16 @@ request_drain(self) -> None
 
 Stop accepting new work, let in-flight work finish, and make the run body RETURN once drained.
 
-Called from the loop thread — while a ``worker_thread`` body runs on
+Called from the loop thread — while a `worker_thread` body runs on
 another thread — so it MUST NOT block and MUST NOT touch
-main-thread-only APIs (``signal.signal`` above all: the host owns the
+main-thread-only APIs (`signal.signal` above all: the host owns the
 process's signal disposition and a vendor rebind destroys it).
 
 MUST BE IDEMPOTENT: the host calls it on signal AND again on the
 cancellation path. Escalation belongs to `request_terminate`,
-never to a second ``request_drain``.
+never to a second `request_drain`.
 
-REQUIRED iff ``consumes_work``.
+REQUIRED iff `consumes_work`.
 
 
 #### request_terminate
@@ -473,13 +519,13 @@ drain continue — the supervisor's kill is the backstop.
 async turn_over_pool(self, *, reason: str, budget: float) -> None
 ```
 
-Replace every worker that predates the mutation named by ``reason``, and CONFIRM it.
+Replace every worker that predates the mutation named by `reason`, and CONFIRM it.
 
 On return, no pre-mutation worker may take new work; one still finishing the
 job it holds exits after it, and is not waited for. Raise loudly if it
-cannot be confirmed within ``budget`` seconds — the
+cannot be confirmed within `budget` seconds — the
 caller is inside a fleet-op apply, and a raise makes that op report
-``failed`` rather than a false ``applied``.
+`failed` rather than a false `applied`.
 
 Called from the fleet-op hook, which the host wires BEFORE `build`
 so an op landing during a long boot is not missed. So this may run before
@@ -488,7 +534,7 @@ they do. A no-op is the correct answer whenever there is no pool yet, or
 the live pool turns out not to hold a snapshot: the workers that do not
 exist cannot be stale, and the next ones are built after the mutation.
 
-REQUIRED iff ``pool_turnover_required``.
+REQUIRED iff `pool_turnover_required`.
 
 **Parameters**
 
@@ -529,7 +575,7 @@ be forced to declare an empty override.
 class CallbackSchema(ConditionMixin, ExprMixin)
 ```
 
-A backend task's follow-up: an optional guard ``condition`` and a follow-up tool kwargs ``expr``.
+A backend task's follow-up: an optional guard `condition` and a follow-up tool kwargs `expr`.
 
 **Attributes**
 
@@ -549,7 +595,7 @@ A backend task's follow-up: an optional guard ``condition`` and a follow-up tool
 class CrontabCadence(BaseModel)
 ```
 
-Fire on a five-field crontab (minute, hour, day of month, month, day of week).
+Fire on a five-field crontab (minute, hour, day of month, month, day of week), its fields matched in UTC.
 
 **Attributes**
 
@@ -573,7 +619,7 @@ Fire on a five-field crontab (minute, hour, day of month, month, day of week).
 expression: str
 ```
 
-The five-field crontab expression; validating ``{"expression": ...}`` with it gives this cadence back.
+The five-field crontab expression; validating `{"expression": ...}` with it gives this cadence back.
 
 
 
@@ -633,9 +679,9 @@ class FleetOpApplied(BaseModel)
 
 A worker-bus op that applied in this process, as a post-apply handler receives it.
 
-``effects`` is what the op changed here (empty for a query or a process exit); a handler
-decides on it, never on ``op``, which names the op for logs and a turnover reason.
-``budget`` is the seconds left before the publisher's report cut, measured from this
+`effects` is what the op changed here (empty for a query or a process exit); a handler
+decides on it, never on `op`, which names the op for logs and a turnover reason.
+`budget` is the seconds left before the publisher's report cut, measured from this
 process's receipt of the op; a post-apply obligation that cannot finish within it must raise.
 
 **Attributes**
@@ -690,9 +736,9 @@ This process's compiled-template cache was dropped.
 class HttpLiveness
 ```
 
-The process is alive while its HTTP server answers ``GET path`` with a success status on the port it serves.
+The process is alive while its HTTP server answers `GET path` with a success status on the port it serves.
 
-``path`` is absolute (starts with ``/``) and needs neither a session nor data from a backing
+`path` is absolute (starts with `/`) and needs neither a session nor data from a backing
 store, so the answer depends on the server alone; a process whose every route sits behind
 credentials (basic auth) needs them on the probe too.
 
@@ -711,7 +757,7 @@ credentials (basic auth) needs them on the probe too.
 class IntervalCadence(BaseModel)
 ```
 
-Fire every ``every`` seconds; ``relative`` aligns the schedule to the interval's own clock.
+Fire every `every` seconds; `relative` aligns the schedule to the interval's own clock.
 
 **Attributes**
 
@@ -732,6 +778,37 @@ Liveness = ProgressLiveness | HttpLiveness
 ```
 
 How a backend process signals it is alive: by its loop's progress, or by its HTTP server.
+
+
+## OwnedSchedule
+
+`tai42_contract.backend.scheduling.OwnedSchedule`
+
+```python
+class OwnedSchedule(OwnedRecord)
+```
+
+A schedule as the one ownership check reads it: its ownership fields and its `runs_as` pair.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `ownership_kind` | `OwnedKind` |
+
+### Members
+
+#### stored_ownership
+
+`tai42_contract.backend.scheduling.OwnedSchedule.stored_ownership`
+
+```python
+stored_ownership(self) -> ScheduleOwnership
+```
+
+The fields of this record its store holds: all but the `runs_as` pair.
+
 
 
 ## ProcessPreludeRequired
@@ -764,7 +841,7 @@ class ProgressLiveness
 
 The process is alive while its engine loop keeps reporting progress.
 
-The host binds a reporter before ``build`` (`BackendRuntime.bind_progress`); the
+The host binds a reporter before `build` (`BackendRuntime.bind_progress`); the
 runtime calls `BackendRuntime.report_progress` from inside its loop on every pass.
 
 
@@ -778,7 +855,7 @@ class ProgressReporter(Protocol)
 
 The host's receiver of a loop runtime's progress reports.
 
-``next_within`` is a positive number of seconds. A loop whose own interval is zero (it passes
+`next_within` is a positive number of seconds. A loop whose own interval is zero (it passes
 again without sleeping) promises a fixed positive floor instead: its engine's own floor for the
 wait, where the engine has one, else a bound its next pass returns within.
 
@@ -800,33 +877,37 @@ ScheduleCadence = Annotated[IntervalCadence | CrontabCadence, Field(discriminato
 class ScheduleCreate(ParkableDoorMixin)
 ```
 
-Create a schedule that runs ``tool_name`` on ``cadence``, or once now when no cadence is given.
+Create a schedule that fires its target on `cadence`, or once now when no cadence is given.
 
-``tool_kwargs`` are the arguments each fire passes to the tool, the tool's alone and forwarded
-untouched — a tool whose OWN argument is named ``subject`` carries it here like any argument.
-``subject`` is the OPTIONAL top-level door field naming the ``schedule``-door state context each
+`target_kind` and `target_name` name what each fire reaches: a `tool` gets a run, a
+`session` (by its id) or an `agent` (by its template's name) gets an input.
+
+A `tool` target takes `tool_kwargs`, the arguments each fire passes to the tool, the tool's
+alone and forwarded untouched — a tool whose OWN argument is named `subject` carries it here like
+any argument — and the four `ParkableDoorMixin` jqs (`start_expr` builds the fired tool's
+kwargs; `cancel_expr` / `resume_expr` act on the run's parked interactions; `extras_expr`
+builds the started run's extras), each evaluated over the fired tool's arguments with the run's
+parked interactions bound as `$parked`. A `session` or `agent` target takes `input`, the
+input each fire delivers, required, and `start_expr` alone.
+
+`subject` is the OPTIONAL top-level door field naming the `schedule`-door state context each
 fire re-establishes: the create door stamps it onto the job, and the fire keys its state writes and
-parks on it (it never reaches the base tool). ``state_binding`` is the OPTIONAL door-layer binding
-the fire applies around the started tool alone (never the base tool's). ``schedule_name`` names a
-recurring schedule; without it the door derives one from the tool, its arguments and the cadence.
-
-A schedule is a parkable-driving door: it carries the four `ParkableDoorMixin` jqs
-(``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the run's
-parked interactions; ``extras_expr`` builds the started run's extras), each evaluated over the
-fired tool's arguments with the run's parked interactions bound as ``$parked``. Any contract jq
-needs an ``execution_key`` (the api-key ``user_id`` the recurring fire runs as, so a park it
-raises can be rebound and resumed under that authority).
+parks on it (it never reaches the base tool). `state_binding` is the OPTIONAL door-layer binding
+the fire applies around the started tool alone (never the base tool's). `schedule_name` names a
+recurring schedule; without it the door derives one from the target, its arguments and the cadence.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `model_config` | — |
-| `tool_name` | `str` |
+| `target_kind` | `ConversationTargetKind` |
+| `target_name` | `str` |
 | `tool_kwargs` | `dict[str, Any]` |
+| `input` | `SessionInput \| None` |
 | `cadence` | `ScheduleCadence \| None` |
 | `schedule_name` | `str \| None` |
-| `execution_key` | `str \| None` |
+| `runs_as` | `str \| None` |
 | `subject` | `StateSubject \| None` |
 | `state_binding` | `StateBinding \| None` |
 
@@ -841,7 +922,7 @@ class ScheduleDetail(ScheduleListRow)
 
 One schedule as its read replies it: the listing row plus the arguments it fires with.
 
-``args`` and ``kwargs`` are the fired tool's arguments plus the reserved door stamps the
+`args` and `kwargs` are the fired tool's arguments plus the reserved door stamps the
 fire needs, as in `ScheduleRecord`.
 
 **Attributes**
@@ -860,7 +941,7 @@ fire needs, as in `ScheduleRecord`.
 class ScheduleImportError(BaseModel)
 ```
 
-One import row the backend refused, at its ``index`` in the rows it was handed.
+One import row the backend refused, at its `index` in the rows it was handed.
 
 **Attributes**
 
@@ -891,8 +972,8 @@ class ScheduleImportReport(BaseModel)
 
 What a schedule import did: counts per outcome, the rows left as stored, and the refused rows.
 
-``skipped_existing`` holds the ``index`` (in the rows the backend was handed) of each row whose
-name was already stored and was left untouched; a row neither in it nor in ``errors`` was written.
+`skipped_existing` holds the `index` (in the rows the backend was handed) of each row whose
+name was already stored and was left untouched; a row neither in it nor in `errors` was written.
 
 **Attributes**
 
@@ -916,9 +997,12 @@ class ScheduleListRow(BaseModel)
 
 One row of the schedule listing: no arguments, no kwargs.
 
-``next_run_at_ts`` is the next run's POSIX timestamp, ``None`` when the schedule has no next
-run (``0.0`` is a timestamp like any other). ``next_run_at_iso`` is derived from it, the UTC
-ISO-8601 form or ``None``: a row is built without it, and a given value that disagrees with
+`paused` is the owner's pause; `enabled`, `owner`, `visibility`, `shared_with`,
+`runs_as`, `runs_as_fingerprint`, `transferred_by` and `transferred_at` are the
+schedule's ownership fields; the `runs_as` pair is absent on a schedule that runs as no key.
+`next_run_at_ts` is the next run's POSIX timestamp, `None` when the schedule has no next
+run (`0.0` is a timestamp like any other). `next_run_at_iso` is derived from it, the UTC
+ISO-8601 form or `None`: a row is built without it, and a given value that disagrees with
 the timestamp is refused.
 
 **Attributes**
@@ -927,12 +1011,47 @@ the timestamp is refused.
 |---|---|
 | `model_config` | — |
 | `name` | `str` |
-| `tool` | `str` |
+| `target_kind` | `ConversationTargetKind` |
+| `target_name` | `str` |
 | `cadence` | `ScheduleCadence` |
+| `paused` | `bool` |
 | `enabled` | `bool` |
+| `owner` | `PrincipalId` |
+| `visibility` | `Literal['private', 'shared']` |
+| `shared_with` | `list[PrincipalId] \| Literal['*'] \| None` |
+| `runs_as` | `str \| None` |
+| `runs_as_fingerprint` | `str \| None` |
+| `transferred_by` | `PrincipalId \| None` |
+| `transferred_at` | `datetime \| None` |
 | `next_run_at_ts` | `float \| None` |
 | `next_run_at_iso` | `str \| None` |
 | `error` | `ScheduleRowError \| None` |
+
+
+## ScheduleOwnership
+
+`tai42_contract.backend.scheduling.ScheduleOwnership`
+
+```python
+class ScheduleOwnership(BaseModel)
+```
+
+The ownership fields a schedule's store holds beside its definition.
+
+The record's `runs_as` key and its fingerprint ride its job kwargs, where its fire reads
+them; `OwnedSchedule` is the two together.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `owner` | `PrincipalId` |
+| `visibility` | `Literal['private', 'shared']` |
+| `enabled` | `bool` |
+| `shared_with` | `Annotated[list[PrincipalId], Field(min_length=1)] \| Literal['*'] \| None` |
+| `transferred_by` | `PrincipalId \| None` |
+| `transferred_at` | `datetime \| None` |
 
 
 ## ScheduleRecord
@@ -943,7 +1062,7 @@ the timestamp is refused.
 class ScheduleRecord(BaseModel)
 ```
 
-One exported or imported schedule: the durable definition, never runtime state.
+One exported or imported schedule: the durable definition and its ownership, never runtime state.
 
 **Attributes**
 
@@ -951,11 +1070,13 @@ One exported or imported schedule: the durable definition, never runtime state.
 |---|---|
 | `model_config` | — |
 | `name` | `str` |
-| `tool` | `str` |
+| `target_kind` | `ConversationTargetKind` |
+| `target_name` | `str` |
 | `args` | `list[Any]` |
 | `kwargs` | `dict[str, Any]` |
 | `cadence` | `ScheduleCadence` |
-| `enabled` | `bool` |
+| `paused` | `bool` |
+| `ownership` | `ScheduleOwnership` |
 
 
 ## ScheduleRowError
@@ -987,23 +1108,23 @@ class ScheduleStore(ScheduleWriter, Protocol)
 
 A backend's schedule storage: its capabilities, its reads and its writes.
 
-A write or a read raises on a store failure; ``False`` or ``None`` answers only "no such
+A write or a read raises on a store failure; `False` or `None` answers only "no such
 schedule".
 
 ### Members
 
-#### holds_disabled
+#### holds_paused
 
-`tai42_contract.backend.schedule_store.ScheduleStore.holds_disabled`
+`tai42_contract.backend.schedule_store.ScheduleStore.holds_paused`
 
 ```python
-holds_disabled: bool
+holds_paused: bool
 ```
 
-Whether the store holds a disabled schedule (``enabled=False``) as such.
+Whether the store holds a paused schedule (`paused=True`) as such.
 
-A store that holds none keeps every schedule it stores enabled: `write` refuses a
-disabled record and `set_enabled` is never called on it.
+A store that holds none keeps every schedule it stores running: `write` refuses a
+paused record and `set_paused` is never called on it.
 
 
 #### exists
@@ -1014,7 +1135,7 @@ disabled record and `set_enabled` is never called on it.
 async exists(self, name: str) -> bool
 ```
 
-Whether a schedule named ``name`` is stored.
+Whether a schedule named `name` is stored.
 
 **Parameters**
 
@@ -1031,7 +1152,7 @@ Whether a schedule named ``name`` is stored.
 async read(self, name: str) -> StoredSchedule | None
 ```
 
-The schedule named ``name``, or ``None`` when none is stored.
+The schedule named `name`, or `None` when none is stored.
 
 **Parameters**
 
@@ -1048,7 +1169,7 @@ The schedule named ``name``, or ``None`` when none is stored.
 async read_all(self) -> list[StoredSchedule]
 ```
 
-Every stored schedule, enabled or disabled; one deleted while the store is read is left out.
+Every stored schedule, paused or not; one deleted while the store is read is left out.
 
 
 #### delete
@@ -1059,7 +1180,7 @@ Every stored schedule, enabled or disabled; one deleted while the store is read 
 async delete(self, name: str) -> bool
 ```
 
-Remove the schedule ``name``; ``False`` when none was stored.
+Remove the schedule `name`; `False` when none was stored.
 
 **Parameters**
 
@@ -1068,22 +1189,26 @@ Remove the schedule ``name``; ``False`` when none was stored.
 | `name` | `str` | — | — |
 
 
-#### set_enabled
+#### set_paused
 
-`tai42_contract.backend.schedule_store.ScheduleStore.set_enabled`
+`tai42_contract.backend.schedule_store.ScheduleStore.set_paused`
 
 ```python
-async set_enabled(self, name: str, enabled: bool) -> bool
+async set_paused(self, name: str, paused: bool) -> bool
 ```
 
-Enable or disable the schedule ``name``; ``False`` when none is stored.
+Pause or resume the schedule `name`; `False` when none is stored.
+
+A paused schedule's runs are passed over, and resuming it makes none of them up: a next run
+that came while it was paused moves to the cadence's next time from now, one still to come is
+kept.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | — | — |
-| `enabled` | `bool` | — | — |
+| `paused` | `bool` | — | — |
 
 
 #### run_now
@@ -1094,13 +1219,56 @@ Enable or disable the schedule ``name``; ``False`` when none is stored.
 async run_now(self, name: str) -> bool
 ```
 
-Make the schedule ``name`` run at once, its recurrence kept; ``False`` when none is stored.
+Make the schedule `name` run once at once, its cadence and its next run kept, a paused one staying paused.
+
+`False` when none is stored.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | — | — |
+
+
+#### set_ownership
+
+`tai42_contract.backend.schedule_store.ScheduleStore.set_ownership`
+
+```python
+async set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool
+```
+
+Replace the schedule `name`'s ownership fields with `ownership`, its definition and its runs kept.
+
+`False` when none is stored; a schedule no longer stored is not written.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+| `ownership` | `ScheduleOwnership` | — | — |
+
+
+#### set_fire_error
+
+`tai42_contract.backend.schedule_store.ScheduleStore.set_fire_error`
+
+```python
+async set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool
+```
+
+Record `error` as the refusal of the schedule `name`'s last fire, or clear it with `None`.
+
+A recorded refusal is the schedule's `error` on every read until a later call replaces or
+clears it. `False` when none is stored; a schedule no longer stored records nothing.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+| `error` | `ScheduleRowError \| None` | — | — |
 
 
 #### update
@@ -1117,11 +1285,12 @@ async update(
 ) -> bool
 ```
 
-Change the schedule ``name`` in one step; ``False`` when none is stored.
+Change the schedule `name` in one step; `False` when none is stored.
 
-``cadence``, when given, replaces its cadence; ``next_run_at_ts``, when given, moves its
+`cadence`, when given, replaces its cadence; `next_run_at_ts`, when given, moves its
 next run to that POSIX timestamp. At least one is given. A new cadence without a
-``next_run_at_ts`` takes its next run from the store's own rule for a new cadence.
+`next_run_at_ts` first runs at its next time from now: one interval on, or the crontab's
+next match.
 
 **Parameters**
 
@@ -1143,19 +1312,43 @@ class ScheduleWriter(Protocol)
 
 A backend's schedule writer: the one write every schedule write door goes through.
 
-A write door checks a cadence against `relative_intervals` before it writes.
+Every write door calls `check_name` on a name and `check_cadence` on a cadence before
+it writes them.
 
 ### Members
 
-#### relative_intervals
+#### check_name
 
-`tai42_contract.backend.schedule_store.ScheduleWriter.relative_intervals`
+`tai42_contract.backend.schedule_store.ScheduleWriter.check_name`
 
 ```python
-relative_intervals: bool
+check_name(self, name: str) -> None
 ```
 
-Whether the store honours an interval cadence with ``relative=True``.
+Raise `ValueError` giving the reason when the backend cannot hold a schedule named `name`.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+
+
+#### check_cadence
+
+`tai42_contract.backend.schedule_store.ScheduleWriter.check_cadence`
+
+```python
+check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None
+```
+
+Raise `ValueError` giving the reason when the backend's scheduler cannot fire `cadence`.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `cadence` | `IntervalCadence \| CrontabCadence` | — | — |
 
 
 #### write
@@ -1166,17 +1359,50 @@ Whether the store honours an interval cadence with ``relative=True``.
 async write(self, record: ScheduleRecord) -> None
 ```
 
-Create or replace the schedule ``record`` names, as ``record`` defines it.
+Create or replace the schedule `record` names, as `record` defines it.
 
-The one writer behind the schedule branch, create, update and import. ``record.tool`` is
-stored inside the job kwargs under the backend's tool-name argument. The write is durable
-when this returns; it raises on a store failure.
+The one writer behind the schedule branch, create, update and import. `record.target_name`
+is stored inside the job kwargs under the backend's tool-name argument, `record.target_kind`
+beside it. The write is durable when this returns; it raises on a store failure.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `record` | `ScheduleRecord` | — | — |
+
+
+
+## ScheduledTask
+
+`tai42_contract.backend.inspection.ScheduledTask`
+
+```python
+class ScheduledTask(BaseModel)
+```
+
+One task of the scheduled tasks view: when it is due.
+
+`next_run_at_ts` is the POSIX timestamp it is due at; `next_run_at_iso` its UTC ISO-8601 form.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `next_run_at_ts` | `float` |
+
+### Members
+
+#### next_run_at_iso
+
+`tai42_contract.backend.inspection.ScheduledTask.next_run_at_iso`
+
+```python
+next_run_at_iso: str
+```
+
+The UTC ISO-8601 form of `next_run_at_ts`.
 
 
 
@@ -1190,10 +1416,12 @@ class StoredSchedule(BaseModel)
 
 One schedule as its store holds it, with its runtime state.
 
-``kwargs`` are the stored job kwargs: the fired tool's name under the backend's tool-name
-argument, the tool's arguments and the reserved stamps. ``next_run_at_ts`` is the next run's
-POSIX timestamp, ``None`` when the store records no next run. ``error`` is the store's last
-scheduling failure for the schedule, when it records one.
+`kwargs` are the stored job kwargs: the fired target's name under the backend's tool-name
+argument, its kind, a tool's arguments and the reserved stamps. `next_run_at_ts` is the next run's
+POSIX timestamp, `None` when the store records no next run; for a paused schedule it is the
+run it makes if resumed before then. `ownership` is the schedule's ownership fields as its store
+holds them. `error` is the store's last scheduling failure for the schedule, when it records
+one: a refused fire (`ScheduleStore.set_fire_error`) among them.
 
 **Attributes**
 
@@ -1204,7 +1432,8 @@ scheduling failure for the schedule, when it records one.
 | `args` | `list[Any]` |
 | `kwargs` | `dict[str, Any]` |
 | `cadence` | `ScheduleCadence` |
-| `enabled` | `bool` |
+| `paused` | `bool` |
+| `ownership` | `ScheduleOwnership` |
 | `next_run_at_ts` | `float \| None` |
 | `error` | `ScheduleRowError \| None` |
 
@@ -1219,7 +1448,7 @@ class TaskDoor(Protocol)
 
 A backend's queue door: submit a job, name it, wait for it.
 
-``HandleT`` is the vendor's own handle on a submitted job (a result object, a job record);
+`HandleT` is the vendor's own handle on a submitted job (a result object, a job record);
 only the door reads it.
 
 ### Members
@@ -1234,8 +1463,8 @@ task_opts: Mapping[str, Any]
 
 The vendor's own task options, by name and annotation, beyond the platform's set.
 
-Each becomes a keyword-only argument (default ``None``) of the sync and async branch
-tools, and reaches `submit` in its ``options`` when the caller gave a value.
+Each becomes a keyword-only argument (default `None`) of the sync and async branch
+tools, and reaches `submit` in its `options` when the caller gave a value.
 
 
 #### submit
@@ -1252,13 +1481,13 @@ async submit(
 ) -> HandleT
 ```
 
-Queue one job running the dispatched tool with ``args`` and ``kwargs``; return its handle.
+Queue one job running the dispatched tool with `args` and `kwargs`; return its handle.
 
-``kwargs`` are the prepared job kwargs (the tool name and the reserved stamps inside).
-``options`` are the task options the caller gave, ``None`` values already dropped and the
-callback taken out, with the timing ones already read: ``eta`` an aware ``datetime``,
-``countdown`` and ``expires`` seconds as a ``float``, never ``countdown`` beside ``eta``.
-The door maps each onto its queue's API and raises on one it cannot honour. ``callback``,
+`kwargs` are the prepared job kwargs (the tool name and the reserved stamps inside).
+`options` are the task options the caller gave, `None` values already dropped and the
+callback taken out, with the timing ones already read: `eta` an aware `datetime`,
+`countdown` and `expires` seconds as a `float`, never `countdown` beside `eta`.
+The door maps each onto its queue's API and raises on one it cannot honour. `callback`,
 when given, already carries what its follow-up job needs; the door chains it to run on the
 job's result.
 
@@ -1297,10 +1526,10 @@ The id a caller looks the submitted job up by.
 async wait(self, handle: HandleT, timeout: float) -> Any
 ```
 
-Wait up to ``timeout`` seconds for the job to finish and return its result.
+Wait up to `timeout` seconds for the job to finish and return its result.
 
 A failed job raises its failure as the vendor retains it. A job still unfinished at
-``timeout`` raises `TaskWaitTimeoutError`; the job itself is left running.
+`timeout` raises `TaskWaitTimeoutError`; the job itself is left running.
 
 **Parameters**
 
@@ -1321,8 +1550,27 @@ class TaskWaitTimeoutError(TimeoutError)
 
 Raised by `TaskDoor.wait` when the job is still unfinished at its timeout.
 
-Its own class, so a job that itself failed with a ``TimeoutError`` is never read as an
+Its own class, so a job that itself failed with a `TimeoutError` is never read as an
 unfinished one.
+
+
+## UnsupportedScheduleError
+
+`tai42_contract.backend.errors.UnsupportedScheduleError`
+
+```python
+class UnsupportedScheduleError(OperationError)
+```
+
+A schedule the backend cannot represent.
+
+A name its store cannot hold, a cadence it cannot fire, or a next run that is no date.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `status` | `int` |
 
 
 ## WorkerInspection
@@ -1335,9 +1583,9 @@ class WorkerInspection(Protocol)
 
 A backend's read-only views of its workers and their tasks, plus cancelling a task.
 
-``worker_name`` narrows a view to one worker; ``None`` covers every worker. A view is
-handed a ``worker_name`` only when `addresses_workers`, and `cancel` a
-``terminate=True`` only when `terminates`.
+`worker_name` narrows a view to one worker; `None` covers every worker. A view is
+handed a `worker_name` only when `addresses_workers`, and `cancel` a
+`terminate=True` only when `terminates`.
 
 ### Members
 
@@ -1360,7 +1608,7 @@ Whether the views can narrow to one worker by its name.
 terminates: bool
 ```
 
-Whether `cancel` serves ``terminate=True``: the backend's workers stop a task while it runs.
+Whether `cancel` serves `terminate=True`: the backend's workers stop a task while it runs.
 
 
 #### ping
@@ -1399,7 +1647,7 @@ The names of the workers alive now.
 async task_status(self, task_id: str) -> str
 ```
 
-The vendor's status word for the task ``task_id``.
+The vendor's status word for the task `task_id`.
 
 **Parameters**
 
@@ -1416,10 +1664,10 @@ The vendor's status word for the task ``task_id``.
 async task_result(self, task_id: str, timeout: float | None) -> tuple[bool, str, Any]
 ```
 
-The task's ``(ready, status, value)``: whether it finished, its status word, its result.
+The task's `(ready, status, value)`: whether it finished, its status word, its result.
 
-With a ``timeout`` it waits up to that many seconds for the task to finish; with ``None``
-it reads the current state at once. ``value`` is the result when ``ready``. A failed task
+With a `timeout` it waits up to that many seconds for the task to finish; with `None`
+it reads the current state at once. `value` is the result when `ready`. A failed task
 raises its failure as the vendor retains it.
 
 **Parameters**
@@ -1438,11 +1686,11 @@ raises its failure as the vendor retains it.
 async cancel(self, task_id: str, terminate: bool) -> str
 ```
 
-Cancel the task ``task_id``; return what was done.
+Cancel the task `task_id`; return what was done.
 
-Without ``terminate`` a task that has not started is kept from running and a running one is
-left to finish; with ``terminate`` a running task is stopped as well. A backend that cannot
-cancel a running task without stopping it refuses the call without ``terminate`` for a
+Without `terminate` a task that has not started is kept from running and a running one is
+left to finish; with `terminate` a running task is stopped as well. A backend that cannot
+cancel a running task without stopping it refuses the call without `terminate` for a
 running task rather than stopping it. The reply says what was done; when a worker answers
 that it cannot stop the task it runs, the call is refused rather than leaving the task
 running behind a reply that says otherwise, and a stop the workers did not confirm within
@@ -1490,10 +1738,13 @@ The tasks taken off the queue and waiting for a free worker slot.
 `tai42_contract.backend.inspection.WorkerInspection.scheduled_tasks`
 
 ```python
-async scheduled_tasks(self) -> dict[str, Any]
+async scheduled_tasks(self) -> dict[str, float]
 ```
 
-The tasks waiting for a later time (an ``eta`` or ``countdown``).
+The tasks waiting for a later time (an `eta` or `countdown`).
+
+Each task by its id, with the POSIX timestamp it is due at. A schedule's next run is the
+schedules view's (`backend_list_schedules`), never listed here.
 
 
 #### registered_tasks

@@ -4,8 +4,10 @@ description: "Where runs keep their memory, how long it lives, and the one sweep
 icon: "clock-rotate-left"
 ---
 
-Every run and conversation turn that remembers anything keeps it in the
-**checkpoint store**: LangGraph checkpoints, one thread per conversation, run or agent session.
+Every run, and every turn of a tool target's conversation, that remembers anything keeps
+it in the **checkpoint store**: LangGraph checkpoints, one thread per conversation or run. A
+[session](/concepts/sessions) holds its own memory, a route's agent or session target's
+conversation among it.
 The store is chosen once per deployment:
 
 | Variable | Default | Effect |
@@ -13,7 +15,7 @@ The store is chosen once per deployment:
 | `LLM_PROVIDER_CHECKPOINT` | `redis` | The store: `redis`, `postgres`, `sqlite` (development), `memory` (development), or the name of a store a plugin registers (see [Register a checkpoint store](#register-a-checkpoint-store)). |
 | `LLM_PROVIDER_CHECKPOINT_CONN_STRING` | unset | Its connection string; unset uses the store's default connection: the base `REDIS_URL`, else `TAI_DEFAULT_REDIS_URL` (`redis`), or the base Postgres DSN (`postgres`). `sqlite` needs a path. With a conn string set, its retry and timeouts come from `LLM_PROVIDER_CHECKPOINT_*` (see [Connection timeouts and retries](/concepts/config-and-secrets#connection-timeouts-and-retries)). |
 
-A run may name another provider for itself (an agent's `checkpoint_provider`); see
+A run may name another provider for itself (a model call's `checkpoint_provider`); see
 [What a per-run provider means](#what-a-per-run-provider-means).
 
 Inside a run's trace, every checkpoint read, write and delete on any store, a registered one
@@ -59,7 +61,9 @@ any thread nobody marked finished. A **finished** thread is one its owner marked
 
 - On `redis` every key a write stores carries the waiting retention as its TTL. A read never
   extends it, so a thread lives the waiting retention after its **last write**. A parked run's
-  last write is its park checkpoint.
+  last write is its park checkpoint. A run that waits on another run is kept longer when that
+  run parks again on a later deadline: until that deadline plus the redelivery horizon, at most
+  the waiting retention from then.
 - On a store the sweep keeps (`postgres`, `sqlite`) the checkpoint sweep deletes a thread whose
   newest checkpoint is older than the waiting retention.
 - A finished thread goes the finished retention after its mark, on every provider, through
@@ -100,22 +104,22 @@ used again never sits there while it is live.
 
 - **A consumer that owns the threads its runs start on** marks them finished at the run's
   terminal (success, error, stop or abort), never at a pause, and takes them out of the
-  finished set when it starts a run on them again. A consumer that also owns threads whose
-  runs may each choose a per-run provider marks those in the **deployment's** ledger (the
-  configured provider and connection). The [Babelfish](/babelfish#checkpoint-retention-and-durability)
-  flows engine does both: a flow run always checkpoints on the deployment's configured store,
-  and the engine marks a run's session thread (including a caller-supplied session id, which
-  it takes as its own) and the agent session threads the run owns in the deployment's ledger.
-- **An agent run** with no `thread_id` mints its thread and marks it finished when it ends
-  without a park, in its own checkpoint provider's ledger. A caller-supplied `thread_id` is the
-  caller's: the run takes it out of the finished set when it starts and never marks it. A run
-  that parks leaves its thread to the waiting horizon.
+  finished set when it starts a run on them again. A thread is marked in the ledger of the store that
+  holds it, a per-run provider's included. The [Babelfish](/babelfish#checkpoint-retention-and-durability)
+  flows engine owns a flow run's checkpoint thread (including a caller-supplied session id,
+  which it takes as its own) and marks only that thread, at the run's terminal, in the ledger
+  of the run's own checkpoint provider.
+- **A [model call](/concepts/agents#the-thread)** with no `thread` mints its thread and marks
+  it finished when it ends without a pause, in its own checkpoint provider's ledger. A `thread`
+  the caller names is the caller's: the call takes it out of the finished set when it starts and
+  never marks it. A call that pauses marks its minted thread finished once the paused call
+  ends, resumed to its end or taken down; while the pause stands the thread stays on the
+  waiting horizon.
 - **A conversation** has no finished moment: a thread stays open for its next turn, so it
   leaves on the waiting horizon, or at once when an operator deletes it
-  (`tai conversations delete-thread`). A turn's agent receives the conversation's thread as a
-  caller-supplied `thread_id`: an agent that checkpoints on it takes it out of the finished set
-  when its run starts (the agent-run rule above); an agent that keeps no checkpoints touches no
-  checkpoint store.
+  (`tai conversations delete-thread`). A turn that answers through a model call gives it the
+  conversation's thread as its `thread`, which the call takes out of the finished set when it
+  starts (the model-call rule above).
 
 ## The checkpoint sweep
 
@@ -140,7 +144,7 @@ register claim:
 | Owner | Claims a thread that |
 | --- | --- |
 | `interactions` | backs a live async park in the interactions store. |
-| `agents` | has a live park barrier in the agents park index. |
+| `model-call` | has a live pause of a model call in the model call's pause index. |
 | `flows-engine` | the [Babelfish](/babelfish#checkpoint-retention-and-durability) plugin's: has a pending interrupt on its latest checkpoint (a parked run of that engine). |
 
 A filter that fails fails the sweep. Deleting a thread removes every checkpoint and pending
@@ -174,9 +178,6 @@ process shares.
 - A thread on a per-run `memory` store lives with its process.
 - A thread on a per-run `postgres` or `sqlite` store is not swept; its marks land in that
   store's own ledger, so a deployment whose configured provider is that store sweeps them.
-- A thread marked finished in a ledger other than its own store's (the Babelfish flows
-  engine's owned agent session threads, when the agent ran on a per-run provider) is not found
-  by the sweep's delete there, and leaves on its own store's waiting horizon.
 
 ## The store format
 

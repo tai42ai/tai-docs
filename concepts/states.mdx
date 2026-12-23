@@ -93,8 +93,10 @@ Once records exist, a re-declare is accepted only when its new effective schema 
 - A compatible schema is then checked against every stored record. A record that does
   not fit it refuses the re-declare (`409`), and the error names that record.
 
-Removing a subject kind still present in records is refused the same way.
-`retention_days` is metadata, not schema, so changing it alone is never gated.
+Removing a subject kind still present in records is refused the same way. So is a re-declare that
+removes a subject kind a [held save](#held-subjects) writes, or whose schema refuses the document
+one was staged with.
+`retention_days` is metadata, not schema, so the stored records never refuse a change of it alone.
 
 Over HTTP the declaration travels under `declaration` in the body of
 `PUT /api/states/{name}`:
@@ -216,8 +218,8 @@ renders and compiles every body — `declarations.check`, each `template_jq.<nam
 `reconcile.orphans|close|input.check` — and refuses a template whose body does not render or
 compile. The same compile guards the stored texts afterwards: a write of a text a saved
 template's body reads (the body's own id, or a text it includes, extends or imports at any
-depth) recompiles that template with the new text and is refused (`409`, naming the template
-and its sites) when it fails, and a delete of such a text is refused while the template holds
+depth) recompiles that template with the new text, as the writer, and is refused (`409`, naming
+the template and its sites) when it fails, and a delete of such a text is refused while the template holds
 it. See [Templates are stored resources](/concepts/storage-and-resources#templates-are-stored-resources)
 for the refusal's shape.
 
@@ -255,7 +257,7 @@ Sibling `input` programs are ordered dependency-first, so one may call another b
 a [Babelfish](/babelfish#state-templates) node) injects an `input`
 program's value into a run's input before the run and applies an `update` program's batch
 after it; the record-level HTTP and CLI surfaces evaluate an `input` program and apply an
-`update` program directly (see [Template jq](#template-jq-1)).
+`update` program directly (see [Template jq](#template-jq-2)).
 
 A binding applies its whole update set in one transaction — every engaged state's
 updates land together, and if any update fails the run's writes roll back as a
@@ -571,7 +573,8 @@ The program also reads these variables, and can call the [jq library](/concepts/
   quiet time.
 - A program that does not compile is refused (`422`, code `state-migration-program`).
 - A migration does not lift the other refusals: a subject kind still present in records cannot be
-  removed, and a [held save](#held-subjects) on the state must be retried or discarded first.
+  removed, and a [held save](#held-subjects) on the state, one whose records have not applied, must
+  be applied or discarded first.
 
 The answer of each door carries the schema's new `version`, and `migrated`, the number of records
 rewritten.
@@ -676,8 +679,8 @@ updates apply all or nothing:
 | The input does not match the program's declared params, `status` counted as present | the input is complete only at the outcome, so it carries every other declared param and nothing undeclared |
 
 The expressions read the **run input**: the tool's arguments on a preset, hook, schedule or
-tool-route door; the agent's run-tool input on an agent route, or on a hook, preset or schedule
-over an agent.
+tool-route door; the session's input `{text, attachments}` on a route, hook or schedule
+whose target is an agent or a session.
 
 When a door dispatches a preset that carries its own binding, the **door's `scope_expr` and
 `subject_expr` win** when present, else the preset's. A preset's own binding fires only when that preset
@@ -711,9 +714,9 @@ The preset [validate](/concepts/presets) dry run runs the same checks **without 
 and reports a refused binding as an invalid verdict; a store failure there is a `500` too,
 never an invalid verdict.
 
-In a backup restore the state templates restore in the `jq_library` section, and the `states`
-section replays after it and before every section that restores a binding, so the states and
-templates a restored binding names exist by the time its definition is written (see
+In a backup restore a template's jq file restores in the `jq_library` section, and the `states`
+section, which carries the templates themselves, replays after it and before every section that
+restores a binding, so the states and templates a restored binding names exist by the time its definition is written (see
 [Restore order](/operate/backup-and-restore#restore-order)).
 
 ### The turn subject block
@@ -763,7 +766,7 @@ state, kind, and door.
 | `state_replace(state, data, subject=None)` | replace the whole document |
 | `state_merge(state, patch, subject=None)` | shallow top-level merge of a patch |
 | `state_apply(state, ops, subject=None, op_id=None)` | apply a batch of path operations |
-| `state_apply_program(state, program, input=None, subject=None, op_id=None)` | apply the batch an `update` [template jq](#template-jq) program computes, with `input` bound as `$input`; the same rule and refusals as the record-level [HTTP door](#template-jq-1) |
+| `state_apply_program(state, program, input=None, subject=None, op_id=None)` | apply the batch an `update` [template jq](#template-jq) program computes, with `input` bound as `$input`; the same rule and refusals as the record-level [HTTP door](#template-jq-2) |
 
 The tools supply only the consumer half of a write's provenance (their tool name,
 run, and — for `state_apply` and `state_apply_program` — the idempotency `op_id`; `state_apply_program` also records its program's name); the door, actor, and turn
@@ -803,12 +806,12 @@ nothing of the refused batch staged.
 While the unit is open, a read of a subject the unit has staged is served from the
 **projection** — the committed document overlaid with the scope's staged writes in
 order, so a later step reads its own earlier writes — while every other scope still
-sees only the committed document.
+sees only what was saved.
 
-`commit` writes the unit's validated intent — every staged batch, plus any calls deferred
-with `defer_call` — as one **pending save** in one small transaction. On the serving loop `commit` returns before
-the records are applied, so the run's reply never waits on the record writes; the save is applied
-after the reply (see [Pending saves](#pending-saves)): every staged subject lands in one
+`commit` writes the unit's validated intent — every batch staged since the unit was last saved, plus
+any calls deferred with `defer_call` — as one **pending save** in one small transaction. On the
+serving loop `commit` returns before the records are applied, so the run's reply never waits on the
+record writes; the save is applied after the reply (see [Pending saves](#pending-saves)): every staged subject lands in one
 transaction, all-or-nothing, and the save is removed in that same transaction. A subject whose
 committed record and declaration are unchanged since it was staged gets its already validated
 projected document written as it stands; a subject whose record, declaration, or `op_id` ledger
@@ -818,15 +821,32 @@ schema is checked once per staged batch. The guards and `op_id` idempotency are 
 apply; a replay whose answer differs from the staged projection is logged and counted. `commit`
 returns the staged answers, the pending save's id, and the number of deferred calls. A unit that
 staged nothing and deferred nothing writes no save.
-`discard` drops the staging. A unit left open when its scope ends is discarded at
-teardown and the discard is logged.
+`discard` drops the staging; what was saved before it stays. A unit left open when its scope ends is
+discarded at teardown and the discard is logged.
+
+A unit can be saved before its commit. `tai42_app.states.save_staged()` writes what the unit open
+around the caller has staged so far as a pending save of its own, and the unit **stays open**. A run
+that pauses under a unit another run opened saves this way first, so what the run writes to a
+subject after the answer lands after everything staged on that subject before the pause.
+
+- From that save on, every other reader sees those writes: a read of their subjects waits for the
+  save as for any pending save.
+- Inside the unit the next read or stage starts from the store, waits for the save too, and may
+  therefore read what others wrote meanwhile. `commit` later writes only what was staged since.
+- The deferred calls and the writes and calls held for the reply stay with the unit until its commit.
+- With no unit open, or nothing staged, nothing is written.
+- A save that cannot be written ends the unit. The error is raised to the run that is pausing, which
+  then does not pause; what was staged is dropped, and every later stage, save, commit, discard or
+  deferred call on the unit raises `StateUnitSaveFailedError`, naming the first error. The run that
+  opened the unit therefore fails too, also where it handled the failure of the run it called.
 
 A committed or discarded unit refuses any further stage, commit, discard, or
-deferred call with `StateUnitClosedError` (a `RuntimeError`).
+deferred call with `StateUnitClosedError` (a `RuntimeError`); `StateUnitSaveFailedError` is one too.
 
-`defer_call(tool, arguments, *, run_id=None)` queues a tool call to run after the save's
-records apply. The arguments must be plain JSON and the tool must exist, or the call is refused
-at once with `DeferredCallRefusedError`. The call runs later under the identity, run attribution,
+`defer_call(tool, arguments)` queues a tool call to run after all the unit's writes apply, those
+saved before the commit included: while such a save is pending the call waits, and where it failed
+the call does not run. The arguments must be plain JSON and the tool must exist, or the call is
+refused at once with `DeferredCallRefusedError`. The call runs later under the identity, run attribution,
 state context, and trace the caller had when it deferred it, as an outermost tool dispatch (so
 authorization, retry policy, run recording, and tracing all apply), with the idempotency key
 `<save id>:<index>` in its extras under `tai42/idempotency_key`. A discarded unit drops the
@@ -840,7 +860,7 @@ turn's reply reaches its first delivery outcome (see
 nothing: a refused write, staged or held, leaves nothing of the call staged or held. `writes`
 may be empty when a call only holds. Each held write names an
 `update`-purpose template-jq program and carries an input object without the `status` key, which
-the platform sets. `defer_call_on_outcome(tool, arguments, *, run_id=None)` captures a call the
+the platform sets. `defer_call_on_outcome(tool, arguments)` captures a call the
 same way `defer_call` does, to run when the reply reaches that outcome with the delivery status in
 its arguments under `status`; arguments that already carry `status` are refused. A held write and
 a held call are refused with `OutcomeWriteRefusedError` off a conversation turn. `commit` also returns the number of writes
@@ -865,34 +885,40 @@ TTL, or on every read while that cache is off) produces different text.
 
 ## Pending saves
 
-A **pending save** is the durable intent a unit commit writes before the reply: the staged
-writes of every subject the run touched, and the calls it deferred. It is applied after the
-reply, and every reader of its subjects waits for it, so a participant's next message reads its
-own previous turn.
+A **pending save** is the durable intent a unit of work writes before the reply: the staged
+writes of every subject the run touched, and, at the unit's commit, the calls it deferred. It is
+applied without holding up the reply, and every reader of its subjects waits for it, so a
+participant's next message reads its own previous turn.
 
 **Who writes one.** A unit of work's commit, a door binding's updates on a tool call, and a
-parked run's deferred binding updates each write one pending save. The
+parked run's deferred binding updates each write one pending save. A run also saves what is staged
+**before it pauses**: a run with a unit of its own commits it, and a nested run saves
+[what the unit around it has staged](#unit-of-work), its caller's writes included, and leaves that
+unit open. A flow does so whether or not it binds a state, and so does a
+[model call](/concepts/agents#a-pause). One unit of work can therefore write several pending saves;
+those that share a subject apply in the order they were written. The
 [writes a turn holds for its reply's outcome](#a-write-on-the-replys-outcome) are a pending save
 of their own, written by the same commit and applied once the reply lands.
 
-**Applying.** On the serving loop the save is applied in its own task right after the commit
-returns. Off it — a backend whose jobs run on their own loop, such as Celery — the records are
+**Applying.** On the serving loop the save is applied in its own task right after it is
+written. Off it — a backend whose jobs run on their own loop, such as Celery — the records are
 applied inline and the deferred calls are left to the next sweep pass; a backend whose jobs run
 on the process's serving loop, such as ARQ, runs them in the worker right after the job. A
 **sweep** runs in every serve process and backend worker every `STATES_OUTBOX_SWEEP_SECONDS`,
-and applies any save left behind (a crash, a lost task, a retry that is due).
+and applies any save left behind (a crash, a lost task, a retry that is due). A deferred call the
+sweep runs goes on across a config reload.
 
 **Per-subject order.** Saves that share a subject apply their records in the order they were
 written. A save applies its records and removes itself in one transaction; when it carries
 deferred calls it moves on to them after the records land, and its calls start only once every
 older save on its subjects is gone, so deferred calls on a subject run in order too. The records part is applied exactly once. A deferred call runs at least once: a
-call interrupted by a process exit is re-run only when its tool declares `tai42/crash_resume`,
-and otherwise the save fails.
+call interrupted before its end was recorded, most often by a process exit, is re-run only when
+its tool declares `tai42/crash_resume` and an attempt remains, and otherwise the save fails.
 
 **Readers wait.** A read, write, fold, erase, template-jq call, or write-history read of a
-subject first applies the subject's pending save (or waits for the one being applied), bounded by
-`STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`. When nothing is pending this costs no extra round trip:
-the check rides on the subject lookup the read already makes. A subject's write history includes
+subject first applies the subject's pending save (or waits for one being applied or not yet due
+for its next retry), bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`. When nothing is pending
+this costs no extra round trip: the check rides on the subject lookup the read already makes. A subject's write history includes
 its pending save. A tool call, a hook or schedule fire, a parked run's continuation, and a turn
 also apply their subjects' pending saves when they start, and wait for those saves' deferred
 calls to finish, so a run never starts behind its subject's earlier save.
@@ -903,28 +929,56 @@ retried with an exponential backoff from `STATES_OUTBOX_RETRY_BASE_SECONDS`, cap
 failure, or the last attempt, marks the save **failed**, and the failure is loud: an ERROR log,
 an entry in the operator notifications inbox, the `states_outbox_save_failed` platform event (see
 [Hooks](/concepts/hooks)), and the `tai42_state_outbox_*` metrics (see
-[Observe](/operate/observe)).
+[Observe](/operate/observe)). A wait for the subject's lock that runs out, and a failure met before
+the save's next retry is due, count as no attempt. Each deferred call of a save has its own
+attempts, and an interrupted run counts as one, so a call that keeps being cut ends failed.
+
+A deferred call whose tool answers an error result has failed. It is retried when a mounted MCP
+server was unavailable or timed out; any other error result fails the save at once, and so does a
+call that raises its own `CancelledError`.
 
 ### Held subjects
 
-A failed save **holds** its subjects until an operator retries or discards it. A newer save that
-shares a subject with it is held behind it. A read or write of a held subject raises
-`StatePendingSaveFailedError` (`409`, naming the save) rather than serve a record that silently
-lacks the save; a wait that runs out raises `StatePendingSaveTimeoutError` (`503`). The run-tool
-door answers the same `409` / `503`, and a turn that meets a held subject fails through the
-route's ordinary error reply. On the agents stream the `stream.error` frame names the held subject.
+A failed save **holds** its subjects until an operator retries or discards it. What it stops
+depends on whether its records had applied when it failed:
 
-The scans over a whole state treat a held save in one of two ways:
+| What comes next | Failed before its records applied | Failed at a deferred call, its records in place |
+|---|---|---|
+| a read, a write, a history, a `fold` or an `erase` of a record that it, or a newer save waiting behind it, writes | refused | goes on |
+| a scan or a change of the whole state | as the next table says | goes on |
+| the records of a newer save | wait, when the two share a record | apply |
+| the deferred calls of a newer save | wait, when the two share a subject | wait, when the two share a subject |
+| a run on a subject of it, or of a newer save waiting behind it: a tool call, a hook or schedule fire, a continuation, a turn | refused | refused |
+| [deleting a thread or erasing a person](/concepts/client-conversations#conversation-lifetime) on a subject of it, or of a newer save waiting behind it | refused (`503`), naming the save in the way; the state records stay until the delete is run again. Where a newer save has applied its records and only its calls wait, the refusal comes at the end of the wait and names that newer save | the same |
 
-| Scan | Held save |
+Every other refusal is `StatePendingSaveFailedError` (`409`, naming the failed save), so a read
+never serves a record that silently lacks a save. A wait that runs out raises `StatePendingSaveTimeoutError`
+(`503`). The run-tool door answers the same `409` / `503`, and a refused turn is an
+ordinary [failed turn](/concepts/client-conversations#when-a-turn-fails) of its route.
+
+The doors that work on a whole state apply its pending saves first. A save whose records still
+have not applied is a **held save** there, and each door treats it in its own way:
+
+| Door | Held save |
 |---|---|
-| backup export and restore of the state, `fold`, `erase`, deleting the declaration | refused, naming the save |
-| `list_subjects`, `search`, `stats`, retention prune, attach, updating an attachment's declarations | skipped: the scan serves the committed records, logs a WARNING, and names the held saves in its `held` field |
-| re-declare (`PUT /api/states/{name}`) | counted: the held saves' records count as present, so a re-declare that would invalidate one, or remove a subject kind one writes, is refused (`409`, naming the saves); any other re-declare is accepted and names the held saves in `held`. A change that carries a [migration](#changing-a-states-shape) is refused while any save is held |
+| backup export and restore of the state, deleting the declaration | refused, naming the save |
+| `list_subjects`, `search`, `stats`, the [record check](#checking-records), retention prune | skipped: the scan serves the committed records, logs a WARNING, and names the held saves in its `held` field |
+| re-declare (`PUT /api/states/{name}`) | counted: a re-declare that removes a subject kind a held save writes, or whose schema refuses the document a held save was staged with, is refused (`409`, naming the saves); any other re-declare is accepted and names the held saves in `held`. A save of [writes on a reply's outcome](#a-write-on-the-replys-outcome) has no document before it is applied, so a schema that refuses what it then writes fails that save. A change that carries a [migration](#changing-a-states-shape) is refused while any save is held |
+| attach, detach, replacing a template | judged as a re-declare is, by the new schema and the migration; attach names the held saves in `held` |
+| updating an attachment's declarations | accepted, since the schema does not change; names the held saves in `held` |
 
 A save [awaiting its reply's outcome](#a-write-on-the-replys-outcome), or held behind one, is
-waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that; a
-parked save holds no scan.
+waited for, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`, and treated as held past that. A
+parked save holds up none of these doors, and none names it. A change of the schema accepted beside
+held saves logs a WARNING: the subjects they write, and the saves that hold them up.
+
+A save written after one of these doors has applied the pending ones is not overlooked. Deleting
+the declaration, a re-declare, and any other change of the state's schema are refused (`409`,
+naming the saves): retry once they are applied. A save the asking turn itself holds for its reply
+refuses them the same way, and is applied after that reply. A retention prune keeps every record
+that a save not yet applied writes, a parked one aside. The scans that only read (`list_subjects`,
+`search`, `stats`, the [record check](#checking-records), and a backup export) serve what was
+committed when they read.
 
 A widening re-declare followed by a retry repairs a save that failed on the
 declaration. A tool rename is refused while any save is outstanding under the tool — pending,
@@ -937,17 +991,20 @@ and applies nothing.
 
 | Method & path | Purpose |
 |---|---|
-| `GET /api/state-pending-saves` | list outstanding saves, newest first (`?status=` `outstanding`, `failed`, `awaiting_outcome` or `parked`, `?limit=`, `?cursor=`), with the totals of outstanding, failed, `awaiting_outcome` and `parked` saves |
-| `POST /api/state-pending-saves/{id}/retry` | retry a failed save: its attempts reset and its records apply at once; answers its status after the records phase |
-| `DELETE /api/state-pending-saves/{id}` | discard a failed save, or a write set held for its turn's reply (`awaiting_outcome` or `parked`): its writes and calls are never applied and its subjects are released |
+| `GET /api/state-pending-saves` | list outstanding saves, newest first (`?status=` `outstanding`, `failed`, `awaiting_outcome` or `parked`, `?page_size=`, `?cursor=`), with the totals of outstanding, failed, `awaiting_outcome` and `parked` saves |
+| `POST /api/state-pending-saves/{id}/retry` | retry a failed save with its attempts reset: one that failed before its records applied applies them at once, one that failed at a deferred call goes back to its calls; answers the save's status after that |
+| `DELETE /api/state-pending-saves/{id}` | discard a failed save, or a write set held for its turn's reply (`awaiting_outcome` or `parked`): the save is deleted and its subjects are released. What it had not applied never will be; records it had already applied stay |
 
 Only a failed save can be retried. Retrying any other save answers `409`, and a held one says
 why: `pending save {id} holds writes awaiting a reply's outcome; it is not failed`, or `pending
 save {id} holds writes of a parked turn; it is not failed`. A failed, `awaiting_outcome` or
 `parked` save can be discarded (`409` otherwise); an id that is gone answers `404`. A listed save
 carries its status (`pending`, `calls`, `running`, `failed`, `awaiting_outcome`, or `parked`), the
-delivery status a held save was released with (`landed_status`, null otherwise), run, states,
-subjects, the calls it runs (kind and target), attempts, last error, failed phase, and times
+delivery status a held save was released with (`landed_status`, null otherwise), `run_id` (the
+[runs index](/operate/observe) row of the dispatch whose writes the save holds, null where it was committed in no
+dispatch's scope), states,
+subjects, the calls it runs (kind and target), the attempts and last error of the step it is at,
+failed phase, and times
 (`created_at`, `failed_at`) — never its record data or
 call arguments. A discard is logged at WARNING with the principal who made it and writes an
 operator notification. The same three operations are MCP tools, and `tai states pending-saves
@@ -982,7 +1039,8 @@ on them waits for it as for any pending save: a turn, tool call, hook or schedul
 subjects waits at its start, and a read waits, bounded by `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`.
 A wait that runs out raises `StatePendingSaveTimeoutError` (`503`) naming the held save, for
 example `subject agent/assistant/thread/t-001 still has pending save 42 after 30.0s`. Inside its own turn the save
-holds nothing: the turn's later steps and reads run without waiting for it. The held writes and
+makes nothing wait: the turn's later steps and reads run without it. A delete or a schema change
+of the state is still refused there (see [Held subjects](#held-subjects)). The held writes and
 calls are stored when the unit of work that holds them commits; once stored, they are released on
 the reply's first status, or finished unmade when the turn lands without its reply (below).
 
@@ -990,10 +1048,10 @@ the reply's first status, or finished unmade when the turn lands without its rep
 writes and calls, then releases each held set — one per unit of work the turn committed, plus
 the sets moved in from a park — as its own ordinary pending save, in the order they were held, each
 applying on its own under the identity, attribution, state context, and trace the turn had: per-subject order, readers wait, retries, failures and
-their [holds](#held-subjects) as above. Each held write carries an `op_id` (one is stamped when the
-update supplies none), so a write applied twice — a re-driven turn, a crash between applying and
-clearing — lands once. A held write whose status is recorded but not yet applied is applied by
-the [sweep](#pending-saves).
+their [holds](#held-subjects) as above. A held write with an `op_id` lands once however often it is
+held; one without is applied each time it is held. A held set is applied and cleared in one
+transaction, so a crash between the two never applies it twice. A held write whose status is
+recorded but not yet applied is applied by the [sweep](#pending-saves).
 
 **A turn that lands without its reply.** A turn that ends as the `error` outcome, or whose
 message is merged into or superseded by a later turn, never delivers the run's reply: its held
@@ -1047,7 +1105,10 @@ after a declaration or attachment changes what the schema admits.
   `RecordValidation` — `{fits, reasons}`. A document that fits is `{fits: true,
   reasons: []}`; one that does not is a **`200`** with `fits: false` and every `reason`
   a `{path, message}` ordered by JSON path, so a caller sees all of a document's misfits
-  at once rather than only the first. Only a non-object body or an effective schema with
+  at once rather than only the first. A document that nests too deeply to check has one
+  reason, at `$`: `it nests too deeply to check against the schema`. A write refuses it too:
+  `record invalid under the state schema at $: it nests too deeply to check against the
+  schema`. Only a non-object body or an effective schema with
   a broken `$ref` is a `422`, and an undeclared state a `404`.
 
 - **The stored records, against the schema as it stands now.**
@@ -1059,8 +1120,9 @@ after a declaration or attachment changes what the schema admits.
   (`subject`, `updated_at`, and the same path-ordered `reasons`). A page that read
   records but found none wanting therefore carries an empty `items` beside a non-zero
   `checked`. It pages like the subjects listing and record search — a keyset `?cursor=`,
-  an optional `?kind=`, and a `?limit=` — and `held` names the subjects a
-  [failed pending save](#held-subjects) made the scan skip.
+  an optional `?kind=`, and a `?page_size=` — and `held` lists
+  the [held saves](#held-subjects) the scan skipped, each with its subjects: a failed save, a save whose reply's outcome is
+  still awaited when the wait runs out, and a save held behind either.
 
 - **Without a store.** The kit's
   [`RecordValidator`](/reference/python-sdk/kit-states#recordvalidator) checks a
@@ -1117,7 +1179,7 @@ state literally named `templates` stays reachable at `GET /api/states/templates`
 | `PUT /api/states/{name}/attachments/{template}` | attach a template, with an optional `migration` |
 | `PATCH /api/states/{name}/attachments/{template}` | update an attachment's declarations |
 | `DELETE /api/states/{name}/attachments/{template}` | detach, with an optional body `{migration?}` |
-| `GET /api/states/{name}/subjects` | list subjects (`?kind=&limit=&cursor=`) |
+| `GET /api/states/{name}/subjects` | list subjects (`?kind=&page_size=&cursor=`) |
 | `POST /api/states/{name}/records/search` | search records by document content |
 | `POST /api/states/{name}/records/validate` | check a candidate document against the effective schema, storing nothing |
 | `GET /api/states/{name}/records/check` | page the stored records that no longer fit the current effective schema |
@@ -1163,9 +1225,9 @@ refuses loudly.
 | `POST /api/state-retention/prune` | prune expired records |
 
 Errors map to status: `501` when the store's database is unbound (a stable code
-`states-not-configured`), `404` not found, `409` exists / in use / conflict / a subject held by
-a failed pending save, `422` validation (schema, subject, regime, path, value), and `503` when a
-subject's pending save is still not applied after `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`.
+`states-not-configured`), `404` not found, `409` exists / in use / conflict / refused by a
+[failed pending save](#held-subjects), `422` validation (schema, subject,
+regime, path, value), and `503` when a subject's pending save is still not applied after `STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS`.
 
 ## The command line
 

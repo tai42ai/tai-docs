@@ -44,26 +44,9 @@ PAGE = DOCS_ROOT / "concepts" / "config-and-secrets.mdx"
 START_MARKER = "{/* GENERATED:gated-features-table START */}"
 END_MARKER = "{/* GENERATED:gated-features-table END */}"
 
+sys.path.insert(0, str(SCRIPT_DIR))
 
-def mdx_cell(text: str) -> str:
-    """Escape a value for safe inclusion in a plain-text MDX table cell."""
-    return (
-        str(text)
-        .replace("|", "\\|")
-        .replace("{", "&#123;")
-        .replace("}", "&#125;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
-
-
-def code_cell(text: str) -> str:
-    """Wrap a value in an inline code span for an MDX table cell.
-
-    Inside a code span MDX leaves ``{``/``}``/``<``/``>`` literal, so only the
-    table delimiter ``|`` needs escaping.
-    """
-    return "`" + str(text).replace("|", "\\|") + "`"
+from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
 def render_table() -> str:
@@ -82,10 +65,10 @@ def render_table() -> str:
     ]
     lines.extend(
         "| {feature} | {var} | {off} | {kinds} |".format(
-            feature=mdx_cell(feature.label),
-            var=code_cell(feature.enabling_var()),
-            off=mdx_cell(feature.off_behavior),
-            kinds=f"{code_cell(feature.kind)} reports {code_cell('off')}",
+            feature=mdx_table_cell(feature.label),
+            var=mdx_code_cell(feature.enabling_var()),
+            off=mdx_table_cell(feature.off_behavior),
+            kinds=f"{mdx_code_cell(feature.kind)} reports {mdx_code_cell('off')}",
         )
         for feature in _GATED_FEATURES
     )

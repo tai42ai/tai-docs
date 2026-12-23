@@ -32,12 +32,16 @@ right is what an editor drives through its grants:
 
 | Admin-only (never grantable) | Editor — via role grants (per-tag read / write) |
 |---|---|
-| Install / remove plugins (marketplace) | Hooks |
+| Install, update and remove plugins, and plugin discovery (marketplace) | Hooks |
 | Backup import / export | Presets and schedules |
-| Write config and environment | Connectors |
+| Write config and environment, and settings profiles | Connections |
 | Read the deployment env / settings store — it holds deployment secrets such as the connector encryption key | Async tool runs |
-| Role and policy administration | MCP config and sub-MCP mounts |
-| Fleet / tool reloads, manifest replace, MCP-server registration and deregistration | Tool extensions, and reading the config mode |
+| Members, principals, roles and policy administration | MCP config and sub-MCP mounts |
+| Per-person limits | Tool extensions, and reading the config mode |
+| Share a connection as the deployment's, and re-encrypt connection tokens | |
+| Another maker's team things — list, transfer, disable, enable | |
+| Fleet / tool reloads, manifest replace, MCP-server registration and deregistration | |
+| Run a tool directly, hook topic verifiers, runs prune, checkpoint sweep | |
 
 A **viewer** reaches that same editor surface at `read` only. Both an editor and a
 viewer always keep **self-service** — their own API keys, their own identity, and
@@ -45,7 +49,7 @@ their own password.
 
 ## Identity types
 
-There are seven actors. Each is distinguished by **how it authenticates** and
+There are eight actors. Each is distinguished by **how it authenticates** and
 **whether it is an admin** — the admin verdict is a condition-free `*` effective
 policy, computed server-side and stamped on the request, never taken from a
 provider's word.
@@ -57,7 +61,8 @@ provider's word.
 | **Editor account** | Non-admin | session token | A human on the `editor` role: `write` on every grantable feature group, plus self-service. Everything except the admin-only fence and access-control administration. |
 | **Viewer account** | Non-admin | session token | A human on the `viewer` role: `read` on every grantable feature group, plus self-service. Read-only over the same surface. |
 | **Owned API key** | Non-admin | `sk-…` bearer / `X-Api-Key` | A key a user minted. It inherits its **owner's live role** — the owner's base-tier ceiling and per-tag grant map, re-applied each request — and its scopes are intersected with the owner's, isolated to its own runs / interactions / notifications. It cannot mint keys. |
-| **Service principal's key** | Non-admin | `sk-…` bearer | A key an admin minted for a non-human **service principal**. Reaches exactly the routes its scopes map to — the one identity the route→scope table meaningfully gates. |
+| **Service principal's key** | Non-admin | `sk-…` bearer | A key an admin minted for a non-human **service principal**: an owned key under its principal's role, owner-capped and isolated like any other — its island every surface a restricted key reads (the notifications feed, the runs index, the background tool runs, the asks and the sessions), by the `key` each record carries, and nothing of its principal's other sessions. |
+| **Deployment's own principal** | Non-admin | the stdio launch — no credential | The principal kind `deployment`, id and name `deployment`, that the platform creates when it starts with access control on, on the `editor` role. A server served over stdio runs as it; an administrator disables or re-enables it like any principal, and its removal is refused. |
 | **Unauthenticated** | Public | — none — | No credential. Reaches only public routes: the `/api/login` sign-in surface, anything declared or pinned public (a health or readiness probe), and the dataless Studio SPA shell. |
 
 ## The three composed layers
@@ -101,14 +106,14 @@ the current seeded roles. The cell words mean:
 |---|---|---|---|---|---|---|
 | **Agents** | Full | Write | Read | by role | by scope | — |
 | **Presets / Templates / Tool extensions** | Full | Write | Read | by role | by scope | — |
-| **Connectors** | Full | Write | Read | by role | by scope | — |
+| **Connections** | Full | Write | Read | by role | by scope | — |
 | **Storage & resources** | Full | Write | Read | by role | by scope | — |
 | **Scheduling** | Full | Write | Read | by role | by scope | — |
 | **Tool runs** (async execution) | Full | Write | Read | own only | by scope | — |
 | **Interactions / Notifications** | Full | Write | Read | own only | by scope | — |
 | **MCP config & status** (set config, reload a server, list a server's advertised tools, set its tool selection) | Full | Write | Read | by role | by scope | — |
 | **Sub-MCP mounts** | Full | Write | Read | by role | by scope | — |
-| **Hooks** (register, topic verifiers) | Full | Write | Read | by role | by scope | — |
+| **Hooks** (register) | Full | Write | Read | by role | by scope | — |
 | **Tools** (inspect — list, tags, schema) | Full | Read | Read | by role | by scope | — |
 | **Config mode** (`GET /api/config/mode`) | Full | Read | Read | by role | by scope | — |
 | **Observability / Metrics / Health** | Full | Read | Read | by role | by scope | if public |
@@ -128,6 +133,12 @@ the current seeded roles. The cell words mean:
 | **Marketplace install / uninstall / update** | Full | admin-only | admin-only | by role | admin-only | — |
 | **Backup import / export** (`/api/backup/import`, `/export`) | Full | admin-only | admin-only | by role | admin-only | — |
 | **Role & policy administration** (create / edit / delete / roll back roles, roll back a user's policy) | Full | admin-only | admin-only | by role | admin-only | — |
+| **Members and principals** (`/api/auth/members`, `/api/auth/principals`, member actions) | Full | admin-only | admin-only | by role | admin-only | — |
+| **Settings profiles** (`/api/config/profiles/{name}` write, apply, roll back) | Full | admin-only | admin-only | by role | admin-only | — |
+| **Per-person limits** (`/api/limits/{person}`) | Full | admin-only | admin-only | by role | admin-only | — |
+| **Connection share and token re-encrypt** (`/api/connections/{connection_id}/share`, `/api/connections/{connection_id}/unshare`, `/api/connections/tokens/reencrypt`) | Full | admin-only | admin-only | by role | admin-only | — |
+| **Team things** (`/api/ownership/team-things`: list, transfer, disable, enable) | Full | admin-only | admin-only | by role | admin-only | — |
+| **Hook topic verifiers** (`/api/hooks/topics/{topic}/verifier`) | Full | admin-only | admin-only | by role | admin-only | — |
 | **Admin-only secret reads — never grantable** | | | | | | |
 | **Bulk role / policy reads** (`GET /api/auth/roles`, role version histories, a user's policy version history) | Full | admin-only | admin-only | by role | admin-only | — |
 | **Deployment config reads** (`GET /api/config/env`, `GET /api/config/settings-schema`) | Full | admin-only | admin-only | by role | admin-only | — |
@@ -301,7 +312,7 @@ any change that would leave none (`409`, nothing written), on every door that ca
 change a principal's standing:
 
 - a member action that changes a role, disables, or removes an account;
-- disabling or deleting a principal through the principals routes;
+- changing a principal's role, disabling it or deleting it through the principals routes;
 - editing a principal's own policy through the API-key routes — its scopes or its
   condition — or rolling that policy back to an earlier version.
 
@@ -324,12 +335,14 @@ route that declares itself public serves it, on any method: such a route answers
 everyone whatever it is mapped to, and the routes listing marks it
 `declared_public: true`.
 
-A policy that grants nothing is never written either. A policy with neither a scope
-nor a condition reads as no key at every door, so minting an API key with neither is
-refused (`400`, nothing written), and so is an edit that would leave a key's or a
-principal's own policy with neither — the refusal says to revoke the key, or to disable
-or delete the principal. For the last enabled admin principal the last-admin `409`
-answers first.
+A policy with neither a scope nor a condition reads as no key at every door. Minting an
+API key with neither is refused (`400`, nothing written), and so is an edit that would
+leave a key's or a principal's own policy with neither — the refusal says to revoke the
+key, or to disable or delete the principal. For the last enabled admin principal the
+last-admin `409` answers first.
+
+Deleting a scope, or the last URL it holds, can still leave a key with neither: every
+door that checks a presented key then refuses it, a public route that does so included.
 
 Because every admin counts, demoting the last admin **account** is allowed while
 another admin principal — the owner, say — is still enabled. Promoting someone

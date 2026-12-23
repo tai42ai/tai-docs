@@ -8,7 +8,7 @@ Runnable directly (the pinned TypeDoc toolchain under
 
 Also collectable by pytest.
 
-Four guarantees are asserted:
+Five guarantees are asserted:
 
 1. Checklist coverage — every required public export renders as a heading with a
    signature, and the table-bearing ones (components, interfaces, functions with
@@ -21,6 +21,8 @@ Four guarantees are asserted:
    symbol exported by two entry points is documented under the first one.
 4. Related types — a symbol's Related links include documented types from other
    packages it depends on.
+5. Symlinked checkout — a tai-studio checkout reached through a symlink still
+   yields one module per entry point.
 """
 
 from __future__ import annotations
@@ -165,6 +167,35 @@ def test_modules_follow_entry_point_order() -> None:
     print(f"  module order: {module_files}")
 
 
+def test_typedoc_runs_through_a_symlinked_studio_checkout(tmp_path: Path) -> None:
+    """A tai-studio checkout reached through a symlink still yields one module per entry point."""
+    real_sdk = tmp_path / "studio-checkout" / "packages" / "studio-sdk"
+    (real_sdk / "src").mkdir(parents=True)
+    config.studio_sdk_tsconfig(real_sdk).write_text(
+        '{"compilerOptions": {"strict": true, "skipLibCheck": true}, "include": ["src"]}\n', encoding="utf-8"
+    )
+    for entry_point in config.ENTRY_POINTS:
+        stem = Path(entry_point).stem
+        (real_sdk / entry_point).write_text(f"export const {stem}Marker = 1;\n", encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "tai-studio").symlink_to(tmp_path / "studio-checkout", target_is_directory=True)
+
+    original_dir = config.STUDIO_SDK_DIR
+    original_tsconfig = config.TSCONFIG
+    config.STUDIO_SDK_DIR = config.studio_sdk_dir(workspace)
+    config.TSCONFIG = config.studio_sdk_tsconfig(config.STUDIO_SDK_DIR)
+    try:
+        project = collect.run_typedoc()
+    finally:
+        config.STUDIO_SDK_DIR = original_dir
+        config.TSCONFIG = original_tsconfig
+
+    modules = [m for m in project.get("children", []) if m.get("kind") == config.KIND_MODULE]
+    assert len(modules) == len(config.ENTRY_POINTS), [m.get("name") for m in modules]
+    print("  symlinked checkout: one module per entry point")
+
+
 def _module(name: str, *export_names: str) -> dict:
     return {
         "kind": config.KIND_MODULE,
@@ -207,6 +238,8 @@ def main() -> int:
     test_checklist_coverage()
     test_every_page_has_frontmatter()
     test_modules_follow_entry_point_order()
+    with tempfile.TemporaryDirectory() as d:
+        test_typedoc_runs_through_a_symlinked_studio_checkout(Path(d))
     test_symbol_exported_twice_documents_under_first_entry_point()
     test_related_types_include_documented_dependency_types()
     test_fail_loud_empty_project()

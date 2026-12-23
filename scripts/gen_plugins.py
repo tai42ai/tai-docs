@@ -10,7 +10,7 @@ writes one page per plugin under ``plugins/{namespace}/{name}.mdx`` (the slug th
 marketplace's ``docs_url`` pins).
 
 Each page is a GENERATED header (title, kind badge, install line, permissions
-table, and a provides list with per-item anchors, all from the served spec)
+table, and a provides list with per-item anchors, all from the served listing)
 followed by the plugin's own ``docs/index.mdx`` body (front matter stripped; its
 title/description feed the page front matter). Extra docs pages land at
 ``plugins/{namespace}/{name}/{page}.mdx``. Images are downloaded into
@@ -56,10 +56,11 @@ DOCS_JSON = DOCS_ROOT / "docs.json"
 # Pages that live under ``plugins/`` but are HAND-AUTHORED, not generated from the
 # registry. The prune step keeps them (see ``prune_stale_outputs``); they carry
 # their own nav entry outside the generated Plugins group.
-HAND_AUTHORED_PAGES: frozenset[str] = frozenset({"authoring-descriptor-plugins.mdx"})
+HAND_AUTHORED_PAGES: frozenset[str] = frozenset({"authoring-descriptor-plugins.mdx", "authoring-skill-plugins.mdx"})
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from kit_docs import DocsValidationError, validate_docs_payload  # noqa: E402
+from mdx_escape import escape_mdx_text, mdx_code_span  # noqa: E402
 
 DEFAULT_MARKETPLACE_URL = "https://marketplace.mgmt.tai42.ai"
 
@@ -71,6 +72,8 @@ KIND_GROUP_LABELS: dict[str, str] = {
     "tool": "Tools",
     "identity": "Identity",
     "agent": "Agents",
+    "agent-kind": "Agents",
+    "skill": "Skills",
     "backend": "Backends",
     "sandbox": "Sandboxes",
     "channel": "Channels",
@@ -86,6 +89,7 @@ GROUP_ORDER: tuple[str, ...] = (
     "Tools",
     "Identity",
     "Agents",
+    "Skills",
     "Backends",
     "Sandboxes",
     "Channels",
@@ -99,6 +103,7 @@ GROUP_ICONS: dict[str, str] = {
     "Tools": "wrench",
     "Identity": "id-card",
     "Agents": "robot",
+    "Skills": "book-open",
     "Backends": "server",
     "Sandboxes": "box",
     "Channels": "paper-plane",
@@ -114,6 +119,8 @@ _ITEM_KIND_LABELS: dict[str, str] = {
     "tool": "Tool",
     "extension": "Extension",
     "agent": "Agent",
+    "agent-kind": "Agent kind",
+    "skill": "Skill",
     "connector": "Connector",
     "mcp-server": "MCP server",
     "channel": "Channel",
@@ -128,6 +135,11 @@ _ITEM_KIND_LABELS: dict[str, str] = {
     "middleware": "Middleware",
     "studio-plugin": "Studio plugin",
 }
+
+PUBLIC_ROUTES_SENTENCE = (
+    "This install needs `--accept-public-routes` added to it: the plugin declares public routes, "
+    "which answer without authentication, and the server refuses the install until you accept them."
+)
 
 _FRONT_MATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 # A relative markdown/JSX image reference into the docs image tree.
@@ -184,10 +196,23 @@ def fetch_listing_refs(base: str) -> list[tuple[str, str]]:
     return sorted(refs)
 
 
-def fetch_listing(base: str, namespace: str, name: str) -> tuple[dict, dict[str, bytes]]:
-    """Return ``(spec, docs_files)`` for one listing.
+def _join_required_env(items: list[dict]) -> list[dict]:
+    """The env vars a listing's items require, each once, in first-seen order.
+
+    A var several items require is secret when any of them marks it secret.
+    """
+    secret_by_name: dict[str, bool] = {}
+    for item in items:
+        for var in item["required_env"]:
+            secret_by_name[var["name"]] = secret_by_name.get(var["name"], False) or var["secret"]
+    return [{"name": name, "secret": secret} for name, secret in secret_by_name.items()]
+
+
+def fetch_listing(base: str, namespace: str, name: str) -> tuple[dict, list[dict], dict[str, bytes]]:
+    """Return ``(spec, required_env, docs_files)`` for one listing.
 
     ``spec`` is the latest published version's validated PluginSpec dict.
+    ``required_env`` lists the env vars its install requires, ``{name, secret}`` each.
     ``docs_files`` maps every ``docs/…`` path to its bytes (mdx inline, images
     downloaded from the asset route), the shape ``validate_docs`` consumes.
     """
@@ -208,7 +233,7 @@ def fetch_listing(base: str, namespace: str, name: str) -> tuple[dict, dict[str,
             # route addresses a member by its exact stored key (beginning
             # `docs/`) — the registry's own route tests pin that full-path form.
             files[path] = _get(f"{base}/api/v1/plugins/{namespace}/{name}/docs/assets/{path}")
-    return spec, files
+    return spec, _join_required_env(latest["items"]), files
 
 
 # --------------------------------------------------------------------------- #
@@ -259,11 +284,6 @@ def _fm_value(value: object) -> str:
     return json.dumps(str(value))
 
 
-def mdx_cell(text: str) -> str:
-    """Escape a value for a Markdown table cell (pipes and MDX braces)."""
-    return str(text).replace("|", "\\|").replace("{", "&#123;").replace("}", "&#125;")
-
-
 def _anchor(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
@@ -298,53 +318,28 @@ def group_label_for(spec: dict) -> str:
     return label
 
 
-def _descriptor_env_hints(spec: dict) -> list[tuple[str, bool]]:
-    """Ordered ``(env_name, secret)`` pairs a descriptor install must supply.
+def install_command(spec: dict, required_env: list[dict]) -> str:
+    """The ``tai marketplace install`` line for a listing.
 
-    A descriptor-only listing (``package`` null) installs nothing but its manifest
-    entry, so the install command names the env the descriptor needs. Derived from
-    each provided item's ``provider`` descriptor, mirroring
-    ``tai42_kit.plugins.required_env`` for the connector payload (the only
-    descriptor payload today): an oauth provider requires its client id (public)
-    and client secret (secret). First-seen order; a name is listed once.
+    Every listing, packaged or not, installs by its ``namespace/name`` ref; the
+    server refuses a distribution name. It also refuses an install that leaves a
+    required env var without a value, so EVERY one gets its VALUE via ``--env
+    <name>=...`` (the only value-supplying flag); a secret one additionally takes
+    a BARE ``--secret <name>`` mark.
     """
-    order: list[str] = []
-    secret_by_name: dict[str, bool] = {}
-    for item in spec.get("provides", []):
-        provider = item.get("provider")
-        if not isinstance(provider, dict):
-            continue
-        for env_name, secret in ((provider.get("client_id_env"), False), (provider.get("client_secret_env"), True)):
-            if env_name and env_name not in secret_by_name:
-                order.append(env_name)
-                secret_by_name[env_name] = secret
-    return [(name, secret_by_name[name]) for name in order]
-
-
-def install_command(spec: dict) -> str:
-    """The ``tai plugins install`` line for a listing.
-
-    A package-delivered listing installs by its distribution name. A
-    descriptor-only listing (``package`` null) installs nothing but its manifest
-    entry, so it installs by ``namespace/name`` ref and carries the env flags its
-    descriptor requires. EVERY required var gets its VALUE via ``--env
-    <name>=...`` (``--env KEY=VALUE`` is the only value-supplying flag); a var that
-    must be masked additionally takes a BARE ``--secret <name>`` mark (the server
-    also auto-marks a schema-known ``client_secret_env``).
-    """
-    package = spec.get("package")
-    if package is not None:
-        return f"tai plugins install {package}"
-    ref = f"{spec['namespace']}/{spec['name']}"
-    hints = _descriptor_env_hints(spec)
-    parts = [f"tai plugins install {ref}"]
-    parts += [f"--env {env_name}=..." for env_name, _secret in hints]
-    parts += [f"--secret {env_name}" for env_name, secret in hints if secret]
+    parts = [f"tai marketplace install {spec['namespace']}/{spec['name']}"]
+    parts += [f"--env {var['name']}=..." for var in required_env]
+    parts += [f"--secret {var['name']}" for var in required_env if var["secret"]]
     return " ".join(parts)
 
 
-def render_page(spec: dict, body: str) -> str:
-    """The full plugin page: GENERATED header (from the spec) + the docs body."""
+def declares_public_route(spec: dict) -> bool:
+    """Whether any item of the listing declares a route that answers unauthenticated."""
+    return any(route["public"] for item in spec["provides"] if item.get("routes") for route in item["routes"]["paths"])
+
+
+def render_page(spec: dict, required_env: list[dict], body: str) -> str:
+    """The full plugin page: GENERATED header (from the spec and its required env) + the docs body."""
     ns, name = spec["namespace"], spec["name"]
     title = spec.get("display_name") or name
     description = spec.get("description", "")
@@ -360,16 +355,17 @@ def render_page(spec: dict, body: str) -> str:
         "",
         "{/* GENERATED by scripts/gen_plugins.py from the marketplace — do not edit. */}",
         "",
-        f"<Info>`{mdx_cell(kind_label)}` plugin · listing `{ns}/{name}`"
+        f"<Info>{mdx_code_span(kind_label)} plugin · listing {mdx_code_span(f'{ns}/{name}')}"
         + (" · premium" if spec.get("premium") else "")
         + "</Info>",
         "",
         "## Install",
         "",
         "```bash",
-        install_command(spec),
+        install_command(spec, required_env),
         "```",
         "",
+        *([PUBLIC_ROUTES_SENTENCE, ""] if declares_public_route(spec) else []),
         "## Permissions",
         "",
         "| Capability | Declared |",
@@ -385,12 +381,12 @@ def render_page(spec: dict, body: str) -> str:
     for item in spec["provides"]:
         item_label = _ITEM_KIND_LABELS.get(item["kind"], item["kind"])
         group = item_group(item, ref)
-        badge = f"`{mdx_cell(item_label)}`"
+        badge = mdx_code_span(item_label)
         if group is not None:
-            badge += f" · group `{mdx_cell(group)}`"
-        lines.append(f"### {mdx_cell(item['name'])} {{#{_anchor(item['name'])}}}")
+            badge += f" · group {mdx_code_span(group)}"
+        lines.append(f"### {escape_mdx_text(item['name'])} {{#{_anchor(item['name'])}}}")
         lines.append("")
-        lines.append(f"{badge} — {mdx_cell(item.get('description', ''))}")
+        lines.append(f"{badge} — {escape_mdx_text(item.get('description', ''))}")
         lines.append("")
 
     body = body.strip()
@@ -417,7 +413,7 @@ def rewrite_image_refs(body: str, ns: str, name: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def process_listing(spec: dict, files: dict[str, bytes]) -> dict:
+def process_listing(spec: dict, files: dict[str, bytes], required_env: list[dict]) -> dict:
     """Validate + render one listing. Returns a plan dict of files to write.
 
     Keys: ``main_slug``, ``pages`` ({slug: mdx}), ``images`` ({relpath: bytes}),
@@ -446,7 +442,7 @@ def process_listing(spec: dict, files: dict[str, bytes]) -> dict:
     _, index_body = strip_front_matter(files[index_key].decode("utf-8"))
     index_body = rewrite_image_refs(index_body, ns, name)
 
-    pages: dict[str, str] = {f"plugins/{ns}/{name}": render_page(spec, index_body)}
+    pages: dict[str, str] = {f"plugins/{ns}/{name}": render_page(spec, required_env, index_body)}
 
     # Extra .mdx pages become nested sub-pages under the plugin.
     extra_slugs: list[str] = []
@@ -628,8 +624,8 @@ def main() -> int:
         refs = fetch_listing_refs(base)
         plans: list[dict] = []
         for ns, name in refs:
-            spec, files = fetch_listing(base, ns, name)
-            plans.append(process_listing(spec, files))
+            spec, required_env, files = fetch_listing(base, ns, name)
+            plans.append(process_listing(spec, files, required_env))
     except GenError as exc:
         print(f"gen_plugins: {exc}", file=sys.stderr)
         return 1

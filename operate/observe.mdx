@@ -6,7 +6,7 @@ icon: "chart-line"
 
 Collect metrics and traces from a running server, and enumerate its runs.
 
-The runtime records what runs. Tool and agent runs produce traces; aggregate counts and latencies roll up into metrics; a platform-side runs index enumerates every preset run. You query all three from the CLI. A monitoring backend plugin persists and serves the metrics and traces; the `monitor` extension traces a standalone tool call as one span.
+The runtime records what runs. Tool runs, model calls and session turns produce traces; aggregate counts and latencies roll up into metrics; a platform-side runs index enumerates every run. You query all three from the CLI. A monitoring backend plugin persists and serves the metrics and traces; the `monitor` extension traces a standalone tool call as one span.
 
 ## Query metrics
 
@@ -16,32 +16,30 @@ Query aggregate metrics over a time range. `--from` and `--to` take an ISO insta
 tai obs metrics --from 7d --granularity day
 ```
 
-## List and read traces
+## List runs and read their traces
 
 <Steps>
   <Step title="List runs">
-    List observability runs, or download the filtered list with `--export`.
+    List the runs you read from the platform's [runs index](#list-runs-without-the-vendor), or download the filtered list with `--export`.
 
     ```bash
-    tai traces list
+    tai runs list
     ```
   </Step>
   <Step title="Read one trace">
-    Get one run's full trace, or download it as JSON with `--export`.
+    Get one run's full trace by the `traceId` its row carries, or download it as JSON with `--export`.
 
     ```bash
-    tai traces get <run-id>
+    tai traces get <trace-id>
     ```
   </Step>
 </Steps>
 
-Narrow the list to one subject with the [identity
-dimensions](#the-identity-dimensions) the runtime stamps: `--user`, `--session`,
-and `--version` filter to one person, one conversation thread, or one preset
-version.
+Narrow the list with `--preset`, `--version`, `--principal`, `--session`, `--interaction`,
+`--outcome` and a `--from`/`--to` start-time range:
 
 ```bash
-tai traces list --user person_7f3a --from 7d
+tai runs list --principal person_7f3a --from 2026-01-01T00:00:00Z
 ```
 
 ## Reading traces
@@ -119,68 +117,77 @@ only the response is smaller.
 
 ### What the backend serves
 
-Each monitoring backend declares the largest run-list page it serves, the run-list
-sorts it serves, and the filters each sort cannot be combined with. The run list
-caps `pageSize` to that page maximum (never refusing a larger one), and the export
-is one backend read of up to 5,000 runs. The Studio waits for the declaration before
-it reads runs, offers only the served sorts, disables a filter the active sort cannot
-carry, and never sends a combination the declaration excludes. A link with a sort the
-backend does not serve, or with a sort and a filter it does not combine, is shown as
-it is, with a notice saying why and a **Sort newest first** button; the link is not
-changed until you press it.
-
-<Frame caption="A link that sorts by cost with a status filter, opened on a backend that does not combine the two: the link is shown as it is, with a notice saying why and a Sort newest first button.">
-  <img className="block dark:hidden" src="/images/studio/tracing-link-not-served-light.png" alt="The Tracing tab opened from a link with a cost sort and a status filter, showing a notice that the monitoring backend does not sort runs by Cost with the filters in this link, and a Sort newest first button." />
-  <img className="hidden dark:block" src="/images/studio/tracing-link-not-served-dark.png" alt="The Tracing tab opened from a link with a cost sort and a status filter, showing a notice that the monitoring backend does not sort runs by Cost with the filters in this link, and a Sort newest first button." />
-</Frame>
+Each monitoring backend declares the measures and dimensions its metrics query serves:
 
 ```bash
-tai traces capabilities
+tai traces capabilities --json
 ```
 
 ```json
 {
-  "pageSizeMax": 100,
-  "sortKeys": ["createdAt", "cost", "latencyMs", "totalTokens"],
-  "incompatibleFilters": {},
-  "metrics": {"measures": ["cost", "count", "latency", "tokens"], "dimensions": ["model"]}
+  "metrics": {
+    "measures": ["cost", "count", "latency", "tokens"],
+    "dimensions": ["model"]
+  }
 }
 ```
 
-(`GET /api/observability/capabilities`; the example is shortened.) A sort the
-backend does not list, or a combination it declares excluded, is refused with `400`
-and the code `monitoring-read-not-served`; the filters stay. A read the backend
-serves within a bound answers `400 monitoring-read-too-broad` past it, with how to
-narrow it.
+(`GET /api/observability/capabilities`; the example is the Langfuse backend's answer.)
+The metrics read (`GET /api/observability/metrics`) needs all four
+measures: a backend that lacks one is refused with `400` and the code
+`monitoring-read-not-served`. Without the `model` dimension the read answers
+`byModelAvailable: false` and no per-model rows.
 
-<Frame caption="The Tracing tab sorted by cost, under a backend that declares the filters a cost sort cannot carry: those filters are disabled while the sort is active.">
-  <img className="block dark:hidden" src="/images/studio/tracing-sort-guard-light.png" alt="The Tracing tab under a cost sort with the filters the backend excludes for it, Min cost and Max latency among them, disabled." />
-  <img className="hidden dark:block" src="/images/studio/tracing-sort-guard-dark.png" alt="The Tracing tab under a cost sort with the filters the backend excludes for it, Min cost and Max latency among them, disabled." />
-</Frame>
+The run list and its export read the platform's own runs index, not the backend: the list
+caps `page_size` to `TAI_RUNS_INDEX_MAX_PAGE_SIZE` (200 by default; a larger one is never
+refused), and an export matching more runs than `TAI_RUNS_EXPORT_MAX_ROWS` (10,000 by
+default) is refused with `413`, never cut.
 
 ## List runs without the vendor
 
-The platform keeps its own **runs index**: one row per registered-preset run,
-persisted in the platform's own Postgres — so a deployment enumerates its runs
-without reaching for the monitoring backend at all. Each row carries the
-run id, the preset name and version, the run's [attribution](#attribute-a-run-and-roll-up-cost)
-user and session, its outcome, its start/end window, and the monitoring
+The platform keeps its own **runs index** in the platform's own Postgres, so a
+deployment enumerates its runs without reaching for the monitoring backend at all.
+It writes one row per run: the outermost dispatch of a tool — of kind `tool` or
+`model-call` — and each session turn (`turn`). Each row carries the run id, its kind,
+the [door](/concepts/doors) it entered through, the principal and the key it acted as,
+the tool it dispatched, the preset name and version where the dispatch was a registered
+preset's, a turn's session and turn number, its outcome, its start/end window, the cost
+and tokens it reported, its attempts, the connections it used, and the monitoring
 `traceId` as a deep link into the full trace.
 
+The Studio's Dashboard **Runs** tab lists the same rows you read. A run of your own opens its
+trace where it has one; another principal's run shows its facts only and opens none.
+
+<Frame caption="The Dashboard's Runs tab: your own runs whole, and another person's as facts only.">
+  <img className="block dark:hidden" src="/images/studio/runs-light.png" alt="The Dashboard's Runs tab listing runs, newest first, with their kind, door and principal, the rows of another person's runs reading Another person's as their principal." />
+  <img className="hidden dark:block" src="/images/studio/runs-dark.png" alt="The Dashboard's Runs tab listing runs, newest first, with their kind, door and principal, the rows of another person's runs reading Another person's as their principal." />
+</Frame>
+
 ```bash
-tai runs list --preset support --outcome error
+tai runs list --preset assistant --outcome error
 ```
 
-Filter by `--preset`, `--version`, `--user`, `--session`, `--interaction`,
-`--outcome`, and a `--from`/`--to` start-time range; the same filters ride
+You read your own runs whole, and a run of a preset you read that is another
+principal's as its facts only (kind, door, preset, outcome, cost, times); a
+restricted key reads the runs it acted as, and nothing else. The same filters ride
 `GET /api/runs` as query params. Outcomes are `running`, `success`, `error`,
 `parked`, and `aborted` — a cancelled run records `aborted`, never `error`, and a
-crash-interrupted run stays honestly `running` with no end time.
+crash-interrupted run stays honestly `running` with no end time. A row you read whole
+carries `error`, the text of the error a failed run's caller got, `null` on every other
+outcome; each character Postgres cannot hold (a NUL, a lone surrogate) is replaced by
+U+FFFD. `tai runs list --json` and the export show it.
+
+<Frame caption="A failed run on the Runs tab: its Outcome cell's Error disclosure open on the text its caller got.">
+  <img className="block dark:hidden" src="/images/studio/runs-error-light.png" alt="The Dashboard's Runs tab with a failed run's Error disclosure open on the model provider's refusal of the call." />
+  <img className="hidden dark:block" src="/images/studio/runs-error-dark.png" alt="The Dashboard's Runs tab with a failed run's Error disclosure open on the model provider's refusal of the call." />
+</Frame>
 
 A run that parks on an async question and resumes later is two dispatches — two
 rows. The shared `interactionId` joins them: the parked row records the
-interaction it parked on, the resume's row records the same id, and
-`--interaction <id>` returns that park's lifecycle pair.
+interaction it parked on, and the resume's row records the same id. An answer tried
+again while its run is still being driven leaves a further row, `parked`, under the
+same `interactionId`; the run's end is on the row that drove it. `--interaction <id>`
+returns every row of that park.
 
 A run that **resumes or takes** parked interactions itself — a door or tool
 resolving [caller asks](/concepts/asking-the-caller) — records each id it acted on in
@@ -189,16 +196,17 @@ included (an inline resume opens no row of its own). The list is empty when the 
 resumed nothing.
 
 Rows are kept forever by default. Set `TAI_RUNS_INDEX_RETENTION_DAYS` and call
-the prune on a cadence to bound the table:
+the prune on a cadence to bound the table; a row of a session that exists lives with
+the session and is kept, whatever its age:
 
 ```bash
 tai runs prune
 ```
 
 <Note>
-Only a **registered preset** run lands in the index, stamped once at the
-outermost dispatch — a nested sub-preset adds no second row, and a raw tool call
-none. The index is fail-safe: a store outage never breaks a run.
+A row is written once at the outermost dispatch: a nested dispatch is part of its
+outermost run and adds no row of its own. The index is fail-safe: a store outage
+never breaks a run.
 </Note>
 
 ## One run, one trace
@@ -266,15 +274,22 @@ Acceptance is not delivery. On channels with a delivery-status webhook (WhatsApp
 Twilio), the provider's later status closes the loop: the status is resolved back
 to the originating send and posted as a `delivery_receipt` event on that run's
 trace, nested under its send span — a failed delivery as an `ERROR` event
-carrying the provider's error detail. A receipt never re-sends a message. It also
-orders the sends to one participant: on these channels the next send to a participant
-waits for the previous message's receipt (see [the delivery
+carrying the provider's error detail. A receipt never re-sends a message.
+
+A receipt also orders the sends to one participant: on these channels the next send to a
+participant waits for the previous message's receipt (see [the delivery
 lifecycle](/reference/conversation-bridge#the-delivery-lifecycle)), so a `failed` receipt
 that arrives during that wait stops what was waiting on it: an answer's later parts are
 not sent and its record ends `failed`, and a notification sent as several messages raises
-a non-retryable `ChannelDeliveryError` carrying the provider's detail. When no receipt
-arrives within `CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS`, the next send goes out and
-one WARNING names the messages that were never confirmed:
+a non-retryable `ChannelDeliveryError` carrying the provider's detail.
+
+A `failed` receipt for a message of a bridge reply ends its record `failed` whenever it
+arrives before the record is settled, after that wait included. The participant is then
+sent the could-not-deliver notice where [one is
+due](/reference/conversation-bridge#the-delivery-lifecycle).
+
+When no receipt arrives within `CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS`, the next send
+goes out and one WARNING names the messages that were never confirmed:
 `conversations: outbound ['<message id>'] on '<channel>' to '<address>' reported no
 delivery receipt within <wait>s; sending the next message without it`. Between the
 messages of one notification the line names no address (it ends `on '<channel>' reported
@@ -308,6 +323,29 @@ to read one, open its thread's transcript (`tai conversations transcript <route>
 <thread>`), where each record shows its `delivery_status`, or the record itself (`tai
 conversations get-message <route> <id>`), whose admin view holds its `error`.
 
+A [failed event turn](/concepts/client-conversations#when-a-turn-fails) whose target gave no
+reply reaches nobody through the conversation. It logs an ERROR that names the record:
+`conversations: the event turn <id> on route '<route>' failed and owes the participant no
+line; nothing is sent to them and the record carries the error: <error>`.
+
+`tai conversations failed` lists undelivered answers, not failed turns. The transcript shows
+the turn with the `answer_status` `error`, and the route's owner reads the detail in its
+`error`. To alert on failed turns, wire a hook on the
+[`conversations_turn_failed`](/reference/conversation-bridge#the-failed-turn-platform-event)
+platform event.
+
+On an `agent` or `session` route that log line and the event cover only a message or an event that
+failed before a session took it. A later failure fires no event;
+[the event's section](/reference/conversation-bridge#the-failed-turn-platform-event) says where
+it is recorded. A session's reply that cannot be built (its `reply_expr` fails, or it names a
+media it cannot take) and sends the participant no line logs an ERROR that names the reply's
+record: `conversations: session reply <id> on route '<route>' failed and owes the participant no
+line; nothing is sent to them and the record carries the error: <error>`.
+
+[`tai session attach <id>`](/reference/cli/session) prints a session's log and then follows it.
+It is a live console, not a viewer: a line you type is sent to the session as a message, and
+Ctrl-C stops the turn that is running. To leave a running turn alone, close the terminal instead.
+
 The logs, spans and records above are for reading what happened. To act on an outcome, wire a
 hook on the [`conversations_delivery_status_changed`](/concepts/hooks#platform-events) platform
 event: every recorded message's landing in `provisional` or a terminal status, `outcome_unknown`
@@ -318,11 +356,15 @@ A [conversation-bridge](/reference/conversation-bridge) reply is covered by
 **receipts, not spans**. Bridge delivery runs in a detached task after the turn's
 trace has closed, so a span there would attach to no run; the record's own delivery
 ledger and its delivery-status receipts are the authoritative accepted-versus-
-delivered signal for bridge messages instead. A `failed` from a reachable-channel
-refusal of a turn's reply also sends the participant a best-effort could-not-deliver
-notice — its own failure logged at `ERROR` and never retried — while a
-transport-exhaustion `failed`, or a refusal of an operator's hand-injected send, sends
-none; the failed-delivery listing and the trace event remain the signal either way.
+delivered signal for bridge messages instead.
+
+A `failed` from a reachable-channel refusal of the reply to something the participant sent, or
+from a `failed` delivery receipt for one of its messages, also sends the participant a
+best-effort could-not-deliver notice — its own failure logged at `ERROR` and never retried. A
+transport fault with no such receipt sends none, and neither does a refused reply to an event
+turn or to a session turn the participant did not open, or a refused operator's message ([where
+a notice is due](/reference/conversation-bridge#the-delivery-lifecycle)). The failed-delivery
+listing and the trace event remain the signal either way.
 </Note>
 
 <Note>
@@ -383,8 +425,8 @@ before the first model or tool span opens, not attached to the later spans
 alone. That lets you **group** cost and tokens by identity when you
 query traces: per-delivery attribution, with no tenant system and no
 per-tenant isolation — attribution only. Metrics aggregate over a time range
-alone — `tai obs metrics` takes no identity filter, so slice by identity on the
-trace list and roll the cost up from there.
+alone — `tai obs metrics` takes no identity filter, so slice by identity in the
+monitoring backend's traces and roll the cost up from there.
 
 There is **no cost-aggregation module**. Cost aggregation is a tool or a view built
 over these attributed traces: the platform ships the generic attribution enabler,
@@ -409,11 +451,6 @@ them to its native trace dimensions:
   stamps: a nested sub-preset never pollutes the root identity, and a draft run
   carries no preset stamp at all.
 
-The run list filters by exactly those dimensions: `GET /api/observability/runs`
-takes `user`, `session`, and `version` params, plus any number of
-`meta.<key>=<value>` params — each one a string-equality clause on the trace's
-metadata.
-
 <Warning>
 That identity is personal data, and it lands in **your** monitoring backend — so
 retention and erasure there are yours to govern. The platform sets no trace
@@ -428,12 +465,12 @@ backend-side duties.
 </Warning>
 
 <Note>
-Because the Claude Agent SDK's model calls run inside the sandbox session and
-bypass the platform LLM seam, the [`claude_code`](/guides/use-the-ready-made-agents)
-adapter emits the SDK-reported usage and cost into the active trace itself — so an
-attributed `claude_code` run's spend rolls up with everything else. Run standalone
-with no ambient trace, its model-usage span is the root of its own trace, so a standalone sandbox run is observable on its own rather than
-emitting nothing. The boundary:
+A [session](/concepts/sessions)'s engine makes its model calls inside its sandbox
+session, past the platform LLM seam, so its kind reports each turn's usage — input
+tokens, output tokens and cost — as the turn's `usage` event, and the turn's row in the
+runs index carries those figures; a session's spend rolls up with everything else. The
+`claude_code` kind emits no span of its own for those calls. The
+boundary:
 the toolbox `prometheus_metrics` extension records latency and count only; it is
 not the cost seam.
 </Note>
@@ -489,8 +526,10 @@ for the whole value) with every reference on the way and inside it resolved; the
 second exports the whole trace resolved. The export's `resolve` is a boolean, `false`
 when absent. `true`, `t`, `yes`, `y`, `on` and `1` read as true, and `false`, `f`, `no`,
 `n`, `off` and `0` as false, each word in any case; any other value, the empty one and
-one with surrounding spaces included, answers `400` with the field and the error type,
-`{"error": [{"loc": ["resolve"], "type": "bool_parsing"}]}`. A reference the backend does not yet hold
+one with surrounding spaces included, answers `400` with its text and, under `fields`, the
+field and the error type,
+`{"error": "invalid query parameters", "fields": [{"loc": ["resolve"], "type": "bool_parsing"}]}`.
+A reference the backend does not yet hold
 (its ingestion is asynchronous) or has lost answers `502` with the reason "not yet
 available or lost" — retry once ingestion catches up. Every `SecretValue` in a
 recorded value is written as `[secret]`.
@@ -558,25 +597,9 @@ serves and maps its own vocabulary onto the neutral one:
 
 - `get_observation(trace_id, observation_id)` returns one observation with its full
   input and output — the call references resolve through.
-- `list_capability()` returns a `ListCapability`: the `OrderBy.field` values
-  `list_traces` serves, and for each sort the `MonitoringFilter` field names it cannot
-  combine with. `list_traces` raises `MonitoringReadNotServedError` for a sort or a
-  combination outside it; the same error answers a measure or dimension outside
-  `metrics_capability()`. `MonitoringReadNotSupportedError` is only for a backend
-  that cannot read at all.
-- `export_traces(from_timestamp=…, to_timestamp=…, max_rows=…, filter_=…, order_by=…)`
-  returns, in one read, the run summaries `list_traces` would page through, in its
-  order: at most `max_rows + 1` rows, so more than `max_rows` means more runs match. It
-  takes the same window, filter and sort as `list_traces` and raises the same errors; a
-  bound the backend cannot read past raises `MonitoringReadTooBroadError`. The run
-  export reads through it.
-- `max_page_size()` returns the largest `limit` one `list_traces` call accepts; a
-  larger `limit` raises `ValueError`.
 - Each `MonitoringObservation` carries a `kind` (`LLM`, `TOOL`, `CHAIN` or `EVENT`)
   mapped from the backend's own observation type, and the `input_tokens`,
   `output_tokens` and `total_tokens` the producer reported.
-- Each `MonitoringTraceSummary` carries the trace's own `input` and `output`; the
-  platform bounds them for the run list.
 - `list_spans_in_window` selects steps by the producers' marker, never by span
   names: a record whose metadata `tai42.step_role` is `grouping`, `sub_step` or
   `internal` is never an item, and neither is a model call nor an event.
@@ -594,7 +617,8 @@ the server's `/metrics` (the multiprocess-aware registry). Counters:
 `tai42_state_outbox_divergences_total` (an apply whose answer differed from the run's
 projection), `tai42_state_outbox_discarded_total`, `tai42_state_outbox_retried_total`,
 `tai42_state_outbox_lock_waits_total`, `tai42_state_outbox_notify_failures_total`,
-`tai42_state_outbox_sweep_errors_total`, `tai42_state_outbox_outcome_release_failures_total`
+`tai42_state_outbox_sweep_errors_total` (a sweep pass, or a round of due deferred calls, that
+raised), `tai42_state_outbox_outcome_release_failures_total`
 (a failed release, park, move, re-arm or unmade finish of
 [writes held for a reply's outcome](/concepts/states#a-write-on-the-replys-outcome); a re-arm
 inside a unit's commit fails that commit instead and is not counted here),

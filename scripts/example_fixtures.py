@@ -172,15 +172,15 @@ def _seed_ac_store() -> tuple[FakeRedis, FakeAccessControlPg]:
         FakeRedis,
     )
 
-    key_prefix = redis_identity_settings().key_prefix
+    record_key = redis_identity_settings().record_key
     fake_redis = FakeRedis(
         hashes={
-            f"{key_prefix}{hash_api_key(_ALLOW_KEY)}": {
+            record_key(hash_api_key(_ALLOW_KEY)): {
                 "user_id": "allowed-user",
                 "description": "allowed",
                 "owner_user_id": _OPERATOR_ID,
             },
-            f"{key_prefix}{hash_api_key(_DENY_KEY)}": {
+            record_key(hash_api_key(_DENY_KEY)): {
                 "user_id": "denied-user",
                 "description": "denied",
                 "owner_user_id": _OPERATOR_ID,
@@ -202,12 +202,13 @@ def _swap_ac_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[
     Returns the ``(object, attr, original)`` restore list.
     """
     from tai42_identity_redis import redis_api_key_provider as provider_module
+    from tai42_kit.clients.impl.postgres import PostgresClient
+    from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
     from tai42_skeleton.access_control import policy as policy_module
     from tai42_skeleton.access_control import store as store_module
-    from tests.access_control.conftest import make_client_ctx, make_pg_ctx  # type: ignore[import-not-found]
 
-    redis_ctx = make_client_ctx(fake_redis)
-    pg_ctx = make_pg_ctx(fake_pg)
+    redis_ctx = client_ctx_yielding(fake_redis)
+    pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
     seams: list[tuple[object, str, object]] = []
     for module in (policy_module, provider_module):
         seams.append((module, "client_ctx", module.client_ctx))
@@ -365,6 +366,8 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     restore list.
     """
     from tai42_identity_redis import redis_api_key_provider as provider_module
+    from tai42_kit.clients.impl.postgres import PostgresClient
+    from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
     from tai42_skeleton.access_control import api_key_lifecycle as lifecycle_module
     from tai42_skeleton.access_control import claim_links as claim_links_module
     from tai42_skeleton.access_control import policy as policy_module
@@ -372,11 +375,10 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.access_control.policy_store import AcPolicyStore
     from tai42_skeleton.operations import api_keys as ops_api_keys
-    from tests.access_control.conftest import make_client_ctx, make_pg_ctx  # type: ignore[import-not-found]
-    from tests.access_control.test_policy_store import _MemStore  # type: ignore[import-not-found]
+    from tests._fakes.memory_versioned_store import MemoryVersionedStore  # type: ignore[import-not-found]
 
-    redis_ctx = make_client_ctx(fake_redis)
-    pg_ctx = make_pg_ctx(fake_pg)
+    redis_ctx = client_ctx_yielding(fake_redis)
+    pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
     seams: list[tuple[object, str, object]] = []
     for module in (
         policy_module,
@@ -395,14 +397,15 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     # Point that factory at the skeleton's own in-memory generic store (the pattern
     # its own key-create tests use), so the history write-through runs offline.
     seams.append((ops_api_keys, "ac_policy_store", ops_api_keys.ac_policy_store))
-    ops_api_keys.ac_policy_store = lambda: AcPolicyStore(_MemStore())  # type: ignore[attr-defined]
+    ops_api_keys.ac_policy_store = lambda: AcPolicyStore(MemoryVersionedStore())  # type: ignore[attr-defined]
     return seams
 
 
 def _pin_projection_seams() -> list[tuple[object, str, object]]:
     """Pin the projection's live-registry seams to controlled values and reset its cache.
 
-    Pins the tool/agent/sub-MCP surfaces a full app would populate; the
+    Pins the three live-registry seams a full app would populate — its served
+    ``/api/*`` routes, its sub-MCP registrations and its tool names; the
     store-backed route derivation stays real. Returns the ``(object, attr,
     original)`` restore list.
     """
@@ -425,7 +428,6 @@ def _pin_projection_seams() -> list[tuple[object, str, object]]:
         ("_registry_routes", _projection_routes),
         ("_sub_mcp_routes", _empty_sub_mcp),
         ("_all_registry_tools", _empty_tools),
-        ("_all_agent_names", list),
     ):
         seams.append((projection_module, name, getattr(projection_module, name)))
         setattr(projection_module, name, value)
@@ -450,8 +452,8 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
     Like :func:`ac_app` only the Redis/Postgres storage seams are faked, plus the owner's
     login session, which a minimal session provider registered beside the api-key
     provider resolves (the accounts sign-in flow is outside this boot). The capability
-    projection additionally reaches into a fully-built app's tool/agent/sub-MCP
-    registries, which this minimal boot does not populate, so the four live-registry
+    projection additionally reaches into a fully-built app's route, sub-MCP and tool
+    registries, which this minimal boot does not populate, so the three live-registry
     projection seams are pinned to controlled values exactly as the projection's own unit
     tests do — the route derivation still runs for real against the seeded store.
     """

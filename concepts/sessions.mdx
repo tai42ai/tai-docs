@@ -1,0 +1,186 @@
+---
+title: "Sessions"
+description: "A person's live run of an agent template: its record, its doors, its limits, its network reach, its environment reach, its disk class and the kinds that run it."
+icon: "terminal"
+---
+
+A **session** is one personal live run of an agent: one record, one append-only event
+log, one input queue, one workspace and one sandbox session. A session is never shared,
+and a principal may hold many. The platform owns everything about a session but what
+happens inside a turn, which is its [kind](#what-a-kind-is)'s.
+
+## The agent template
+
+An **agent** is a versioned template of what a session is made of, kept in the same
+versioned store as [presets](/concepts/presets) — versions, tags, rollback and rename. It
+is a [team thing](/concepts/ownership): private to its maker until shared. Sharing a
+template is how it is published: anyone the role allows may then open a session from it,
+and the session is theirs, built with their own home and connections.
+
+| Field | What it says |
+| --- | --- |
+| `kind` | the installed agent kind that runs it |
+| `instructions` | the agent file, written into the session's workspace at build |
+| `environment` | packages (`apt`, `pip`, `npm`) to add to the kind's engine environment, prepared once and cached, or an image replacing the kind's base where the kind allows one; set, and opened, by a person whose environment reach is `custom`, the image one of the deployment's `TAI_SANDBOX_IMAGES` |
+| `skills` | the skills the session's engine reads ([below](#a-templates-skills)) |
+| `kind_folders` | folders of stored files the kind reads by name |
+| `tools` | the platform tools the engine may call: names or trailing-`*` patterns, or `all-readable`; absent, the deployment default `TAI_AGENTS_DEFAULT_TOOLS` |
+| `network` | the network tier the session asks for, at most the deployment's ceiling |
+| `keep_running` | whether the engine stays up between turns by default |
+| `kind_settings` | the kind's own values, validated by the kind |
+
+A session is built from the version pinned at its open. Its owner may move it to another
+version of the session's kind, a newer one or an older one. A version naming another kind
+is refused: `400 version <n> of agent <name> is of kind <B>; this session runs kind <A>`.
+Nothing moves a session by itself. A template with open sessions may gain versions but
+cannot be renamed or deleted.
+
+### A template's skills
+
+A skill is a folder of files the engine reads under its kind's skills directory. A
+template names each skill one of two ways:
+
+- **A person's folder**: `{name, source}`, every stored file under `source/` that the
+  owner may read, written as `<name>/` at build.
+- **An installed skill**: `{name, item}`, a `skill` item an administrator installed
+  through the [marketplace](/concepts/marketplace). The install makes the skill
+  available to every template and puts it into no session.
+
+`tai agents skills` lists the installed skills.
+
+## The doors of a session
+
+Every act on a session is one platform operation, reached the same way from every door:
+the HTTP routes under `/api/sessions` (the CLI's `tai session` and the Studio are their
+clients), a record whose target is a session or an agent — a
+[conversation route](/concepts/client-conversations), a schedule, a hook — and a run's
+tools. The session's own [doors](/concepts/doors) are `api:sessions`, for requests, and
+`engine`, for a turn the kind opens from an event inside the session.
+
+| Act | What it does |
+| --- | --- |
+| open | create the session from a template you may read, prepare its sandbox session and build its workspace |
+| input | text and attachments; it starts a turn, or queues behind the running one |
+| attach | the event stream: the history, then live |
+| stop | end the running turn early |
+| close | end the session: the engine, the compute and both disks |
+| fork | open a new session from a point of this one: its conversation before that point and its workspace as it stands |
+| rewind | resume this session from an earlier point of its own |
+| agent-version | move the session to another version of its template |
+| files | put files into the workspace, get them out, list a directory |
+
+```bash
+tai session open assistant        # prints the session id
+tai session input <id> "summarize the open issues"
+tai session attach <id>           # the history, then live; a typed line is an input
+```
+
+A session is its owner's alone: no act is open to another principal or to a role. A
+restricted key of the owner reaches the sessions it opened, and of their turns its own;
+on another session of its principal it may only deliver input.
+
+### Lifetimes of work
+
+A turn ends when the kind says the model's answer is complete. Work a turn starts in the
+background — a background command, a subagent run in the background — reports into the
+session's log with its result whether or not anyone is attached, and the engine stays up
+while work is open. Without open work, the engine stays up between turns only where
+`keep_running` asks for it; an idle session sleeps — its compute stopped, its disks kept
+— and the next input wakes it.
+
+### Asks inside a session
+
+Inside a session every ask of a person — the kind's, the builtin `ask` tool's, a tool's
+own, an elicitation's — is a session ask: addressed to the session's owner, shown in
+their inbox and on the session's question card, and answered there. The asking call waits
+for the answer; nothing is parked. See [Interactions](/concepts/interactions).
+
+## The limits a person meets
+
+Seven per-person settings bound what a person's sessions may do. Each is a deployment
+setting with a default for everyone and a per-person override an administrator writes
+(`tai limits`). A person's principals share one limit; a service principal and the
+deployment's own take the deployment defaults.
+
+| Setting | Default | What it bounds |
+| --- | --- | --- |
+| `TAI_SESSIONS_MAX_OPEN_PER_PERSON` | `5` | the sessions a person holds that are not closed: `429 you have <n> open sessions; the limit is <m>. Close one to open another.` |
+| `TAI_AGENTS_MAX_PER_PERSON` | `20` | the agent templates a person owns |
+| `TAI_SESSIONS_MAX_LIFETIME_SECONDS` | `604800` (seven days) | the longest a session may run in total; past it, an input is refused `409 session <id> expired at <t>` |
+| `TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS` | `1800` | how long a session may sit idle before it sleeps |
+| `TAI_SESSIONS_NETWORK_REACH` | `open` | the person's network reach, below |
+| `TAI_AGENTS_ENVIRONMENT_REACH` | `custom` | the person's environment reach, below |
+| `TAI_SESSIONS_DISK_CLASS` | unset | the disk class of the person's sessions, below |
+
+### The network reach
+
+A person's network reach is `open` or `tools-only`. Under `open`, a session runs at the
+tier its template asks for, under the deployment's ceiling. Under `tools-only`, it runs at
+`none`: it reaches the deployment's engine hosts, its own way hosts and the platform's
+tools through the tool bridge, and nothing else; a template asking another tier is
+refused at the open. See [the sandbox's network reach](/concepts/sandbox#network-reach).
+
+### The environment reach
+
+A person's environment reach is `custom` or `base`. Under `custom`, the person's templates
+may add packages to the kind's environment and may name one of the deployment's images,
+below. Under `base`, their agents run the kind's base image as it is: a template whose
+environment adds a package or names an image is refused at its save, at its open and at a
+session's move to it,
+`400 your environment reach is the base image only; packages or an image are not yours to set`.
+A template whose environment asks for nothing needs no reach.
+
+`TAI_SANDBOX_IMAGES` lists the exact image references a template's environment may name;
+a template naming one outside the list is refused,
+`400 image <ref> is not one of the deployment's allowed images (<a>, <b>)`; an empty list
+refuses every image, the refusal's list reading `(none is set)`. A template naming an
+image for a kind that takes no custom image is refused before either,
+`400 kind <kind> takes no custom image`.
+
+These refusals meet a template's create, its new version and its validate alike, naming
+the field `environment`. A rollback to a version they would refuse is refused the same.
+
+A stored version they would refuse is refused with the same text when a person opens a
+session of it, forks a session of it, or moves a session to it. The open, the fork and the
+move read the acting person's reach and the deployment's images as they are then. A shared
+template opens for a person whose reach allows its environment, as a template's tier opens
+under the opener's network reach.
+
+### The disk class
+
+A person's disk class is the name of a class the installed sandbox provider gives the
+saved disks — the workspace and the home — of the sessions the person opens from then on;
+unset, the provider's own default. The platform never reads the name: the provider does,
+at the session's first create, and a name the provider's storage does not know fails that
+create with the provider's reason. A session keeps the class it was opened with; a later
+override reaches the sessions the person opens after it. A provider that offers no disk
+classes refuses the open of a session for a person with one:
+`create_refused: this provider runs one disk class; a disk class is not a facet it can honour`.
+See [the disks](/operate/sandbox#disks-and-the-disk-marker) for which providers offer one.
+
+## What a kind is
+
+A **kind** is a plugin item of kind `agent-kind`: it says what runs inside a session's
+sandbox during a turn — the engine, its base environment, the hosts it dials, the
+directory it reads skills from, and its own settings. Every kind implements the same
+interface, and the platform gives it the same runtime. `tai agents kinds` lists the
+installed kinds. A kind may name a connector as its **sign-in**: the person's own
+connection of it, else the deployment's shared one, is the credential its engine runs
+under, resolved fresh before every turn.
+
+## What a run may do
+
+A run reaches sessions through tools:
+
+- **Drive a session it owns.** `session_input` sends an input to a session whose owner is
+  the run's acting principal, and answers the input's id and turn; `session_wait` reads
+  the state of the turn that input started.
+- **Create, version and open as its principal.** A run may create and version an agent
+  template and open a session from a template in its principal's reach, through the same
+  operations every door calls: the template and the session are that principal's, and
+  the session counts in that person's limits.
+- **Within its own tools.** A session's turn does these only with tools inside its own
+  reach: the child's tools must be a subset of the calling session's.
+
+See [`tai session`](/reference/cli/session), [`tai agents`](/reference/cli/agents) and
+[`tai limits`](/reference/cli/limits) for every command.

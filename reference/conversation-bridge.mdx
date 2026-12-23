@@ -23,14 +23,15 @@ Every routing operation requires the Redis conversations backend
 `create` is an authority-changing, admin-adjacent operation. It checks, in order, and a
 refusal at any step leaves an existing row untouched:
 
-1. The `target_name` — the agent or tool the turn runs — must merely be registered, and so
-   must a channel row's `channel`. An unknown one is a `400` with one line per miss, for
-   example `route target agent 'ghost' is not a registered agent` or
-   `route channel 'ghost' is not a registered channel`.
-2. The caller must be allowed to **bind** the route's `execution_key` (a pass-role
-   decision).
+1. An `agent` or `tool` target's `target_name` — the agent or tool the turn runs — must
+   merely be registered, and so must a channel row's `channel`. An unknown one is a `400`
+   with one line per miss, for example `route target agent 'ghost' is not a registered agent`
+   or `route channel 'ghost' is not a registered channel`.
+2. The caller must be allowed to **bind** the route's `runs_as` key (a pass-role
+   decision), and a `session` target's `target_name` must name a session of the route's
+   owner (`400 session <id> is not yours` otherwise).
 3. The route write: the target's bind check (a refusal is a `422` carrying the refusal
-   lines), then the route's jq programs compile, then a `channel` row's
+   lines), then a `tool` target's jq programs compile, then a `channel` row's
    `(channel, our_identity)` pair is stored canonical and must be unclaimed. The expression,
    identity and claim refusals are a `400` prefixed `invalid conversation route:` — for example
    `invalid conversation route: invalid start_expr: …` or
@@ -46,57 +47,85 @@ door.
 
 ```bash
 tai conversations create chat-line \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel twilio --identity whatsapp:+14155238886
+  --door channel:twilio --target-name chat --runs-as chat-bot \
+  --identity whatsapp:+14155238886
 ```
 
-`create` flags: `--door` (`api`|`channel`), `--target-kind` (`agent`|`tool`, default
-`agent`), `--target-name`, `--execution-key`, the route's jq programs
-`--start-expr` / `--cancel-expr` / `--resume-expr` / `--extras-expr` / `--reply-expr`
-(either target kind carries them), `--initial-mode` (`agent`|`manual`, default `agent` — the route's default
-[control mode](#operator-messages-and-control-mode)), `--channel` / `--identity`
-(channel rows), `--callback-url` (api rows, optional, HTTPS), `--overlap-running` /
+`create` flags: `--door` (`api:conversations-messages`, or a channel's `channel:<name>`),
+`--target-kind` (`agent`|`tool`|`session`, default `agent`), `--target-name`, `--runs-as`,
+a `tool` target's [jq programs](#route-targets-and-the-tool-programs) `--start-expr` /
+`--cancel-expr` / `--resume-expr` / `--extras-expr` / `--reply-expr`,
+`--initial-mode` (`agent`|`manual`, default `agent` — the route's default [control mode](#operator-messages-and-control-mode)),
+`--identity` (channel rows), `--callback-url` (api rows, optional, HTTPS), `--overlap-running` /
 `--overlap-deliver` / `--overlap-settle-seconds` (the [overlap policy](#overlapping-messages)).
 `--initial-mode manual` is valid on any target (see [control mode](#control-mode)).
 
-## Route targets: agent or tool
+## Route targets and the tool programs
 
-A route's `target_kind` chooses what an inbound turn runs:
+A route's `target_kind` chooses what an inbound message reaches:
 
-- **`agent`** (`target_name` a registered agent) — the default. The turn is the
-  agent's `astream` on the route's thread, so the conversation carries memory across
-  messages (see [conversation
-  lifetime](/concepts/client-conversations#conversation-lifetime)).
+- **`agent`** (`target_name` a registered agent) — the default. Each address has its own
+  session of the agent, opened on its first message; every message is an input of that
+  session, which answers the sender.
+- **`session`** (`target_name` a session of the route's owner) — every message of every
+  address is an input of that one session, which answers each sender.
 - **`tool`** (`target_name` a registered tool) — the turn dispatches the tool
   **statelessly**: no conversation memory, one message in and one reply
-  out. It runs under the route's `execution_key`, whose grants authorize the
-  dispatch.
+  out. It runs under the route's `runs_as` key, whose grants decide a platform operation, but
+  [not every tool](/concepts/client-conversations#how-a-route-is-authorized).
 
-**Either** target kind carries the route's jq programs, all compiled at create:
+A route's programs are all compiled at create. A `tool` target carries every one below. An
+`agent` or `session` target carries `start_expr` and `reply_expr` alone — its message is an
+input of a session — and a `cancel_expr`, `resume_expr` or `extras_expr` set on one is
+refused at the write with a `400`, for example
+`conversation route <name> targets an agent; cancel_expr can only shape a tool target's turn`.
+On a session's turn:
+
+- **`start_expr`** reads the same payload a tool target's does and builds the whole input,
+  `{text, attachments, unseen}` — `text` a string or `null`, each attachment a media id or
+  the served reference of one, `unseen` lines in the shape of
+  [what the target has not seen](#what-the-target-has-not-seen). The platform adds nothing
+  after it. An attachment the program adds must already be held by a record: a pending
+  `POST /api/media` upload is refused. `null` builds no input: the message ends with no turn,
+  `input.dropped {cause: "no input"}`, nothing is sent to the address, and the message stays
+  owed to the thread's next turn. A program that fails fails the turn before the kind runs,
+  `error {code: "start_program_failed"}`, its message owed to the next turn. Without it the
+  input is the text and the media of the message, or of every message the turn gathers, in
+  order, with the lines missed as `unseen`; for a structured event, the event as JSON text in
+  the text's place.
+- **`reply_expr`** runs over each final message sent to the address — an engine-originated
+  turn's among them — as `{text, structured?}`, and builds the reply's parts as it does from
+  a tool's result; `null` sends nothing. A reply program's failure is that reply's: its
+  record carries the `error` outcome and its detail. A participant whose message it answers
+  reads `reply_texts.error`. A failed reply to an [event](#the-event-door), or of a turn the
+  session's engine opened, sends the participant no line; on an `api` route its callback
+  carries `status: "error"` and no `answer`.
+
+On a tool target the programs are:
 
 - **`start_expr`** — jq over the inbound payload `{message, sender, our_identity,
   channel, route, turn}` — `route` the name of the route the turn entered through, so a
   target bound to several routes can tell them apart — carrying `person_id` and
   `person_addresses` too when the target's multichannel is on, and `event` on an
   [event turn](#the-event-door) — emitting exactly
-  one JSON object: the started run's kwargs (a `tool` dispatch's kwargs, or an `agent`
-  run's `astream` kwargs). Omitted, the kwargs are the fixed `{message, sender,
-  our_identity, channel, route, turn}` for a tool (plus `event` on an event turn), or the default `{user_message}` from the
-  rendered turn text for an agent. An `agent` `start_expr` must not set the route-owned
-  run identity (`thread_id` or a checkpoint key), refused at create. `person_id` is the
+  one JSON object: the dispatch's kwargs. Omitted, the kwargs are the fixed `{message, sender,
+  our_identity, channel, route, turn}` (plus `event` on an event turn). `person_id` is the
   person the sending address resolves to and `person_addresses` its address rows;
   `person_id` gives a target a channel-stable key for a linked person, one and the same
   across the channels they paired.
+  The object is the tool's arguments, so the tool decides what a media in it may be: a
+  [model call](/guides/call-a-model) takes a pending upload of the route's principal and
+  binds it to its run.
 - **`reply_expr`** — jq over the run's result (the success shape), emitting the reply:
-  `null` (silent), a string, or a list of answer parts. Omitted, a tool result must
-  itself be a string or `null`, and an agent's structured final is serialized to one
-  string. It binds three [variables](/concepts/jq-variables#route-reply): `$turn` (the
+  `null` (silent), a string, or a list of answer parts. Omitted, the result must
+  itself be one of the three; any other result ends the turn as an error that names the
+  `reply_expr` to set. It binds three [variables](/concepts/jq-variables#route-reply): `$turn` (the
   turn ids, subject and reply window this reply answers), `$asks` (the run's caller-ask entries when
   it [asked its caller](/concepts/asking-the-caller) instead of finishing — an empty
   list on a plain result), and `$parked`.
 - **`cancel_expr` / `resume_expr` / `extras_expr`** — the [door
   contract](/concepts/asking-the-caller#the-door-contract): `cancel_expr` names parked
-  interactions to whole-chain kill (quietly: the channel releases its hold and nothing is
+  interactions whose runs are ended (quietly: the channel releases its hold and nothing is
   said to the person), `resume_expr` names an ask to resume with an answer
   (`{id, payload}`) or a waiting outcome to take (a bare id), and `extras_expr` builds
   the `extras` mapping handed to the started target.
@@ -110,12 +139,9 @@ copy of the values whose rendered text is the `message` itself. The key is prese
 **only** when the inbound carried one, so a `start_expr` over a form-less inbound
 sees a byte-identical payload, and the default no-expr kwargs stay the fixed
 `{message, sender, our_identity, channel, route, turn}` either way — a route maps the form deliberately or not at all.
-Without a `start_expr` an `agent` target never sees it — it reads the rendered text
-only; an `agent` `start_expr` may map `.form` into the run's kwargs exactly as a tool
-route does. The values
-are bounded as transport (serialized size and nesting) and **never validated against
+The values are bounded as transport (serialized size and nesting) and **never validated against
 the form's schema** — participant-shaped data a tool target checks itself. The record
-publishes the same object as `inbound_form` on both the admin and caller-safe reads.
+publishes the same object as `inbound_form` on both the whole record and the caller-safe read.
 
 The payload also carries a **`params`** object when the inbound entry supplied one —
 a web channel's [link parameters](/plugins/tai42/channel-web#link-parameters) captured
@@ -146,8 +172,8 @@ logged at `WARNING` (naming the door and the bound or key, never a value) and co
 `tai_entry_params_dropped_total{door, unit}` on `GET /metrics`, where `unit` is `set` or
 `value`.
 
-The payload also carries a **`turn`** block on **every** turn — tool and agent targets alike,
-whichever door it entered through:
+The payload also carries a **`turn`** block on **every** turn, whichever door it entered
+through:
 
 ```json
 {
@@ -213,14 +239,13 @@ A mapping fault, a denied or failed dispatch, a wrong-typed result, or a tool tu
 whose run **fails** is a client-safe `error` outcome instead. A failing target raises the
 contract's `RunTerminalFailed` (a run's `error`, `stopped`, or `aborted` terminal arrives
 this way), and `reply_expr` maps only a returned result, so a failure never reaches the
-mapping and goes straight to the [failure reply](#failure-replies): the target's own reply
-when the failure carries one, else the route's error reply. The thread's next turn reads
-that line in [`turn.unseen`](#what-the-target-has-not-seen).
+mapping and goes straight to the [failure reply](#failure-replies), where one is owed. The
+thread's next turn reads the failed turn in [`turn.unseen`](#what-the-target-has-not-seen).
 
 ### What the target has not seen
 
-The target is not the only one that speaks on a thread. A turn that fails sends the
-participant a failure line the target never wrote; a `manual`-mode message is answered by an
+The target is not the only one that speaks on a thread. A participant whose message fails can
+read a failure line the target never wrote; a `manual`-mode message is answered by an
 operator, not the target; a pairing reply or a greeting on its own is the platform's line; a
 message the platform sends outside any turn reaches the participant directly. `turn.unseen`
 hands the target every such exchange at the start of its next turn, so it answers the thread
@@ -233,11 +258,11 @@ the participant actually read rather than only its own last reply:
     {
       "id": "<record message_id>",
       "origin": "client",
-      "target_action": "started",
+      "target_action": "none",
       "target_kind": "agent",
       "target_name": "<the target>",
       "inbound": { "id": "<inbound id>", "kind": "message", "source": "<source>", "text": "<the participant's message>" },
-      "outcome": { "status": "error", "answer": "Sorry, something went wrong handling your message. Please try again.", "parts": null }
+      "outcome": { "status": "error", "answer": "This line is not available right now.", "parts": null }
     },
     {
       "id": "<record message_id>",
@@ -265,12 +290,12 @@ aggregated thread the list spans every route the person writes on.
 | A turn the target completed — answered, or a deliberate silence (a parked turn included) | No: the newest one is where the list starts. |
 | A late reply the target delivered (a parked run resumed) | No: it is the target's own output. The list still starts at the target's newest completed turn, so what the thread gathered while the run was parked — an operator's message, a failed turn's line, a send — is listed. |
 | A turn another target completed (the route moved to another target) | Yes: the participant's message and the reply they read. |
-| A turn whose target failed (`error`) | Yes: the participant's message and the failure line they read. |
+| A turn whose target failed (`error`) | Yes: the participant's message, or the event, and the failure line they read; `answer` is `null` when none was sent. |
 | A turn that ran without the target — a `manual`-mode message, a pairing reply, a greeting-only turn, a turn refused before the target was started | Yes. |
 | A turn that delivered an outcome the target had already settled (`taken`) | Yes: the participant's message was handed to no run. |
 | A message still pending (accepted, its turn never completed) | Yes, as it stands: `status` `null`, and again at every later turn until it settles. |
 | An operator's message | Yes. |
-| A late reply that failed (a parked run that failed when it resumed) | Yes: the failure line. |
+| A late reply that failed (a parked run that failed when it resumed) | Yes: the failure line; `answer` is `null` when none was sent. |
 | A send made outside any turn | Yes. |
 | A send made inside a turn | Only when that turn is itself an entry. |
 | A `merged` or `superseded` message | Only when the turn that took its place is itself an entry. |
@@ -284,9 +309,10 @@ aggregated thread the list spans every route the person writes on.
 | `inbound` | What the participant sent: `{id, kind, source, text}`, plus the optional keys a turn's own payload carries (`form`, `form_tag`, `attachments`, `location`, `reply_to`) when the message carried them, and `event` (`{id, kind, payload}`) on an event turn. `null` on a record with no inbound — an operator's message or a send. |
 | `outcome` | What the participant read: `status` (`answered`, `error`, `silent`, `merged`, `superseded`, or `null` while pending), `answer` (the text), and `parts` (a [rich answer](/concepts/client-conversations#rich-multi-message-answers)'s parts), each `null` when there is none. |
 
-An entry carries only what the caller-safe read of its record publishes: the record's `error`
-— the admin-only internal detail of a failed turn — never enters it, since the target runs as
-the route's key, not as an admin.
+Beside the turn's target and action, and the `id` and `source` of its inbound, an entry
+carries only what the caller-safe read of its record publishes. The record's `error` — the internal detail of a failed turn, which only the
+route's owner reads — never enters it, since the target runs as the route's key, not as its
+owner.
 
 The list is read with a bounded walk of the thread, spending the same scan budget a
 transcript search does. When the budget runs out before the target's own last completed turn —
@@ -295,25 +321,24 @@ reached, and a `WARNING` names the route and the thread; the turn itself runs, a
 completes it is where the next list starts. A read that fails (the store is unreachable) ends
 the turn as a client-safe `error` outcome.
 
-Every target reads the list in `turn.unseen` — through `start_expr` as `.turn.unseen`,
+A `tool` target reads the list in `turn.unseen` — through `start_expr` as `.turn.unseen`,
 through `reply_expr` as `$turn.unseen`, or in the fixed `turn` kwarg. A reply delivered late
 (a parked run resumed out of band) is mapped with the same block, its list read at delivery
 time; that read is for the reply's mapping only: the target is handed what landed while its
-run was parked at its next turn. An **agent that keeps thread memory** — one that implements the contract's
-[`append_thread_messages`](/reference/python-sdk/contract-agent) — also gets the entries in
-that memory: before its run the bridge appends them once, in order, the participant's text as
-a `user` message for each entry whose turn neither started nor resumed the target, and each
-line the participant read as an `assistant` message. A failed turn that started the target adds
-only its `assistant` line, since the agent received the message as its run's input; a `taken`
-turn that delivered the target's own answer adds only its `user` line, since that answer is the
-target's own output. The turn that appends them records which lines it appended
-(`memory_appended`); a later turn appends only what no earlier turn of the same target
-recorded, so a turn that fails, is refused or is cancelled after its catch-up never makes the
-next turn append the same lines again, while the `turn.unseen` list itself still lists them.
-An append that fails ends the turn as a client-safe `error` outcome, never a silent drop, and
-records nothing; the next turn lists the same entries and appends them again. A failure to
-record the appended lines after the append ends the turn the same way, and the next turn
-appends those lines a second time.
+run was parked at its next turn.
+
+An `agent` or `session` target's session is **caught up** with the same read instead, for
+itself (`target_kind` `session`, `target_name` its id) on the thread of the address the message
+came from: right before its turn on a route's message runs, the session is handed with its input,
+oldest first, a `user` line with the participant's text for each entry whose turn did not start
+or resume the session, and an `assistant` line for each text the participant read that the
+session did not write. The session's own replies and asks are its own output, never handed
+back. The message's record names the lines handed under
+`memory_appended`; a later turn of the session is handed only what no earlier handing to it
+named, while `turn.unseen` itself still lists them. A turn the session is not known to have run
+on the message — one stopped before it ran, or one a lost worker left — has that record taken
+back, so the next turn is handed the message and the same lines. An input from any other door
+than a route has no thread and is handed none.
 
 ### Example: a Babelfish flow preset as a tool target
 
@@ -323,8 +348,8 @@ as a named tool (a [preset](/concepts/presets)). A flow preset with no `input_sc
 
 ```bash
 tai conversations create flow-line \
-  --door channel --target-kind tool --target-name my_flow --execution-key svc \
-  --channel twilio --identity whatsapp:+14155238886 \
+  --door channel:twilio --target-kind tool --target-name my_flow --runs-as svc \
+  --identity whatsapp:+14155238886 \
   --start-expr '{flow_graph_kwargs: {message: .message, sender: .sender}}' \
   --reply-expr '.result.answer // null'
 ```
@@ -336,7 +361,7 @@ carries no `answer`.
 Such a tool turn need not answer synchronously: if it raises an async
 `ask`, the turn parks and its resumed reply is delivered back into the
 originating thread later — mapped through the route's `reply_expr` — the same
-deliver-back documented for an agent target. A **step-mode** interrupt is the
+deliver-back an async ask anywhere gets. A **step-mode** interrupt is the
 exception: a conversation turn cannot drive a step-mode run, so its reply would
 never arrive. Rather than silence a pause nothing can resume, the turn diverts to
 the loud `error` outcome, naming the misconfiguration in the recorded detail — route
@@ -415,8 +440,8 @@ Under `deliver: one` the tool payload is unchanged from the default. Under `deli
   this turn, in the same shape.
 
 `message` becomes the turn's **whole** text: the superseded texts then the batch texts, in
-acceptance order, joined with a blank line — so a route with no `start_expr` and an `agent`
-target both see the whole turn with no new seam. A manual-mode turn runs without the target,
+acceptance order, joined with a blank line — so a route with no `start_expr` and a session's
+turn both see the whole turn with no new seam. A manual-mode turn runs without the target,
 so its whole turn reaches the target's next turn as [`turn.unseen`](#what-the-target-has-not-seen)
 entries — one per message, in the order they were accepted. The lead's own
 top-level `form` / `attachments` / `location` / `reply_to` keys stay the lead's. Map `messages` and
@@ -491,20 +516,24 @@ hand-sent message, an event turn's answer) and hands it on as
 `not_found`; an id under which nothing with text was delivered — a `silent`, `merged` or
 `superseded` marker, an answer of media only, a turn not finished yet — reads `no_text`. The
 caller's own submitted text is not what the id quotes. The value must be a UUID4; anything
-else is a `400`.
+else is a `400`. A session's reply, and the late reply of a tool that paused, have ids of another
+form, so neither can be named here.
 
 - `202 {message_id, thread_id}` — accepted; the answer is delivered later by the
-  route's signed callback, or — when the route declares no `callback_url` — read back
-  from `GET /api/conversations/{route_name}/messages/{message_id}`.
+  route's signed callback, or — when the route declares no `callback_url` —
+  [read back](/guides/connect-your-own-system#without-a-callback).
 - `200` with the answer inline — a `wait_seconds` turn that finished in time; a route
   with a callback suppresses it so it never double-fires. A turn that finished **silent**
-  returns `200` with the silent marker inline (`status: "silent"`, no answer text).
+  returns `200` with the silent marker inline (`status: "silent"`, no answer text). On an
+  `agent` or `session` route that is the outcome of every message a session takes: each reply
+  comes under [a `message_id` of its own](/guides/connect-your-own-system#receive-the-callback).
   `wait_seconds` is clamped to `sync_wait_max_seconds`. The inline answer is returned
   **only while the caller is still connected**; a caller that hung up is answered by the
   route's signed callback, or on a poll-only route by the poll door. A hang-up in the
   instant the response is written still reads `delivered` at the poll door.
-- Refusals are loud: `400` bad body, `401` unauthorized, `404` unknown route, `429`
-  address rate cap, `501` no backend, `503` thread queue full.
+- Refusals are loud: `400` bad body, `401` a missing or unknown key, `403` a key whose scopes do
+  not reach the door, `404` unknown route, `429` the caller's [rate cap](#turn-engine-bounds),
+  `501` no backend, `503` thread queue full.
 
 <Note>
 **In-process face.** A run inside the deployment sends to this door with the builtin
@@ -560,8 +589,9 @@ reverse after the person is erased). A deployment with no conversations store lo
 up.
 
 A `tool` target reads the quote under its payload's `reply_to` key, present only when the
-message replied to one; an `agent` target reads it through its `start_expr`. The record
-keeps it as `inbound_reply_to`, which the [read doors](#the-read-doors) serve.
+message replied to one; an `agent` or `session` target's session reads the message alone,
+unless the route's `start_expr` maps the quote into its input.
+The record keeps it as `inbound_reply_to`, which the [read doors](#the-read-doors) serve.
 
 When the reply **answers a pending question**, the asker receives the same `reply_to`
 beside the unchanged answer, resolved in the question's own thread (see [Block or park:
@@ -584,8 +614,8 @@ stored for it.
 On the channels that **ingest bytes**, the bridged turn additionally carries typed
 `attachments`: the platform has fetched the file, verified it, and stored it by reference, and
 each attachment is a **served reference** — a same-origin capability URL
-(`/api/interactions/media/{media_id}`) a tool, an agent's `start_expr`, or the operator
-console can render or download. The parity `media_*` params ride the turn too, filled
+(`/api/interactions/media/{media_id}`) a tool, the session the message is an input of, or
+the operator console can read. The parity `media_*` params ride the turn too, filled
 from the stored file's real size, hash, and type. If the file cannot be received — it is over
 the per-kind cap, its type is not allowed, the byte source could not be fetched, or no storage
 provider is configured — no attachment is minted; the participant is told and the drop is
@@ -670,11 +700,15 @@ conversation's stream, which the chat page shows as its typing bubble.
 
 `POST /api/conversations/{route_name}/events` (authed) delivers a **structured event**
 into an **existing** thread as a turn. An event carries no human text: it runs the
-route's `tool` target through the same per-thread FIFO an inbound message takes — as a
+route's target through the same per-thread FIFO an inbound message takes — as a
 turn, never a detached [tool run](/studio/running-tools) — so it is ordered behind any
-message turn already on the thread. It never mints a thread. On a linked-person thread the
-event turn's payload carries `person_id` and `person_addresses` exactly as a message turn
-does — the existing person is resolved read-only, never provisioned.
+message turn already on the thread. It never mints a thread.
+
+On an `agent` or `session` target the event is an input of the thread's session, as a
+message of the thread is, and the session answers at the thread's address. On a
+linked-person thread the event turn's payload carries `person_id` and `person_addresses`
+exactly as a message turn does — the existing person is resolved read-only, never
+provisioned.
 
 Body (`ConversationEventSubmission`):
 
@@ -709,19 +743,17 @@ Responses:
   the poll door.
 - `202 {message_id, thread_id}` — accepted; the answer is delivered later by the target
   route's door (a channel send, an api route's signed callback, or — when the api route
-  declares no callback — the poll door, `GET /api/conversations/{route_name}/messages/{message_id}`).
+  declares no callback — [read back](/guides/connect-your-own-system#without-a-callback)).
 - `404` — the thread does not exist on the route (an event enters an existing thread, so
   an unknown `(route, address)` or `thread_id` is refused, never opened).
-- `409` — the route's target is an **agent**: an event has no rendered text to hand an
-  agent, so only a `tool` target may run one.
 - `400` — a bad body: the `address`/`thread_id` rule, a blank/over-long
   `event_id`, a malformed `kind`, or an over-bound `payload`.
 - `400` — a `thread_id` naming a linked person's thread whose records are all send records:
   `thread <id> holds no message from the participant to address the event to; submit the event by address`.
   On a linked person's thread the event goes where the person last wrote
   from, and a send record does not count as writing.
-- Also loud: `401` unauthorized, `429` address rate cap, `501` no backend, `503` thread
-  queue full.
+- Also loud: `401` a missing or unknown key, `403` a key whose scopes do not reach the door,
+  `429` the caller's [rate cap](#turn-engine-bounds), `501` no backend, `503` thread queue full.
 
 **Idempotency.** The door is idempotent on `event_id`, per route, in its own key family
 (`conversations:event-dedupe:{route_name}:{event_id}`, held for `inbound_dedupe_ttl_seconds`
@@ -741,15 +773,19 @@ verified to be a member of the route's threads.
 **Delivery** follows the **target** route's door: a channel route's answer is sent to the
 thread's address; an api route's answer is POSTed to the **route's** `callback_url`, signed
 with the route's `callback_secret` — or returned inline on a bounded `wait_seconds`, or
-recorded only when the route has no callback (retrievable through
-`GET /api/conversations/{route_name}/messages/{message_id}`). There is **no** per-request
+recorded only when the route has no callback
+([read back](/guides/connect-your-own-system#without-a-callback)). There is **no** per-request
 callback field: a caller-named sink would make the platform emit a validly signed POST to
 an arbitrary host.
+
+**A failed event turn** delivers the target's own reply when its failure carries one, and
+nothing otherwise: the route's error text answers only what the participant sent
+([failure replies](#failure-replies)).
 
 <Note>
 **In-process face.** A run delivers an event to this door with the builtin
 `send_conversation_event` tool — no HTTP request, no route key. It runs the route's
-**tool** target as the route's execution key, applies the same authorization the HTTP
+target as the route's execution key, applies the same authorization the HTTP
 event door applies, addresses the existing thread by `thread_id` or `address`, and
 returns the accepted receipt; the answer rides the target route's own delivery. Like
 the HTTP door it is idempotent on `event.event_id`.
@@ -767,44 +803,51 @@ route. An authorized writer may address **any** existing thread of the route by
 
 | HTTP | CLI | Scope |
 | --- | --- | --- |
-| `GET /api/conversations/{route_name}/messages/{message_id}` | `tai conversations get-message <route> <id>` | Read grant. |
-| `GET /api/conversations/messages/failed` | `tai conversations failed` | Admin only. |
-| `GET /api/conversations/{route_name}/threads` | `tai conversations threads <route>` | Admin only. |
-| `GET /api/conversations/{route_name}/messages/search?q=` | `tai conversations search <route> --q …` | Admin only. |
-| `GET /api/conversations/{route_name}/transcript?thread_id=` | `tai conversations transcript <route> <thread>` | Read grant. |
+| `GET /api/conversations/{route_name}/messages/{message_id}` | `tai conversations get-message <route> <id>` | The route's owner and sharees; on an API-door route, the principal the record's address names, a linked person's records included. |
+| `GET /api/conversations/messages/failed` | `tai conversations failed` | The routes the caller owns or is shared. |
+| `GET /api/conversations/{route_name}/threads` | `tai conversations threads <route>` | The route's owner and sharees. |
+| `GET /api/conversations/{route_name}/messages/search?q=` | `tai conversations search <route> --q …` | The route's owner and sharees. |
+| `GET /api/conversations/{route_name}/transcript?thread_id=` | `tai conversations transcript <route> <thread>` | The route's owner and sharees; on an API-door route, the thread's own principal. |
 
-The single-record door is a plain authed read gated by the **conversations read
-grant**: a holder reads any record on the route, whichever door it arrived through. An
-admin read returns the full record (including `error`, the turn's internal detail, and the
-delivery bookkeeping such as `pending_receipt`); a non-admin read returns a caller-safe
-projection that withholds `error` and the delivery bookkeeping — the turn ran as the
-**route's** key, not the reader's. A record on another route (or missing) is a `404` — a
-wrong-route or unknown address, never an authorization verdict.
+The single-record door and the transcript are read by the **route's readers**, as the route
+itself is — its owner, and, while the route is enabled, the principals it is shared with whose
+role allows conversations — and, on an API-door route, by the principal the record's address
+names: the caller that posted it, reading what it posted and was answered. The single-record
+door reads the record's own address, so a caller whose address joined a linked person still
+reads its later records there by id; the transcript reads a route-keyed thread's address. Being an
+administrator opens them to nobody else. The route's owner reads the full record (including
+`error`, the turn's internal detail, and the delivery bookkeeping such as `receipts`);
+every other reader reads a caller-safe projection that withholds `error` and the delivery
+bookkeeping — the turn ran as the **route's** key, its owner's. A caller who reads neither the
+route nor the thread gets the route's own `404`, whatever the message id; to a reader, a
+record on another route (or missing) is a `404`.
 
 Every record carries an `origin` — `client` for an inbound message's turn, `operator`
 for a message an operator sent into the thread [by
 hand](#operator-messages-and-control-mode), `send` for a message the platform sent to a
-participant on its own (see [send records](#send-records)) — published in both the admin
-and the caller-safe projections. A turn's record also carries **`target_action`**, in the
-admin read only — what the turn did to the route's target:
+participant on its own (see [send records](#send-records)) — published in both the whole
+record and the caller-safe projection. A turn's record also carries **`target_action`**, in the
+whole record only — what the turn did to the route's target:
 
 | Value | Meaning |
 | --- | --- |
-| `started` | The turn started the target's run with its message, whether or not the run completed. A tool dispatch the tool's own authorization refused counts as started and ends `error`. |
+| `started` | The turn started the target's run with its message, whether or not the run completed, or the session that took the message ran its turn on it. A tool dispatch the tool's own authorization refused counts as started and ends `error`. |
 | `resumed` | The turn's message resumed the target's parked run as its answer. |
 | `taken` | The turn delivered an outcome the target had already settled; the target received nothing of the turn. |
-| `none` | The turn ran without the target: a `manual`-mode turn, a pairing turn, a greeting-only turn, a turn refused or failed before the target was started, a turn shed at intake, a turn that only cancelled. |
-| `null` | A record that is not a turn (an operator's message, a send, the record of a reply delivered after a parked run resumed), a stranded turn the platform failed, or an `agent` turn cancelled by a newer message: what the target did is not known. A `tool` turn cancelled by a newer message records `started` when its tool had been started, `none` when it had not. |
+| `none` | The turn ran without the target: a `manual`-mode turn, a pairing turn, a greeting-only turn, a turn refused or failed before the target was started, a turn shed at intake, a turn that only cancelled. The record of a message a session took (`target_kind` `session`, its reply pending) reads `none` too until the session runs its turn on it, and again once that record is taken back because the session is not known to have run the turn. |
+| `null` | A record that is not a turn (an operator's message, a send, the record of a reply delivered after a parked run resumed), a stranded turn the platform failed, or an `agent` or `session` turn cancelled by a newer message before a session took its message: what the target did is not known. A `tool` turn cancelled by a newer message records `started` when its tool had been started, `none` when it had not. |
 
 It is what tells a `manual`-mode message from a target's deliberate silence, both of which
 end `silent`, and what [`turn.unseen`](#what-the-target-has-not-seen) reads to find the
-target's last completed turn. Three more facts of the turn are in the admin read only:
+target's last completed turn. Three more facts of the turn are in the whole record only:
 
 | Field | Meaning |
 | --- | --- |
-| `target_kind`, `target_name` | The target the turn ran against: the route's target when a turn ran, and the parked turn's target on the record of a reply delivered after a parked run resumed. `null` on a record no turn ran for: a message no turn has run yet, a stranded turn the platform failed, an operator's message, a send, a turn cancelled by a newer message before it ran. |
+| `target_kind`, `target_name` | The target the turn ran against: the route's target when a turn ran, and the parked turn's target on the record of a reply delivered after a parked run resumed. On an `agent` or `session` route the record of a message a session took names that session (`target_kind` `session`, `target_name` its id), and so does every reply and ask of that session. `null` on a record no turn ran for: a message no turn has run yet, a stranded turn the platform failed, an operator's message, a send, a turn cancelled by a newer message before it ran. |
 | `unseen_pending` | The ids of the messages the turn's [`turn.unseen`](#what-the-target-has-not-seen) read listed as still pending; the next turn of the same target lists them again as they stand then. `[]` when the read left nothing pending; `null` on a record that is not a turn (the record of a late reply among them) and when the turn made no read (a `manual`-mode turn, a read that failed). |
-| `memory_appended` | The lines the turn appended to the thread memory of an agent that keeps one: the target whose memory received them (`target_kind`, `target_name`) and, under `lines`, each record's `message_id` mapped to the roles appended for it (`user`, `assistant`). `null` when the turn appended nothing (an agent owed nothing, a turn that did not reach the catch-up, a `tool` target, an agent without thread memory, every record that is not a turn). | A record whose inbound message brought an
+| `memory_appended` | The thread lines the turn handed to the session that took its message: that session (`target_kind`, `target_name`) and, under `lines`, each record's `message_id` mapped to the roles handed for it (`user`, `assistant`). `null` when the turn handed none (a session owed nothing, a turn not handed to a session, a `tool` target, every record that is not a turn). |
+
+A record whose inbound message brought an
 [ask-less form](/concepts/notifications#ask-less-forms) submission also publishes the
 structured object as **`inbound_form`**, in both projections, beside the rendered
 `inbound_text` that stays the message every consumer reads.
@@ -821,32 +864,36 @@ listing carries a nonzero `unreadable` you can act on rather than a silent gap.
 
 **A record whose route was deleted still stands.** A conversation record accepted while its
 route was being removed is kept and delivered, and carries `route_missing: true` in both the
-admin and caller-safe reads. Because its thread indexes were never written, no transcript
+whole record and the caller-safe read. Because its thread indexes were never written, no transcript
 names it — the flag is how you recognise such an orphaned-route record rather than assuming it
 was lost, and the platform logs the orphaned record loudly when it is created. A send record
 that completes or ends while its route is being removed is kept the same way, with
 `route_missing: true`, and no transcript names it.
 
-The failed-delivery listing spans every route and caller, so it is admin-only.
+The failed-delivery listing lists the failed records of the routes the caller reads — its own,
+and the enabled ones shared with it while its role allows conversations — a record of a route it
+owns whole, one of a route shared with it as the caller-safe projection. An administrator who
+owns and is shared no route lists none.
 
 ### The thread listing
 
 `GET /api/conversations/{route_name}/threads` lists the route's threads, **newest
-activity first**, one page at a time. It is **admin-only** — a listing spans every
-caller and every address on the route — and the authorization is decided *before* the
-route is looked up, so a non-admin is refused identically whether the name routes or
-not.
+activity first**, one page at a time. It is read by the **route's readers**, as the route
+itself is: its owner, and, while the route is enabled, the principals it is shared with whose
+role allows conversations. Being an administrator opens it to nobody else. A route out of the
+caller's reach answers the same `404` whether the name routes or not.
 
 | Query | Default | Meaning |
 | --- | --- | --- |
-| `page` | `1` | 1-based page number; at most `1000000`. |
-| `pageSize` | `50` | Items per page. A larger value is **capped to 200**, never refused. |
+| `cursor` | *(none)* | The `next_cursor` a prior page returned; the first page has none. |
+| `page_size` | `50` | Items per page. A larger value is **capped to 200**, never refused. |
 | `status` | *(none)* | Keep only threads whose newest record's `delivery_status` is this one. |
 | `address` | *(none)* | Keep only threads whose id client-address suffix **contains** this substring. |
 
-The answer is `{items, total, page, page_size, next_page, truncated}`, where `total` counts
-the route's indexed threads (or, under a filter, the matches the scan found), `next_page` is
-`null` on the last page, and `truncated` is described below. Each item carries:
+The answer is `{items, total, page_size, next_cursor, truncated}`, where `total` counts
+the route's indexed threads (or, under a filter, the matches the scan found), `next_cursor` is
+the opaque value that reads the next page (`null` on the last page), and `truncated` is
+described below. Each item carries:
 
 | Field | Meaning |
 | --- | --- |
@@ -875,28 +922,31 @@ never scans and is never truncated. `truncated` is always present, so a client r
 every page rather than inferring completeness.
 </Note>
 
-Refusals: `400` a non-integer, sub-1, or too-large window, or an unknown `status`; `401`
-unauthorized; `403` a non-admin caller; `404` an unknown route; `501` no conversations
-backend.
+Refusals: `400` a `cursor` no page returned or an unknown `status`; `422 invalid query
+parameters` a non-integer or sub-1 `page_size`, naming it under `fields`; `401` unauthorized;
+`404` a route unknown or out of the caller's reach; `409` a disabled route read by a sharee;
+`501` no conversations backend.
 
 ### Searching a route's messages
 
 `GET /api/conversations/{route_name}/messages/search?q=…`
 (`tai conversations search <route> --q …`) returns every record on the route whose inbound
 text or answer **contains** `q`, across all its threads, newest-active thread first. It is
-**admin-only** (it spans every caller on the route) and each item is the **whole record** —
-the same shape the transcript serves an admin. `q` is REQUIRED and non-blank.
+read by the route's readers, as the thread listing is; each item is the record as the
+transcript serves it — the **whole record** to the route's owner, the caller-safe projection
+to a sharee. `q` is REQUIRED and non-blank.
 
 | Query | Default | Meaning |
 | --- | --- | --- |
 | `q` | *(required)* | The text to search the route's records for. |
-| `page` / `pageSize` | `1` / `50` | The same window as the listing; `pageSize` caps at 200. |
+| `cursor` / `page_size` | *(none)* / `50` | The same window as the listing; `page_size` caps at 200. |
 
-The answer is `{items, total, page, page_size, next_page, truncated}`. There is no per-route
+The answer is `{items, total, page_size, next_cursor, truncated}`. There is no per-route
 record index, so the search is a bounded nested scan (the route's threads, then each thread's
 records); a page that spends its budget answers `truncated: true`. Refusals: a blank/absent
-`q` or a malformed window is `400`; a non-admin is `403`; an unknown route is `404`; no
-backend is `501`.
+`q` or a non-integer or sub-1 `page_size` is `422 invalid query parameters`, naming it under
+`fields`; a `cursor` no page returned is `400`; a route unknown or out of the caller's reach is
+`404`; a disabled route read by a sharee is `409`; no backend is `501`.
 
 ### The transcript
 
@@ -908,12 +958,12 @@ and a query value is decoded exactly once whatever it holds.
 | Query | Default | Meaning |
 | --- | --- | --- |
 | `thread_id` | *(required)* | The thread to read, spelled as the listing returned it. |
-| `page` / `pageSize` | `1` / `50` | The same window as the listing; `pageSize` caps at 200. |
-| `order` | `asc` | `asc` reads oldest first; `desc` reads newest first, so page 1 always holds the latest — the order a live tail wants. |
+| `cursor` / `page_size` | *(none)* / `50` | The same window as the listing; `page_size` caps at 200. |
+| `order` | `asc` | `asc` reads oldest first; `desc` reads newest first, so the first page always holds the latest — the order a live tail wants. |
 | `q` | *(none)* | Keep only records whose inbound text or answer **contains** this substring. |
 
-The answer is `{items, total, page, page_size, next_page, order, truncated}`, its items the
-same answer records the single-record door serves — whole records for an admin, the
+The answer is `{items, total, page_size, next_cursor, order, truncated}`, its items the
+same answer records the single-record door serves — whole records for the route's owner, the
 caller-safe projection otherwise.
 
 <Note>
@@ -924,15 +974,16 @@ reads as an **empty page**, never a `404` — the unknown-thread `404` below is 
 thread the index does not hold at all.
 </Note>
 
-The transcript is a plain authed read gated by the **conversations read grant** — a
-holder reads any thread on the route, whichever door its messages arrived through: an
-API-door thread, a linked person's `bridge:@person:{person_id}` thread, or a channel
-thread alike. Only the two listings stay admin-only (each spans every caller and
-address on the route); a single thread read does not.
+The transcript is read by the route's readers, whichever door its messages arrived through,
+and an API-door thread also by the principal its id names. A linked person's
+`bridge:@person:{person_id}` thread and a channel thread name no principal, so the route's
+readers alone read them; a person thread's transcript spans the person's routes the caller
+reads, the named route among them.
 
-A `404` here is an **addressing** verdict, never an authorization one: an unknown
-thread, an expired one, or a `route_name` that does not route at all. A blank
-`thread_id`, an unknown `order`, or a malformed window is `400`; a caller without the
+A `404` here is an unknown or expired thread, or the route's own `404` for a route out of
+the caller's reach, the same whether the name routes or not. A missing or blank
+`thread_id`, an unknown `order`, or a non-integer or sub-1 `page_size` is `422 invalid query
+parameters`, naming it under `fields`; a `cursor` no page returned is `400`; a caller without the
 read grant is `403`; no backend is `501`.
 
 <Note>
@@ -954,10 +1005,13 @@ out and is not recorded.
 | Field | Meaning |
 | --- | --- |
 | `sent_by` | The path the send took: `notify` (every `notify_user` door alike, whoever called it), `ask`, `notice` (a platform notice) or `channel` (a message a channel plugin sent on its own). |
-| `turn_message_id` | The `message_id` of the turn this message answers. On a send, the turn the send was made in, set only when the send went to that turn's own participant; it is what marks a send made inside a turn. The record of a reply delivered after a parked run resumed carries it too, naming the turn that parked (`null` when the run was bound to no turn). `null` on a send outside a turn and on an operator's message. |
-| `ask` | On an ask: `interaction_id`, `answer_format`, `sensitive`, `attempts` and `timed_out_attempts`. The caller-safe projection keeps `sensitive` only. |
+| `turn_message_id` | The `message_id` of the turn this message answers. On a send, the turn the send was made in, set only when the send went to that turn's own participant; it is what marks a send made inside a turn. The record of a reply delivered after a parked run resumed carries it too, naming the turn that parked (`null` when the run was bound to no turn). So does a session's reply, naming the message or the event it answers. `null` on a send outside a turn, on an operator's message, on a session's reply that answers no message or sends nothing (its `reply_expr` gave `null`), and on the platform's own line for a message a session took and then failed on or dropped. |
+| `ask` | On an ask: `interaction_id`, `answer_format`, `sensitive`, `attempts` and `timed_out_attempts`. `attempts` and `timed_out_attempts` are written when the send ends, and are `null` until then and on a question whose send was cut off before its end was written: how many attempts ran is not known. The caller-safe projection keeps `sensitive` only. |
 | `ask_reply` | The participant's reply over the channel: `answer`, `answered_at`, `medium_message_id` and `reply_to` (the message the reply [quoted](#replies-to-an-earlier-message), or `null`). The caller-safe projection keeps `answer` and `reply_to`. |
-| `sends` | Admin only: one entry per part sent, `{part, chars, provider_message_ids}`. |
+| `sends` | The whole record only: one entry per part sent, `{part, chars, provider_message_ids}`. |
+
+A send record's own `attempts` is always `null`: of the sends, the platform counts the
+attempts of an ask only, in `ask.attempts`.
 
 A send lands in the thread an inbound message from the same participant would use, and may
 start it; a later message from them continues it. A completed send is placed by the address
@@ -976,14 +1030,14 @@ Message search (`q`) also matches the text of an `ask_reply` answer.
 
 A participant record carries `inbound_reply_to`: the message it
 [quoted](#replies-to-an-earlier-message) as `{message_id, status, text}`, or `null`. Both
-the admin and the caller-safe view serve it. Operator, send and event records never carry
+the whole record and the caller-safe view serve it. Operator, send and event records never carry
 one.
 
 ## Forgetting a thread
 
 `DELETE /api/conversations/{route_name}/thread?thread_id=…`
 (`tai conversations delete-thread <route> <thread>`) **forgets** one thread
-outright — its agent checkpoint, its answer records, its thread indexes, the delivery
+outright — the checkpoint of the thread a tool target's turns run in, its answer records, its thread indexes, the delivery
 receipts kept for the messages its answers sent, and the thread's
 [declared-state](/concepts/states) records — so a later message on the same
 address starts a memory the deleted turns never touched. It is a **complete forget**:
@@ -991,6 +1045,47 @@ the transcript and the conversation's own declared-state memory both go, not jus
 transcript. A linked person's aggregated `bridge:@person:{person_id}` thread is
 forgotten across every route index it spans, including a route one of the person's
 addresses was later unlinked from and a route a send to the person used.
+
+**On an agent target the delete closes the session.** On each route the thread spans whose
+`agent` target opened a session for the thread's address, the delete is first the close of
+that session through the one close operation, its workspace removed with it. The
+close is the session owner's act: every other caller — a sharee of the route, the route's
+new owner after a transfer — is answered
+`404 session <id> is not yours or does not exist`. While a turn runs or waits, or background
+work is open, the close is refused `409` with the code `close_refused` unless the query sets
+`force=true`. Every such session is checked before any is closed: nothing is closed or
+forgotten where one close is refused. The session holds that thread's memory, so no
+checkpoint is deleted for it.
+
+A session's turn on the thread's message holds the thread's FIFO until the turn ends, so the
+delete answers a refused close before it waits for anything:
+
+1. It checks every such session, and answers the `404` or the `409` at once. With
+   `force=true` it closes them here, which ends their turns.
+2. It takes the thread's FIFO.
+3. It checks and closes the sessions again, for one a newer message opened or started
+   meanwhile. Without `force` this is where they are closed.
+4. It forgets the thread.
+
+Step 2 waits up to `sync_door_wait_seconds`, then answers a retriable `503` with
+nothing of the thread forgotten. A session the delete already closed stays closed, and a
+retry finishes the delete.
+
+The delete does not wait for a reply a session still owes the thread's address: the line of a
+turn `force` stopped or that failed, the line of a message the session dropped, or a reply of
+a turn its engine opened. That reply is sent after the turn's end, as every reply is.
+
+The reply's record belongs to the address's conversation from then on: it lands in the thread
+the address uses at that moment, holds nothing of what was forgotten, and goes with a later
+delete of that thread.
+
+A reply owed to a linked person goes where the person last wrote from on the route;
+once the delete has cleared those records and the person has not written there again, there is
+no such address, so nothing is sent and an ERROR is logged.
+
+On a `session` target the delete closes nothing, `force` changing nothing: it waits for that
+session's turn on the thread's message, forgets the address's records, and the session stays
+open.
 
 The thread id rides the **query string**, exactly as the transcript door takes it: an
 API-door id carries a percent-encoded principal that no path spelling round-trips.
@@ -1006,14 +1101,17 @@ record's message-refs, outbound receipt index entries and ask index entry are re
 the same step as the record, so a later quote of one of its messages resolves to nothing,
 and a delivery receipt for one of them reaches only the run trace. A reply over the channel
 to a question of the forgotten thread is not recorded (a WARNING is logged when the forget
-lands while the reply is being written). A send still going out when the thread is
-forgotten is forgotten with it when it ends in that thread: the message may still reach
-the participant, but no record of it is kept, the thread is not re-created, and a WARNING
-names the record. A send whose medium answer places it in another thread (a handle
-resolved to a numeric chat id) is recorded in that thread. A quote's text lives only on the
-records this deletes, so it is forgotten with them. A parked ask in the forgotten thread is
-withdrawn before any record is deleted, so no continuation runs with a quote; a synchronous
-ask still waiting reads `not_found` for a quote into the forgotten thread.
+lands while the reply is being written).
+
+A send still going out when the thread is forgotten is forgotten with it when it ends in that
+thread: the message may still reach the participant, but no record of it is kept, the
+thread is not re-created, and a WARNING names the record. A send whose medium answer places it
+in another thread (a handle resolved to a numeric chat id) is recorded in that thread.
+
+A quote's text lives only on the records this deletes, so it is forgotten with them. A parked
+ask in the forgotten thread is withdrawn before any record is deleted, so no continuation runs
+with a quote; a synchronous ask still waiting reads `not_found` for a quote into the forgotten
+thread.
 
 Authority is the door's **write** action — the **same conversations write grant that
 creates a route** deletes routes and forgets threads, never a per-thread owner check.
@@ -1034,8 +1132,10 @@ the route's `bridge:{route_name}:` prefix is a `400` (it names another route) �
 one guard stopping a delete on one route from wiping another's memory; a
 `bridge:@person:` thread whose person is unknown, or whose `route_name` is not one of
 that person's routes, is a `404`; a turn in flight on the thread is a `409` (retry
-once it drains); a blank `thread_id` or invalid `route_name` is a `400`; no backend
-is `501`.
+once it drains); an invalid `route_name` is a `400`; a missing or blank `thread_id`, or a
+`force` that reads as no boolean, is `422 invalid query parameters`, naming it under `fields`; no backend
+is `501`. A full queue on the thread, or a thread still busy after `sync_door_wait_seconds`
+behind a running turn or a newer message, is a retriable `503`.
 
 ## Forgetting a person
 
@@ -1043,7 +1143,9 @@ is `501`.
 (`tai conversations delete-person <person_id>`) **erases a linked person ENTIRELY** — every
 store scoped to that identity:
 
-- its aggregated `bridge:@person:{person_id}` thread — the agent checkpoint, and across
+- its aggregated `bridge:@person:{person_id}` thread — where a route targets an agent, the
+  current session of each of the person's threads there, closed first; the checkpoint of a
+  tool target's thread; and across
   **every route the person wrote under** (including a route one of its addresses was later
   unlinked from, and a route a send to the person used) its answer records, per-thread transcript indexes,
   route-thread index memberships and per-thread mode override (the [thread-forget
@@ -1063,6 +1165,14 @@ store scoped to that identity:
   absorbs the other; a chain of links is followed to its end): each absorbed person's own
   `bridge:@person:{id}` thread on every route it wrote under, with its checkpoint, records
   and indexes, and its `person`-subject declared state, cleared before the person row goes.
+
+**The erase closes sessions without force.** Before it waits for any thread, it checks the
+sessions of every thread it clears: `404 session <id> is not yours or does not exist` where
+the caller does not own one, and a `409` naming the session while its turn runs or waits or
+background work is open. The erase takes no `force`: stop the session's turn, or close the
+session with force, then retry the erase. Each thread's sessions are checked again and closed
+once the erase holds that thread. On a `session` target it closes nothing: it waits for that
+session's turn on the thread's message.
 
 **A thread another person also wrote in is left to them**: a chat someone else wrote in
 before the link, or continued after it (an address unlinked from the person and written on
@@ -1122,7 +1232,8 @@ removed then.
 
 Refusals: a turn in flight on the aggregated thread is a `409` (re-checked under the
 per-thread FIFO before any teardown, so an admitted turn cannot re-create memory behind the
-erase; a full queue is the retriable `503`); an id a `/link` absorbed into another person is
+erase); a session that cannot be closed is the `404` or the `409` above;
+a full queue and a thread still busy after `sync_door_wait_seconds` are each a retriable `503`; an id a `/link` absorbed into another person is
 a `409` naming the person it was absorbed into, in its message and in
 `absorbed_into_person_id` — that person's erase is the one that clears it, and it removes
 that person too; the refusal touches nothing; a blank `person_id` is a `400`; no backend is
@@ -1180,7 +1291,7 @@ must be on the named route (`404` otherwise).
 | HTTP | CLI | Grant |
 | --- | --- | --- |
 | `POST /api/conversations/{route_name}/thread/messages` | `tai conversations send <route> <thread> --text …` | **Write**. |
-| `GET /api/conversations/{route_name}/thread/mode?thread_id=` | `tai conversations mode-get <route> <thread>` | **Read**. |
+| `GET /api/conversations/{route_name}/thread/mode?thread_id=` | `tai conversations mode-get <route> <thread>` | **Read**, by the route's owner and sharees. |
 | `PUT /api/conversations/{route_name}/thread/mode` | `tai conversations mode-set <route> <thread> <mode>` | **Write**. |
 
 The two write doors share the **same write grant that creates a route**, deletes
@@ -1189,7 +1300,7 @@ routes, and forgets threads — no per-thread owner check.
 ### Control mode
 
 A thread runs in one of two control modes. **`agent`** (the route default) runs the
-target turn — the agent run or the tool dispatch — on each inbound message. **`manual`**
+target turn — the session's turn or the tool dispatch — on each inbound message. **`manual`**
 **suppresses** the target turn so an operator answers by hand; the platform's own
 control turns (pairing, the first-contact greeting) still run. The mode in force for a
 thread is its per-thread override when one is set, else the route default: the route's
@@ -1212,15 +1323,17 @@ and leads that turn's reply, on every door.
 A turn that runs without the target records `target_action: "none"`, and the target is told of
 it at its next turn: the suppressed inbound, and any line the participant read in its place,
 reach the first turn the target runs as [`turn.unseen`](#what-the-target-has-not-seen)
-entries, in order — the same for a `tool` target and an agent. An agent that keeps thread
-memory also gets them appended to that memory before that run, so it reads them as prior
-context, each exchange once: the turn that appends them marks its record so no later turn
-appends them again. An [operator send](#operator-send) reaches the target the same way.
+entries, in order — the same for a `tool` target and an agent. An `agent` or `session`
+target's session is [caught up](#what-the-target-has-not-seen) with them before that turn, each
+exchange once: the turn that hands them marks its record so no later turn hands them again. An
+[operator send](#operator-send) reaches the target the same way.
 
 **Read** — `GET …/thread/mode?thread_id=` returns `{mode, source}`: `source` is
 `thread` when a per-thread override is set, `route` when the answer is the route's
 `initial_mode` default. The thread id rides the query string, as the transcript door
-takes it.
+takes it. It is read by the **route's readers**, as the thread listing is: a route out of the
+caller's reach answers the same `404` whether the name routes or not, and a sharee reading a
+disabled route a `409`.
 
 **Set** — `PUT …/thread/mode` takes `{thread_id, mode}` (`mode` one of `agent`/`manual`)
 and returns `{route_name, thread_id, mode, source}` with `source` always `thread` — a
@@ -1266,9 +1379,8 @@ The record is `origin: "operator"`: it carries the text as its `answer`, an empt
 `inbound_text`, never an `inbound_form` (an operator answers, it does not submit),
 and names the sending operator in `caller_principal`. The send writes that record and
 nothing else: the target reads the message at its next turn as a
-[`turn.unseen`](#what-the-target-has-not-seen) entry, and an agent that keeps thread memory
-gets it appended to that memory as an `assistant` message before that run, once, whatever
-that run's ending. The write runs
+[`turn.unseen`](#what-the-target-has-not-seen) entry, and an `agent` or `session` target's
+session is handed it as an `assistant` line before its next turn on the thread, once. The write runs
 under the thread's **per-thread FIFO** — the same lock in-flight turns take — so the send
 waits behind an in-flight turn on that thread and never interleaves its writes; a full queue
 is a loud, retriable `503`.
@@ -1289,40 +1401,74 @@ must be attributable, so access control must be enabled and the caller bound.
 ## The delivery lifecycle
 
 An answer record moves through `accepted` → `pending_delivery` → `provisional` →
-`delivered`, or ends `failed` (undelivered past the attempt budget, or reported
-failed by the provider), `shed` (refused by the address rate cap; no turn ran), or
-`silent` (nothing sent back for the inbound: a **channel** `tool` turn whose mapped
-reply was `null`/blank, or an ordinary inbound on a `manual`-mode thread whose suppressed
-target turn produced no reply). An **api** turn that resolves silent does **not** end
-`silent`: it rides the delivery pipeline like any answer and ends `delivered`, its
-callback carrying `status: "silent"`. A message handed to another turn under an
+`delivered`, or ends `failed` (undelivered past the attempt budget, or a message of it
+reported failed by the provider), `shed` (refused by the address rate cap; no turn ran), or
+`silent` (a **channel** record that sends nothing back for the inbound).
+
+A `silent` record's `answer_status` tells a failure from the rest:
+
+- `null` — nothing failed: a `tool` turn that started nothing or gave no reply (`null` or
+  blank), a session's reply whose `reply_expr` gave `null`, an ordinary
+  inbound on a `manual`-mode thread whose suppressed target turn produced no reply, or a turn
+  whose reply is a later record's (a session took the message, or the tool's run parked).
+- `error` — the turn failed and the participant is sent nothing
+  ([failure replies](#failure-replies)); the detail is in `error`.
+
+An **api** turn that sends no text does **not** end `silent`: it rides the delivery
+pipeline like any answer and ends `delivered`, its callback carrying `status: "silent"`, or
+`status: "error"` with no `answer` for a failure that sends no line.
+
+A message handed to another turn under an
 [overlap policy](#overlapping-messages) ends `merged` (its text carried into the named turn) or
 `superseded` (dropped in favour of one) — both answerless terminal outcomes naming that turn in
 `successor_id`, and on the **api** door delivered as a marker exactly as `silent` is. Only the
 terminal states (`delivered`, `failed`, `shed`, `silent`, `merged`, `superseded`) carry the
 retention TTL.
-Delivery is retried with exponential backoff; a provisional record awaits an
-out-of-band receipt until `delivery_grace_seconds` elapses. A restart re-drives
-every unfinished record, delivering exactly once (no double callback). A turn stranded at
-intake (its intake lease lapsed) is failed in place and the participant reads its failure
-line; the next turn's [`turn.unseen`](#what-the-target-has-not-seen) lists that line even
-though the message is older than that turn's last completed turn.
 
-A **send record** has its own path. It is written `sending` before the message goes out,
-then moves to `provisional` when the medium accepts it (and on to `delivered` by a
-receipt or the grace period, as an answer does), `failed` when the send raised, or
-`outcome_unknown` when nobody can tell whether the message went out: the send passed its
-bound, it was cancelled while the medium call was in flight, an ask attempt timed out and
-no later one succeeded, or the process stopped after the `sending` write. A send record is
-**never re-sent**: an `outcome_unknown` record keeps its `error`, a WARNING names it (the
-texts are in [Send outcomes and delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)),
-and a send that passed its bound raises a non-retryable error, so no caller retry sends it
-twice. A `sending` row the process left behind is settled to `outcome_unknown` by the sweep
-or the boot redrive once its settle deadline passes. An ask whose attempt timed out before a
-later attempt succeeded completes from the later attempt, with `ask.timed_out_attempts`
-naming the earlier ones and a WARNING that the participant may have received the question
-more than once. A reply over the channel moves an ask's record to `delivered`, whatever its
-delivery state was. `sends` holds one entry per part the medium accepted.
+Delivery is retried with exponential backoff; a provisional record awaits the
+out-of-band receipts of its messages until `delivery_grace_seconds` elapses.
+
+On an `api` route the retries wait in the call that made the first attempt. A tool target's
+delivery is detached from its turn, so its thread goes on. A session's turn lasts until its reply
+is delivered or its attempts are spent.
+
+A restart re-drives the records a stopped process left unfinished, delivering exactly once
+(no double callback). A reply written less than `delivery_claim_lease_seconds` ago is left to the worker that wrote
+it; where that worker died, a later sweep sends it.
+
+A turn stranded at intake (its intake lease lapsed) is failed in place, unless a session had
+already taken its message: the session then answers it. A participant who sent a failed one reads
+its failure line; the next turn's [`turn.unseen`](#what-the-target-has-not-seen) lists the failed
+turn even though it is older than the target's last completed turn.
+
+A **send record** has its own path. It is written `sending` before the message goes out, then
+moves to one of:
+
+- `provisional` when the medium accepts it, and on to `delivered` once every message it sent is
+  reported delivered, or by the grace period, as an answer does;
+- `failed` when the send raised, or when any message it sent is reported failed;
+- `outcome_unknown` when nobody can tell whether the message went out.
+
+A send ends `outcome_unknown` when:
+
+- the send passed its bound;
+- it was cancelled while the medium call was in flight;
+- an ask attempt timed out and no later one succeeded;
+- the process stopped after the `sending` write. The sweep or the boot redrive settles the
+  `sending` row left behind once its settle deadline passes.
+
+A send record is **never re-sent**. An `outcome_unknown` record keeps its `error`, and a WARNING
+names it (the texts are in
+[Send outcomes and delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)). A
+send that passed its bound raises a non-retryable error, so no caller retry sends it twice.
+
+An ask whose attempt timed out before a later attempt succeeded completes from the later
+attempt. Its `ask.timed_out_attempts` names the earlier ones, and a WARNING says that the
+participant may have received the question more than once.
+
+A reply over the channel moves an ask's record to `delivered`, whatever its delivery state was.
+
+`sends` holds one entry per part the medium accepted.
 
 The write comes first: a send whose `sending` write fails is not made, and the store error
 is raised (a platform notice logs it at ERROR instead). A send the medium accepted whose
@@ -1333,59 +1479,106 @@ caller, never raised, so it is not sent twice; its row is later settled as
 **Each outcome fires a platform event.** Every write that lands a recorded outgoing message —
 an answer, an operator's message or a send — in `provisional` or a terminal status fires the
 [`conversations_delivery_status_changed`](/concepts/hooks#platform-events) platform event, once
-per landing write; the steps on the way (`accepted`, `pending_delivery`, `sending`) fire
-nothing. A hook on that topic acts on the outcome: its payload names the message, where it
-sits, the turn it answers (`turn_message_id`) and the `status` it landed in. A message that
-goes out unrecorded fires nothing. Before firing the event, the landing of a turn's reply also
-settles the turn's [state writes held for the reply's outcome](/concepts/states#a-write-on-the-replys-outcome):
-it releases them on its first announced status, parks them when the turn parked with its reply
-still pending, and finishes them unmade when the turn landed without its reply (an `error`
-answer, `merged`, `superseded`). A send record settles nothing. A reply record that enters
-`pending_delivery` first re-arms what its turn left parked, so the writes wait on that reply.
+per landing write. The steps on the way (`accepted`, `pending_delivery`, `sending`) fire
+nothing, and neither does a message that goes out unrecorded.
 
-**A receipt that arrives before the send finishes is held, not lost.** A channel can deliver a
-delivery receipt (a status callback) for an outbound message before the platform has finished
-recording that send. When it does, the receipt is **parked** on the record — the callback is
-acknowledged normally, so the provider does not redeliver in a loop — and applied the moment
-the send completes, moving the record straight to its `delivered` or `failed` outcome. If the
-send itself reaches a failure terminal first, the sender's verdict wins and the parked receipt
-is dropped with a logged warning. An in-flight record holding a receipt shows it in the admin
-record view under `pending_receipt`.
+A hook on that topic acts on the outcome: its payload names the message, where it sits, the turn
+it answers (`turn_message_id`) and the `status` it landed in.
+
+Before firing the event, the landing of a turn's reply also settles the turn's
+[state writes held for the reply's outcome](/concepts/states#a-write-on-the-replys-outcome):
+
+- it releases them on the reply's first announced status;
+- it parks them when the turn parked with its reply still pending;
+- it finishes them unmade when the turn landed without its reply (an `error` answer, `merged`,
+  `superseded`).
+
+A reply record that enters `pending_delivery` first re-arms what its turn left parked, so the
+writes wait on that reply. A send record settles nothing.
+
+**A record keeps the receipt of each message it sent.** Together they decide its outcome:
+
+- `failed` as soon as any message is reported failed;
+- `delivered` once every message is reported delivered;
+- `provisional` until then, or until the grace period confirms it `delivered`.
+
+A channel can deliver a delivery receipt (a status callback) for an outbound message before the
+platform has finished recording that send. The receipt is then kept on the record, and the
+callback is acknowledged normally, so the provider does not redeliver in a loop.
+
+Such a receipt counts toward the outcome when the send completes. If the send itself reaches a
+failure terminal first, the sender's verdict stands and the receipts stay on the record.
+
+The first report of a message stands. The same report again changes nothing; a different one is
+logged as a conflict.
+
+Only the messages in the record's `sends` count. A worker that lost its delivery lease may still
+have sent a message, which `sends` does not name: its receipt is kept under `receipts` and decides
+nothing.
+
+The whole record, the route owner's read, shows the receipts under `receipts`: each provider message id
+with `delivered` or `failed`.
 
 **Sends to one participant go out in the order they were sent.** On a channel that confirms
 delivery by receipt (WhatsApp and Twilio), a send that returns has only been accepted for later
 delivery, and the medium may place two accepted messages in either order. So the platform holds
 each send until the previous message to the same participant — the same channel, route identity
-and client address — is reported delivered. The hold applies between the parts of one answer
-and between one record and the next to that participant: an answer, a `notify_user` send, a
-question, or a platform notice, with or without a route. A `delivered` receipt (or `read`, which
-implies delivery) releases the next send at once. The hold is bounded by
-`delivery_receipt_wait_seconds`: when no receipt arrives in time, the next send goes out anyway
-and one WARNING names the message that was never confirmed (the text is in [Send outcomes and
-delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)). A `failed` receipt
-for an earlier part of the same answer stops the answer: the later parts are not sent, the
-record ends `failed`, and the participant gets the could-not-deliver notice described below. A
-receipt that arrives while the answer is still being sent is kept for the answer's retention, so a
-worker that resumes the send after the delivery claim lapsed (a process outage) sees the same
-`failed` receipt and stops the answer the same way. A
-`failed` receipt for a message another record sent is that record's failure: it is logged at
-INFO and the next send goes out. A channel that sends one notification as several messages
-(WhatsApp sends a body, a location and a media file as separate messages) holds between them in
-the same way, and a `failed` receipt there fails the notification. Such a hold inside one
-notification does not spend `delivery_send_timeout_seconds` and keeps the delivery claim (or the
-send record) covering the send refreshed. The order follows the address
-each sender used: one person reached under two different address forms is two sequences, each
-ordered on its own. Channels that place a message in the participant's view when the send
-returns (Telegram, Slack, web) hold nothing, and neither does a deployment without a
-conversations store.
+and client address — is reported delivered.
+
+The hold applies between the parts of one answer and between one record and the next to that
+participant: an answer, a `notify_user` send, a question, or a platform notice, with or without
+a route.
+
+A `delivered` receipt (or `read`, which implies delivery) releases the next send at once. The
+hold is bounded by `delivery_receipt_wait_seconds`: when no receipt arrives in time, the next
+send goes out anyway and one WARNING names the message that was never confirmed (the text is in
+[Send outcomes and delivery receipts](/operate/observe#send-outcomes-and-delivery-receipts)).
+
+A `failed` receipt for any message of the answer, the last one included, ends the record
+`failed`. The could-not-deliver notice described below goes out where one is due, once and never
+between two messages of the answer. What is still sent depends on when the receipt arrives:
+
+- **While the answer's next message waits for it** — the answer stops: the rest is not sent, and
+  the notice follows.
+- **Later, while the answer is still going out** — the notice follows the last message sent. The
+  rest of the answer still goes out.
+- **After the whole answer is out** — the notice goes out at once.
+
+A receipt for a record already settled — `failed`, or `delivered` by its receipts or the grace
+period — changes nothing and sends nothing. One that contradicts the settled outcome is logged as
+a conflict; one that agrees with it, such as a second `failed` receipt, is not.
+
+A `failed` receipt for a message another record sent is that record's failure: it is logged at
+INFO and the next send goes out.
+
+A receipt is kept for the answer's retention whenever it arrives, even before the send of its
+message has returned. A worker that resumes the send after the delivery claim lapsed (a process
+outage) therefore sees the same `failed` receipt and stops the answer the same way.
+
+A channel that sends one notification as several messages (WhatsApp sends a body, a location and
+a media file as separate messages) holds between them in the same way, and a `failed` receipt
+there fails the notification. Such a hold inside one notification does not spend
+`delivery_send_timeout_seconds` and keeps the delivery claim (or the send record) covering the
+send refreshed.
+
+The order follows the address each sender used: one person reached under two different address
+forms is two sequences, each ordered on its own.
+
+Channels that place a message in the participant's view when the send returns (Telegram, Slack,
+web) hold nothing, and neither does a deployment without a conversations store.
 
 When a reachable channel terminally refuses a turn's reply — an answer over the
 channel's cap, an unrenderable part, a permanent input refusal, or a non-retryable
-send rejection — the record stays `failed` and the participant is sent the platform's
-fixed could-not-deliver notice (the route's `reply_texts.error` when set, else
-the built-in default); a transport exhaustion — retryable failures that spend
-every attempt — stays `failed` with no such notice, the failed-delivery listing being
-the only signal.
+send rejection — or reports a message of it `failed` by receipt, the record stays
+`failed` and the participant is sent the platform's fixed could-not-deliver notice once
+(the route's `reply_texts.error` when set, else the built-in default).
+
+A transport fault — a retryable send failure, or every attempt spent — ends the record `failed`
+with no such notice, the failed-delivery listing being the only signal. Where the channel had
+already reported a message of the reply `failed` by receipt, the notice goes out all the same, once.
+
+The notice is due only for the reply to something the participant sent. An operator's message,
+the reply to an event turn and the reply of a session turn the participant did not open get none.
 
 A pending or provisional delivery row that can never be parsed is moved to the terminal
 `failed` state — it stops being retried on every sweep and appears on the failed-delivery
@@ -1403,15 +1596,27 @@ failure text is fixed and client-safe; a target that fails may supply a reply of
 and the platform sends that reply exactly as the target wrote it.
 
 - **Turn error** — when a turn fails, the participant reads the first of:
-  1. the **target's reply**, when its failure carries one;
-  2. the route's own `reply_texts.error` (set with `--reply-error`);
-  3. the built-in default `"Sorry, something went wrong handling your message. Please
-     try again."`
+  1. the **target's reply**, when its failure carries one, whoever sent the turn;
+  2. on a turn the participant sent, the route's own `reply_texts.error` (set with
+     `--reply-error`);
+  3. on a turn the participant sent, the built-in default `"Sorry, something went wrong
+     handling your message. Please try again."`
 
-  On a live turn the internal detail is kept in the record's `error` field, for the
-  admin read door only. A failure delivered when a parked run resumes keeps no `error`
-  detail on its record. The thread's next turn reads the line the participant read — never
-  the detail — in [`turn.unseen`](#what-the-target-has-not-seen).
+  A message refused for the state of its session, its route or its route's key reads the
+  `unavailable` text in place of 2 and 3, and one whose content the session cannot take reads
+  `rejected_unsupported_type` ([the route's reply texts](#the-routes-reply-texts)). When a
+  session's turn sends no line: [when a turn
+  fails](/concepts/client-conversations#when-a-turn-fails).
+
+  When an [event turn](#the-event-door) sends nothing, the failure is logged at ERROR, or is in
+  the session's log once a session has taken the event. A session's reply that cannot be built
+  and sends no line is logged at ERROR too. How the record and its callback read:
+  [the delivery lifecycle](#the-delivery-lifecycle).
+
+  The internal detail is kept in the record's `error` field, for the route owner's read only,
+  on a live turn and on a parked run's late failure alike. The thread's next turn
+  reads the line the participant read — never the detail — in
+  [`turn.unseen`](#what-the-target-has-not-seen).
 - **Rate-cap slow-down** — `"You are sending messages faster than I can answer.
   Please wait a moment and try again."` — or the route's `reply_texts.slow_down` when set —
   sent once per cooldown window; further
@@ -1421,22 +1626,56 @@ A target supplies its reply on the failure it reports. A tool raises
 `RunTerminalFailed(outcome, reply="...")`; a parked run that fails on resume raises the
 same, or returns `RunFailed(outcome=..., reply="...")`. A [Babelfish](/babelfish) flow, for
 example, supplies one through its flow-level On Error's
-[Reply](/babelfish#the-participant-reply-on-a-failed-run). The reply follows the same rule as
-every `reply_texts` member: a string of 1 to 2,000 characters that is not blank. An invalid reply
-is refused where the target raises or returns it, and a reply that reaches a completion
-delivery malformed is refused loudly there, with no record written.
+[Reply](/babelfish#the-participant-reply-on-a-failed-run).
+
+The reply follows the same rule as every `reply_texts` member: a string of 1 to 2,000 characters
+that is not blank. An invalid reply is refused where the target raises or returns it, and a reply
+that reaches a completion delivery malformed is refused loudly there, with no record written.
 
 The target's reply covers only the target's own failure. Every failure the platform owns
-keeps the fixed text above: an infrastructure error or any other exception raised in place
-of a reported failure (a timeout among them), a door contract or `reply_expr` fault, a
-denied run, a stranded turn, a channel refusal notice, and a give-up (an abandoned resume, or a preset's output map refusing a resumed answer) with no handler result.
-A transport exhaustion sends no notice at all.
+keeps the fixed text above, and sends the participant nothing on an event turn or on a turn the
+session's engine opened: an infrastructure error or any other exception raised in place of a reported failure (a timeout among them), a door contract
+or `reply_expr` fault, a denied run, a stranded turn, a channel refusal notice, and a give-up (an abandoned resume, or a preset's output map refusing a resumed answer) with no handler result.
+A transport fault sends no notice, unless the channel had already reported a message of the reply
+`failed`.
 
 <Warning>
 A target's reply is shown to the participant as written. Its author owns that it is safe
 for the participant and carries no internal detail, just as a route admin owns the
 route's `reply_texts`.
 </Warning>
+
+### The failed-turn platform event
+
+The platform fires **`conversations_turn_failed`** once a turn's record is stored with the
+`error` outcome, whoever sent the turn and whether or not a line was sent. It covers a live
+turn, a turn stranded at intake that the platform fails, and a parked `tool` run whose late
+outcome is a failure: the run failed when it resumed, its question expired under
+[`on_expiry="kill"`](/concepts/interactions#sync-and-async), or the route could not turn its
+result into a reply.
+
+| Key | Value |
+| --- | --- |
+| `message_id` | The failed record: the turn's own, or that of the late reply of a parked run. |
+| `thread_id`, `route_name`, `client_address` | Where the record sits. |
+| `door` | The route's door: `api:conversations-messages`, or `channel:<name>`, which names the channel. |
+| `inbound_kind` | Who sent the turn: `message` (the participant) or `event`. |
+| `error` | The internal detail, as the record keeps it. |
+
+The payload never carries the inbound content. Two deliveries of one parked run's outcome that
+race can each fire the event, with the same `message_id`.
+
+A session's own failures do not fire it. Once a session has taken a message or an event, the
+route's record names the session and is no failure. A turn of the session that then fails is an
+`error` in the session's log, and an input it drops is an `input.dropped` there. A reply that
+cannot be built (its `reply_expr` fails, or it names a media it cannot take) is an `error` on the
+reply's own record, logged at ERROR with that record when the participant is sent no line. An input refused before a session took it is the route's failed turn and
+fires it.
+
+Any [hook](/concepts/hooks#platform-events) registered on the topic acts on it, as on every
+platform event, and no hook is required: the record holds the failure without one. A
+reply that could not be delivered is a different fact, with an event of its own
+([the delivery lifecycle](#the-delivery-lifecycle)).
 
 ### The route's reply texts
 
@@ -1447,7 +1686,8 @@ member (each 1 to 2,000 characters) is refused at the route write.
 
 | Member | Sent when | Built-in text | CLI flag |
 |---|---|---|---|
-| `error` | a turn fails and the target gave no reply | `Sorry, something went wrong handling your message. Please try again.` | `--reply-error` |
+| `error` | a turn the participant sent fails and the target gave no reply, or the channel refuses the reply to it | `Sorry, something went wrong handling your message. Please try again.` | `--reply-error` |
+| `unavailable` | a message is refused for the state of its session, of its route or of its route's key, or a session took it and later dropped it (not where its `start_expr` built no input or a newer message took its place) | `This line is not available right now.` | `--reply-unavailable` |
 | `slow_down` | an address is over the turn rate | `You are sending messages faster than I can answer. Please wait a moment and try again.` | `--reply-slow-down` |
 | `pairing_code` | the `/link` reply carrying a fresh code | `Your pairing code is <code>. Send it from your other conversation to link the two. It expires at <time>.` | `--reply-pairing-code` |
 | `pairing_code_invalid` | a pairing code is refused | `That pairing code is not valid. It may have expired or already been used.` | `--reply-pairing-code-invalid` |
@@ -1460,6 +1700,7 @@ member (each 1 to 2,000 characters) is refused at the route write.
 | `rejected_too_large` | an inbound file over the size cap | `That file is too large to accept here.` | `--reply-rejected-too-large` |
 | `rejected_could_not_receive` | an inbound file the channel could not fetch | `That attachment could not be received.` | `--reply-rejected-could-not-receive` |
 | `rejected_unreadable` | an inbound message the channel could not read | `That message could not be read. Please send it again.` | `--reply-rejected-unreadable` |
+| `rejected_choice_unavailable` | a tap on a choice the channel can no longer read | `That choice is no longer available. Please type your reply as a message.` | `--reply-rejected-choice-unavailable` |
 
 `pairing_code` is a template: it must contain `{pairing_code}` (the code) and may contain
 `{expires_at}` (the code's ISO-8601 expiry), with no other field, conversion or format spec.
@@ -1467,7 +1708,7 @@ Every other member is literal text: a `{` in it is sent as written.
 
 ```bash
 tai conversations create chat-line --target-kind agent --target-name assistant \
-  --door channel --channel web --identity assistant --execution-key <key> \
+  --door channel:web --identity assistant --runs-as <key> \
   --reply-error "Something broke on our side. Please try again." \
   --reply-pairing-code "Your code is {pairing_code}. It works until {expires_at}."
 ```
@@ -1482,8 +1723,11 @@ left blank sends the built-in English reply.
 
 ## Checkpoint retention
 
-Conversation continuity is the checkpoint store's. Thread expiry is governed by the LLM
-checkpoint settings (the `LLM_PROVIDER_*` group), not a `CONVERSATIONS_*` setting:
+On an `agent` or `session` target, conversation continuity is the session's: it lives as
+long as the session does, and an agent target's address opens a new session once its own
+has ended (see [Sessions](/concepts/sessions)). The thread a `tool` target's turn runs in
+keeps its continuity in the checkpoint store, whose expiry is governed by the LLM checkpoint
+settings (the `LLM_PROVIDER_*` group), not a `CONVERSATIONS_*` setting:
 
 | Setting | Env | Default |
 | --- | --- | --- |
@@ -1492,9 +1736,9 @@ checkpoint settings (the `LLM_PROVIDER_*` group), not a `CONVERSATIONS_*` settin
 
 A conversation thread is never marked finished — it stays open for its next turn — so it
 lives the waiting retention after its last write: a thread that keeps receiving messages
-keeps living, and one that sits idle past the retention expires. A turn's agent that
-checkpoints on the thread takes it out of the store's finished set when its run starts; an
-agent that keeps no checkpoints touches no checkpoint store. How the window is enforced
+keeps living, and one that sits idle past the retention expires. A turn's run that
+checkpoints on the thread takes it out of the store's finished set when it starts; a run
+that keeps no checkpoints touches no checkpoint store. How the window is enforced
 depends on the provider:
 
 - `redis` stamps every key a checkpoint write stores with the retention as its TTL, and a
@@ -1508,7 +1752,7 @@ owners mark finished, and the live-thread filters that spare a thread a parked r
 needs.
 
 <Note>
-The `postgres` checkpoint and store tables are **self-managed by LangGraph**: the
+The `postgres` checkpoint tables are **self-managed by LangGraph**: the
 library creates and maintains its own schema. They are not part of a
 [migration chain](/concepts/marketplace#the-migrations-contract) and are outside
 `tai db migrate` / `tai db status`, which cover only the framework's and plugins'
@@ -1537,16 +1781,9 @@ its result. It runs on either recurrence path:
 ## The fire-path authorization model
 
 A conversation route separates *who may send* from *what the turn may do*, and both
-are enforced live.
-
-<Warning>
-  A `public` trigger-auth hook can be fired by **anyone, with no credential** — so the
-  bound `execution_key` is the **only** thing bounding what a fired hook can do. Treat the
-  key as the security boundary: bind a **least-privilege** key, and **never** bind an admin
-  or broad key to a `public` (or `token`) hook — that lets any caller act with those
-  privileges. Use `verifier` or `api_key` triggers when the fire itself must be
-  authenticated.
-</Warning>
+are enforced live. [How a route is authorized](/concepts/client-conversations#how-a-route-is-authorized)
+says what the key's grants decide, how to revoke them, and what to bind to a hook that anyone
+can fire.
 
 **Who may send.** A `channel` message is authenticated by the provider's own
 signature over the raw webhook body (fail-closed — a missing or bad signature is
@@ -1556,38 +1793,34 @@ gate on the send door. This mirrors the general
 public, verifier-signed, token-gated, or API-key-gated — applied to the two
 conversation doors.
 
-**What the turn may do.** The turn runs **as** the route's bound `execution_key`,
-never as the sender. That key's **live** stored grants authorize the agent run (or
-the `tool` target's dispatch) and every tool call the turn makes — including any tool
-a deep-agent sub-agent calls. The rules:
+**What the turn may do.** The turn runs **as** the route's bound `runs_as` key,
+never as the sender. The rules:
 
-- **Bind (pass-role).** You may bind your own identity when you are an api key, or an
-  execution key you own; an admin may bind any key. An account identity is refused with
-  a `400`, because a route runs as an api key. A non-admin's refusal is a uniform `403` across
-  absent-key and not-yours, so the door is no probe for key ids.
+- **Bind.** `runs_as` must name a key of the route's owner, the owner as the write leaves
+  it. An absent key and another principal's key answer the one `400`, so the door is no
+  probe for key ids. An account identity is refused with a `400`, because a route runs as
+  an api key.
 - **Token-free-evaluable only.** The bound key's stored policy condition must be
   resolvable by a background execution with no request token. A condition that needs
   a request token is rejected at bind — it could never be evaluated at fire.
 - **Fingerprint binding.** The route stores a server-derived per-mint
-  `execution_key_fingerprint`. The fire resolves the identity against that
+  `runs_as_fingerprint`. The fire resolves the identity against that
   fingerprint, so a key re-minted under a new fingerprint no longer satisfies the
   route until it is re-bound.
-- **Enforce at fire, automatic revocation.** The turn is authorized against the
-  key's grants at fire time, not at bind. Attenuate the key by any means — drop a
-  scope, disable it, delete it, narrow its owner — and the next turn is denied, with
-  no revocation-specific step on the route. Scope the key (and the agent) to least
-  privilege.
+- **Enforce at fire.** The key is read at fire time, not only at bind, so a change to it or
+  to its owner reaches the next turn.
 
 A denied run does not crash the turn: it becomes a client-safe `error` outcome, its
-detail retained for the admin read door.
+detail retained for the route owner's read.
 
 **Signed-callback posture.** An `api` route's `callback_url` is optional; when set it
 must be absolute **HTTPS** — an `http://` or relative URL is rejected at create, with
-**no** insecure opt-out. A route with no `callback_url` records every answer for the poll
-door (`GET /api/conversations/{route_name}/messages/{message_id}`) instead. Every callback
+**no** insecure opt-out. A route with no `callback_url` records every answer for the caller to
+[read back](/guides/connect-your-own-system#without-a-callback) instead. Every callback
 is signed: `X-Tai-Signature: sha256=<HMAC-SHA256(callback_secret,
 raw_body)>`, over a body of `{message_id, thread_id, status, answer}` — with `answer`
-absent on a `silent`, `merged`, or `superseded` outcome, and a `successor_id` present on
+absent on a `silent`, `merged`, or `superseded` outcome and on an `error` that sends no line,
+and a `successor_id` present on
 `merged`/`superseded` naming the turn that took the message's place. See [connect your own
 system](/guides/connect-your-own-system#verify-the-x-tai-signature).
 
@@ -1612,8 +1845,8 @@ combination loudly. `CONVERSATIONS_` is an
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `max_concurrent_turns` | `10` | One semaphore bounds **total** in-flight turns on the worker. |
-| `thread_queue_depth` | `20` | Per-thread FIFO depth; a message that would exceed it is refused (`503`). |
-| `per_address_turns_per_hour` | `20` | Per-`client_address` token-bucket rate (turns per rolling hour). |
+| `thread_queue_depth` | `20` | Per-thread FIFO depth, counted by each worker on its own; a message that would exceed it is refused (`503`). |
+| `per_address_turns_per_hour` | `20` | Turns an hour on one route, kept by each worker on its own as a token bucket: it starts full at this number and refills at this number an hour. One worker can therefore take up to twice the number within an hour, and each further worker as much again. A channel door counts turns per sender. The message door and the event door count theirs together, per principal that owns the calling key, so all the end users of one calling system share the number. A route's `--turns-per-hour-override` replaces it for that route. |
 | `address_bucket_max_entries` | `50000` | Max per-address buckets one worker holds; a flood evicts rather than growing unbounded. |
 | `sync_wait_max_seconds` | `120` | Upper clamp on the API door's `wait_seconds` before it falls back to `202`. |
 | `intake_claim_lease_seconds` | `120` | Seconds a running turn's intake lease stays live; only a lapsed lease is re-driven. |
@@ -1643,13 +1876,13 @@ bound` and every turn that has to wait for a busy thread fails on its subscribe.
 | `delivery_max_attempts` | `8` | Attempts before an undelivered answer is marked `failed` (retained). |
 | `delivery_backoff_base_seconds` | `60` | First retry wait; each later one doubles. |
 | `delivery_backoff_max_seconds` | `900` | Backoff ceiling. |
-| `delivery_claim_lease_seconds` | `120` | Seconds a delivery worker's exactly-once claim stays live. |
+| `delivery_claim_lease_seconds` | `120` | Seconds a delivery worker's exactly-once claim stays live; also the age from which a restart or a sweep sends a reply still unsent. |
 | `delivery_send_timeout_seconds` | `60` | Bounds the medium's time of one outbound channel send (a receipt hold inside the send is not counted) — a bridge reply's part, a `notify_user` send, a platform notice, a channel plugin's recorded send; with `delivery_receipt_wait_seconds` added, must stay **below** the delivery lease. |
 | `delivery_receipt_wait_seconds` | `3` | Seconds the next send to a participant waits for the previous message's delivery receipt on a channel that confirms delivery by receipt; past it the send goes out and a WARNING names the missing receipt. |
 | `delivery_receipt_poll_seconds` | `0.1` | Seconds between two checks for that receipt while a send waits; must stay **below** `delivery_receipt_wait_seconds`. |
 | `delivery_callback_timeout_seconds` | `15` | Bounds one api-door callback POST; must stay **below** the delivery lease. |
 | `delivery_sweep_interval_seconds` | `60` | Seconds between stalled-delivery sweep passes. |
-| `delivery_grace_seconds` | `3600` | Seconds a `provisional` record waits for a receipt before it confirms `delivered`. |
+| `delivery_grace_seconds` | `3600` | Seconds a `provisional` record waits for the receipts of its messages before it confirms `delivered`. |
 | `max_message_chars` | `{twilio: 1600, telegram: 4096, slack: 40000, whatsapp: 4096}` | Per-channel outbound split caps. A routed channel absent from the map is a loud config error at send. |
 | `max_outbound_chunks` | `10` | Max provider messages one answer may fan out to; a longer answer is refused with a client-safe error, never silently truncated. |
 

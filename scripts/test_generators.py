@@ -102,6 +102,102 @@ def test_validate_tree_accepts_populated():
     assert gen_cli.validate_tree(tree) is tree
 
 
+def test_params_tables_keep_code_span_cells_literal():
+    """A metavar code-span cell keeps ``<str>`` literal; a description cell escapes it."""
+    node = {
+        "params": [
+            {
+                "kind": "argument",
+                "name": "name",
+                "metavar": "<name|id>",
+                "required": True,
+                "help": "The <name> to read.",
+            },
+            {
+                "kind": "option",
+                "opts": ["--data"],
+                "secondary_opts": [],
+                "metavar": "<str>",
+                "required": False,
+                "default": None,
+                "help": "A {json} body.",
+                "is_flag": False,
+            },
+        ]
+    }
+    lines = gen_cli._params_tables(node)
+    assert "| `<name\\|id>` | The \\<name> to read. _(required)_ |" in lines
+    assert "| `--data` `<str>` | A \\{json} body. |" in lines
+
+
+def test_params_tables_write_an_empty_default_as_click_help_does():
+    """An empty-string default is written ``""``, as click's help writes it; no code span holds the empty value."""
+    node = {
+        "params": [
+            {
+                "kind": "option",
+                "opts": ["--description"],
+                "secondary_opts": [],
+                "metavar": "<str>",
+                "required": False,
+                "default": "",
+                "help": "A description.",
+                "is_flag": False,
+            },
+        ]
+    }
+    assert '| `--description` `<str>` | A description. _(default: `""`)_ |' in gen_cli._params_tables(node)
+
+
+_HELP_WITH_CODE_SPANS = 'Stop it: ``tai session stop <id>``, body ``{"a":1}``, for <name>'
+_HELP_ESCAPED = 'Stop it: `tai session stop <id>`, body `{"a":1}`, for \\<name>'
+
+
+def test_params_tables_keep_code_spans_raw_in_description_cells():
+    """A parameter help's code spans stay raw in its cell; its prose is escaped."""
+    node = {
+        "params": [
+            {
+                "kind": "argument",
+                "name": "id",
+                "metavar": "<id>",
+                "required": True,
+                "help": _HELP_WITH_CODE_SPANS,
+            },
+        ]
+    }
+    lines = gen_cli._params_tables(node)
+    assert f"| `<id>` | {_HELP_ESCAPED} _(required)_ |" in lines
+
+
+def test_render_node_keeps_code_spans_raw_in_help_paragraphs():
+    """A command help's code spans stay raw in its paragraph; its prose is escaped."""
+    node = {
+        "path": ["tai", "session", "stop"],
+        "usage": ["<id>"],
+        "help": f"Stop a session.\n\n{_HELP_WITH_CODE_SPANS}",
+        "params": [],
+        "commands": [],
+    }
+    lines = gen_cli._render_node(node, 1)
+    assert _HELP_ESCAPED in lines
+
+
+def test_page_description_carries_no_mdx_entities():
+    """The frontmatter description is YAML, so ``<`` and ``{`` stay as written."""
+    node = {
+        "name": "stop",
+        "short_help": "",
+        "path": ["tai", "stop"],
+        "usage": [],
+        "help": 'Stop ``<id>`` with {json} and "quotes".',
+        "params": [],
+        "commands": [],
+    }
+    page = gen_cli.render_page(node)
+    assert 'description: "Stop `<id>` with {json} and \\"quotes\\"."' in page
+
+
 def test_gen_cli_returns_nonzero_when_extraction_fails():
     """When extraction raises, main() exits 1 and writes no pages / nav."""
     docs_before = gen_cli.DOCS_JSON.read_bytes()

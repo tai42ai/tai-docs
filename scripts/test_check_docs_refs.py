@@ -11,12 +11,11 @@ Guarantees asserted:
 1. A doc naming a real distribution, an installed ``tai42-*`` console script or a
    real repo passes.
 2. A fabricated ``tai42-bogus`` distribution fails, naming its ``file:line``.
-3. A documented ALWAYS_PUBLIC value that differs from the compose default fails.
-4. A bundled-plugin-env value that differs from the dist preset fails, and the
-   block must name exactly the tracked bundled-plugin variables; operator-fill
-   placeholders (all-zero digest, empty value) match by convention, while a name
-   drift or a real value behind a placeholder is still caught.
-5. The current committed tree passes (no reference drift).
+3. A bundled-plugin-env value that differs from the dist preset fails, and the
+   block must name exactly the tracked bundled-plugin variables; a variable the
+   bundle leaves for the operator to set (empty or required) ships no value and
+   has no row.
+4. The current committed tree passes (no reference drift).
 """
 
 from __future__ import annotations
@@ -86,6 +85,15 @@ def test_json_file_name_not_mistaken_for_distribution() -> None:
     problems = check_docs_refs.check_distribution_names(docs, set(dist_map))
     assert problems == [], problems
     print("  json file name: not mistaken for a distribution")
+
+
+def test_dot_file_name_not_mistaken_for_distribution() -> None:
+    """A `.tai42-session` dot-file name is not read as a distribution name."""
+    dist_map = _dist_map()
+    docs = [("fake/sandbox.mdx", "SESSION_MARKER_NAME = '.tai42-session'")]
+    problems = check_docs_refs.check_distribution_names(docs, set(dist_map))
+    assert problems == [], problems
+    print("  dot-file name: not mistaken for a distribution")
 
 
 def test_vendor_annotation_not_mistaken_for_distribution() -> None:
@@ -170,60 +178,6 @@ def test_bogus_repo_url_fails() -> None:
     assert problems[0].startswith("fake/x.mdx:2:"), problems[0]
     assert "tai-skeltn" in problems[0]
     print("  bogus repo URL: flagged at file:line")
-
-
-# --- ALWAYS_PUBLIC ---------------------------------------------------------
-
-
-def test_mismatched_always_public_fails() -> None:
-    """A documented ALWAYS_PUBLIC value that differs from the default fails."""
-    default = ["/api/login", "/assets", "/"]
-    docs = [("fake/deploy.mdx", "x\nexport ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES='[\"/api/login\"]'\n")]
-    problems = check_docs_refs.compare_always_public(docs, default)
-    assert len(problems) == 1, problems
-    assert problems[0].startswith("fake/deploy.mdx:2:"), problems[0]
-    print("  mismatched ALWAYS_PUBLIC: flagged at file:line")
-
-
-def test_matching_always_public_passes() -> None:
-    """A documented ALWAYS_PUBLIC value equal to the default passes."""
-    default = ["/api/login", "/assets", "/"]
-    value = 'export ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES=\'["/api/login", "/assets", "/"]\''
-    docs = [("fake/deploy.mdx", value)]
-    problems = check_docs_refs.compare_always_public(docs, default)
-    assert problems == [], problems
-    print("  matching ALWAYS_PUBLIC: no problems")
-
-
-def test_double_quoted_always_public_verified() -> None:
-    """A documented value in the double-quoted / JSON-array form (not the shell
-    single-quoted form) is still verified: a mismatch is flagged and a match passes."""
-    default = ["/api/login", "/assets", "/"]
-
-    mismatch = 'ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES="["/api/login"]"'
-    problems = check_docs_refs.compare_always_public([("fake/deploy.mdx", mismatch)], default)
-    assert len(problems) == 1, problems
-    assert problems[0].startswith("fake/deploy.mdx:1:"), problems[0]
-
-    match = 'ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES="["/api/login", "/assets", "/"]"'
-    problems = check_docs_refs.compare_always_public([("fake/deploy.mdx", match)], default)
-    assert problems == [], problems
-    print("  double-quoted ALWAYS_PUBLIC: mismatch flagged, match passes")
-
-
-def test_compose_regex_extracts_default() -> None:
-    """The compose-side ``${VAR:-[...]}`` extraction regex pulls the JSON default —
-    the source-of-truth read the whole ALWAYS_PUBLIC comparison hinges on."""
-    import json
-
-    line = (
-        "  ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES: "
-        '\'${ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES:-["/api/login", "/assets", "/"]}\''
-    )
-    m = check_docs_refs._ALWAYS_PUBLIC_COMPOSE_RE.search(line)
-    assert m is not None, "compose regex failed to match the ${VAR:-[...]} default"
-    assert json.loads(m.group(1)) == ["/api/login", "/assets", "/"]
-    print("  compose ALWAYS_PUBLIC regex: extracts the JSON default")
 
 
 # --- core roster -----------------------------------------------------------
@@ -317,33 +271,24 @@ _FIXTURE_COMPOSE = (
     "    image: x\n"
     "    environment:\n"
     "      <<: *tai-app-env\n"
-    '      SANDBOX_DOCKER_READINESS_PROBE_ENABLED: "1"\n'
+    "      SANDBOX_DOCKER_NETFILTER_IMAGE: docker:dind-rootless\n"
 )
-_ZERO_DIGEST = "sha256:" + "0" * 64
 _FIXTURE_ENV = (
-    "# comment\n"
-    "SANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\n"
-    "SANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\n"
-    f"TAI_AGENTS_CLAUDE_SESSION_IMAGE=docker.io/tai42/tai-sandbox-claude-code@{_ZERO_DIGEST}\n"
-    f"TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE=docker.io/tai42/tai-sandbox-exec@{_ZERO_DIGEST}\n"
-    "TAI_AGENTS_CLAUDE_API_KEY=\n"
+    "# comment\nSANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\nSANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\n"
 )
 
 # Synthetic bundled-plugin namespaces (the registry prefixes the real derivation
 # reads) injected into the check so these tests never touch the live registry.
 _FIXTURE_NAMESPACES = BundledEnvNamespaces(
-    prefixes=frozenset({"ARQ_", "SANDBOX_DOCKER_", "SANDBOX_LOCAL_", "TAI_AGENTS_"}),
+    prefixes=frozenset({"ARQ_", "SANDBOX_DOCKER_", "SANDBOX_LOCAL_"}),
     env_vars=frozenset(),
 )
 
 _MATCHING_ROWS = [
     ("tai42-backend-arq", "ARQ_REDIS_URL", "redis://redis:6379/0"),
     ("tai42-sandbox-docker", "SANDBOX_DOCKER_HOST", "tcp://sandbox-engine:2376"),
-    ("tai42-sandbox-docker", "SANDBOX_DOCKER_READINESS_PROBE_ENABLED", "1"),
+    ("tai42-sandbox-docker", "SANDBOX_DOCKER_NETFILTER_IMAGE", "docker:dind-rootless"),
     ("tai42-sandbox-local", "SANDBOX_LOCAL_ROOT", "/var/lib/tai-sandbox-local"),
-    ("tai42-agents", "TAI_AGENTS_CLAUDE_SESSION_IMAGE", "docker.io/tai42/tai-sandbox-claude-code@<digest>"),
-    ("tai42-agents", "TAI_AGENTS_LANGCHAIN_DEEP_SESSION_IMAGE", "docker.io/tai42/tai-sandbox-exec@<digest>"),
-    ("tai42-agents", "TAI_AGENTS_CLAUDE_API_KEY", "<set by operator>"),
 ]
 
 
@@ -353,20 +298,25 @@ def _check(docs: list[tuple[str, str]], tmp_path: Path) -> tuple[list[str], list
 
 
 def test_compose_env_presets_merges_anchor_and_services() -> None:
-    """The preset reader resolves a literal, a ``${VAR:-default}``, and a
-    ``${VAR:?msg}`` (required, no default) to ``None``, and merges each service's
-    own ``environment`` block over the shared anchor."""
+    """The preset reader resolves a literal and a ``${VAR:-default}``, leaves out a
+    key that sets no value (``${VAR:?msg}``, an empty default, an empty literal), and
+    merges each service's own ``environment`` block over the shared anchor."""
     presets = check_docs_refs._compose_env_presets(
         _FIXTURE_COMPOSE.replace(
-            "  SANDBOX_LOCAL_ROOT:", '  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it}"\n  SANDBOX_LOCAL_ROOT:'
+            "  SANDBOX_LOCAL_ROOT:",
+            '  POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it}"\n'
+            '  ARQ_QUEUE: "${ARQ_QUEUE:-default}"\n'
+            '  ARQ_EMPTY: ""\n'
+            "  SANDBOX_LOCAL_ROOT:",
         )
     )
-    assert presets["ARQ_REDIS_URL"] == "redis://redis:6379/0"
-    assert presets["SANDBOX_DOCKER_HOST"] == ""
-    assert presets["POSTGRES_PASSWORD"] is None
-    # From serve's own environment block, merged over the anchor.
-    assert presets["SANDBOX_DOCKER_READINESS_PROBE_ENABLED"] == "1"
-    print("  compose env presets: anchor + service env merged, substitutions resolved")
+    assert presets == {
+        "ARQ_REDIS_URL": "redis://redis:6379/0",
+        "ARQ_QUEUE": "default",
+        # From serve's own environment block, merged over the anchor.
+        "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:dind-rootless",
+    }
+    print("  compose env presets: anchor + service env merged, valueless keys left out")
 
 
 def test_compose_env_presets_conflicting_service_values_raise() -> None:
@@ -390,69 +340,22 @@ def test_compose_env_presets_conflicting_service_values_raise() -> None:
 
 
 def test_env_example_parse_skips_comments() -> None:
-    """The env-template parse records uncommented ``KEY=value`` and skips comments."""
+    """The env-template parse records uncommented ``KEY=value`` and skips comments and
+    empty values."""
     values = check_docs_refs._parse_env_example("# skip me\nSANDBOX_LOCAL_ROOT=/var/lib/tai-sandbox-local\nEMPTY=\n")
-    assert values == {"SANDBOX_LOCAL_ROOT": "/var/lib/tai-sandbox-local", "EMPTY": ""}
-    print("  env template: comments skipped, empty value kept")
+    assert values == {"SANDBOX_LOCAL_ROOT": "/var/lib/tai-sandbox-local"}
+    print("  env template: comments and empty values skipped")
 
 
 def test_bundled_plugin_env_matching_passes(tmp_path: Path) -> None:
     """A block matching the dist presets (env-template value winning over the anchor
-    default, plus the readiness probe from a service block) produces no problems."""
+    default, plus the netfilter image from a service block) produces no problems."""
     _write_dist_env(tmp_path, _FIXTURE_COMPOSE, _FIXTURE_ENV)
     docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
     problems, notes = _check(docs, tmp_path)
     assert problems == [], problems
     assert notes == [], notes
     print("  matching bundled-plugin-env: no problems")
-
-
-def test_placeholder_normalizer_maps_digest_and_empty() -> None:
-    """The placeholder normalizer maps an all-zero digest to ``@<digest>`` (keeping
-    the image name) and an empty value to ``<set by operator>``; a real value passes
-    through unchanged so it is still compared."""
-    assert (
-        check_docs_refs._normalize_placeholder(f"docker.io/tai42/tai-sandbox-exec@{_ZERO_DIGEST}")
-        == "docker.io/tai42/tai-sandbox-exec@<digest>"
-    )
-    assert check_docs_refs._normalize_placeholder("") == "<set by operator>"
-    assert (
-        check_docs_refs._normalize_placeholder("docker.io/tai42/x@sha256:abc123") == "docker.io/tai42/x@sha256:abc123"
-    )
-    print("  placeholder normalizer: digest and empty mapped, real value unchanged")
-
-
-def test_bundled_plugin_env_placeholder_row_matches(tmp_path: Path) -> None:
-    """An agents row using the placeholder convention (digest -> `@<digest>`, empty
-    -> `<set by operator>`) matches the dist placeholders."""
-    _write_dist_env(tmp_path, _FIXTURE_COMPOSE, _FIXTURE_ENV)
-    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
-    problems, _ = _check(docs, tmp_path)
-    agents_problems = [p for p in problems if "TAI_AGENTS_" in p]
-    assert agents_problems == [], agents_problems
-    print("  bundled-plugin-env placeholder rows: match")
-
-
-def test_bundled_plugin_env_name_drift_behind_placeholder_flagged(tmp_path: Path) -> None:
-    """A changed image NAME behind an all-zero digest is still caught: the digest
-    normalizes but the name does not, so it does not equal the documented value."""
-    drifted_env = _FIXTURE_ENV.replace("tai-sandbox-claude-code", "tai-sandbox-renamed")
-    _write_dist_env(tmp_path, _FIXTURE_COMPOSE, drifted_env)
-    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
-    problems, _ = _check(docs, tmp_path)
-    assert any("TAI_AGENTS_CLAUDE_SESSION_IMAGE" in p and "!=" in p for p in problems), problems
-    print("  bundled-plugin-env image name drift behind placeholder: flagged")
-
-
-def test_bundled_plugin_env_real_value_behind_placeholder_flagged(tmp_path: Path) -> None:
-    """A real value landing where the docs show a placeholder is caught: a non-empty
-    secret does not normalize to `<set by operator>`."""
-    real_env = _FIXTURE_ENV.replace("TAI_AGENTS_CLAUDE_API_KEY=\n", "TAI_AGENTS_CLAUDE_API_KEY=sk-real\n")
-    _write_dist_env(tmp_path, _FIXTURE_COMPOSE, real_env)
-    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
-    problems, _ = _check(docs, tmp_path)
-    assert any("TAI_AGENTS_CLAUDE_API_KEY" in p and "!=" in p for p in problems), problems
-    print("  bundled-plugin-env real value behind placeholder: flagged")
 
 
 def test_bundled_plugin_env_value_drift_flagged(tmp_path: Path) -> None:
@@ -497,8 +400,70 @@ def test_bundled_plugin_env_extra_var_flagged(tmp_path: Path) -> None:
     rows = [*_MATCHING_ROWS, ("tai42-mystery", "MYSTERY_VAR", "x")]
     docs = [("self-hosted/index.mdx", _bundled_env_doc(rows))]
     problems, _ = _check(docs, tmp_path)
-    assert any("not bundled-plugin presets" in p and "MYSTERY_VAR" in p for p in problems), problems
+    assert any("presets no value for" in p and "MYSTERY_VAR" in p for p in problems), problems
     print("  bundled-plugin-env extra var: flagged")
+
+
+_REQUIRED_HOST_COMPOSE = _FIXTURE_COMPOSE.replace(
+    '"${SANDBOX_DOCKER_HOST:-}"', '"${SANDBOX_DOCKER_HOST:?set SANDBOX_DOCKER_HOST}"'
+)
+_EMPTY_HOST_ENV = _FIXTURE_ENV.replace("SANDBOX_DOCKER_HOST=tcp://sandbox-engine:2376\n", "SANDBOX_DOCKER_HOST=\n")
+_ROWS_WITHOUT_HOST = [row for row in _MATCHING_ROWS if row[1] != "SANDBOX_DOCKER_HOST"]
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [_FIXTURE_COMPOSE, _REQUIRED_HOST_COMPOSE],
+    ids=["empty-default", "required"],
+)
+def test_bundled_plugin_env_operator_set_var_is_no_preset(tmp_path: Path, compose: str) -> None:
+    """A bundled-namespace variable the bundle leaves for the operator (empty in the
+    env template, and an empty default or required in compose) ships no value: the
+    block passes without its row."""
+    _write_dist_env(tmp_path, compose, _EMPTY_HOST_ENV)
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(_ROWS_WITHOUT_HOST))]
+    problems, _ = _check(docs, tmp_path)
+    assert problems == [], problems
+    print("  bundled-plugin-env operator-set var: no preset, passes without its row")
+
+
+@pytest.mark.parametrize(
+    "compose",
+    [_FIXTURE_COMPOSE, _REQUIRED_HOST_COMPOSE],
+    ids=["empty-default", "required"],
+)
+def test_bundled_plugin_env_operator_set_var_row_flagged(tmp_path: Path, compose: str) -> None:
+    """A row for a variable the bundle ships no value for is flagged, naming it."""
+    _write_dist_env(tmp_path, compose, _EMPTY_HOST_ENV)
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
+    problems, _ = _check(docs, tmp_path)
+    assert len(problems) == 1, problems
+    assert "presets no value for" in problems[0], problems[0]
+    assert "SANDBOX_DOCKER_HOST" in problems[0], problems[0]
+    print("  bundled-plugin-env operator-set var row: flagged")
+
+
+def test_bundled_plugin_env_required_var_set_by_template_matches(tmp_path: Path) -> None:
+    """A required compose variable the env template sets ships the template's value."""
+    _write_dist_env(tmp_path, _REQUIRED_HOST_COMPOSE, _FIXTURE_ENV)
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(_MATCHING_ROWS))]
+    problems, _ = _check(docs, tmp_path)
+    assert problems == [], problems
+    print("  bundled-plugin-env required var set by template: matches")
+
+
+def test_bundled_plugin_env_empty_template_value_falls_back_to_compose_default(tmp_path: Path) -> None:
+    """An empty env-template value sets nothing, so a ``${VAR:-default}`` ships its default."""
+    compose = _FIXTURE_COMPOSE.replace('"${SANDBOX_DOCKER_HOST:-}"', '"${SANDBOX_DOCKER_HOST:-tcp://fallback:2376}"')
+    _write_dist_env(tmp_path, compose, _EMPTY_HOST_ENV)
+    rows = [
+        (pkg, var, "tcp://fallback:2376" if var == "SANDBOX_DOCKER_HOST" else value)
+        for pkg, var, value in _MATCHING_ROWS
+    ]
+    docs = [("self-hosted/index.mdx", _bundled_env_doc(rows))]
+    problems, _ = _check(docs, tmp_path)
+    assert problems == [], problems
+    print("  bundled-plugin-env empty template value: compose default ships")
 
 
 def test_bundled_plugin_env_absent_dist_notes(tmp_path: Path) -> None:

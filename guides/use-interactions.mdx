@@ -31,7 +31,8 @@ An agent or tool that has `ask` in scope can now pause and ask.
 
 ## Ask a question
 
-`ask(question, answer_format=...)` is called from inside a tool or agent run.
+`ask(question, answer_format=...)` is called from inside a tool run, a model call's tool calls and an
+agent session's through the MCP edge included.
 It records the question, blocks the caller, and returns an `AskAnswer` once a
 person responds (or raises on timeout): `answer` is the typed answer below, beside
 `reply_to` and `params` (see [Block or park](#block-or-park-sync-and-async)). One question declares one **answer
@@ -126,8 +127,8 @@ the **asker's** identity, exactly once. The continuation is called with
 `{interaction_id, ask_result}`: `ask_result` is the `{answer, reply_to, params}` object a
 synchronous asker reads, so a run parked on the builtin `ask` tool gets that same object as
 the tool's result. What a lapsed `expiry_at` does is the ask's
-**`on_expiry`** policy: `on_expiry="kill"` (the default) tears the whole run chain
-down, while `on_expiry="resume"` resumes the continuation with a reserved *interaction
+**`on_expiry`** policy: `on_expiry="kill"` (the default) ends the run, and with it every
+[run waiting on it that belongs to the same start](/concepts/interactions#sync-and-async), while `on_expiry="resume"` resumes the continuation with a reserved *interaction
 expired* marker in place of an answer, so the run takes its expiry branch — set it when
 the run has an expiry path to run. On expiry `ask_result` still has that shape: its
 `answer` is the expiry marker, and `reply_to` and `params` are `null`.
@@ -158,31 +159,38 @@ marker to its own branch and its siblings' answers ride the same resume; an
 `on_expiry="kill"` ask that lapses instead tears the whole fan-out down. Nothing
 resumes the run part-way — a partial set of answers buys no progress.
 
-### Agents park too
+### A model call pauses too
 
-Async parking is not limited to one kind of run. An agent whose tool raises
-`mode="async"` parks the whole agent run and resumes it on the answer or expiry,
-exactly as any other parked run does. It needs the same durable, cross-worker checkpointer (`redis` or `postgres`) — an agent
-run on an in-memory or sqlite checkpointer refuses the async ask loudly instead of
-parking a run nothing could resume.
+Async parking is not limited to one kind of run. Where a [model call](/concepts/agents)'s
+tool raises `mode="async"` (or `to="caller"`, or a tool it calls pauses), the model call
+pauses whole and goes on from where it stood when the answer or expiry comes, on any
+worker. A `mode="sync"` ask waits inside the call instead.
 
-An agent park also needs the agents package's own durable **park index** — a Redis
-that reverses a parked interaction id back to the run that parked it, independent of
-the checkpoint provider. Configure it with `TAI_AGENTS_REDIS_URL` (or fall back to
-the shared `TAI_DEFAULT_REDIS_URL`), and install the package's `park` extra
-(`pip install 'tai42-agents[park]'`). With no park index configured, a park-capable
-run refuses the async ask loudly before any state is written.
+A model call can pause only where its thread's checkpoint store survives a restart
+(`redis` or `postgres`) and its **pause index** has a Redis: configure it with
+`TAI_MODEL_CALL_REDIS_URL` (or fall back to the shared `TAI_DEFAULT_REDIS_URL`). With
+neither, an async ask is refused with
+`async ask requires a resuming driver (no resume_continuation_tool is bound)` — an error
+the model reads — and nothing is stored.
 
-Parallel subagents each park in one step: when several nested subagents raise an
-async ask together, their parks collapse into one suspend and the run resumes once
-when the last resolves, every answer in hand — answers and expiries in any order.
+The calls of one model step all run to their end first; the run then pauses once for
+every question they raised and resumes once, when the last is answered — answers and
+expiries in any order.
 
-When the agent was reached over a chat channel, its resumed final reply is posted
-back into the originating thread, so a person who asked hours ago sees the answer
-land in the same conversation. A parked **tool** turn (a preset or any other
-tool target) reached over that channel delivers its resumed reply back the same way — mapped through the route's
-reply mapping — so a conversation target of any kind lands its late answer in the
-originating thread.
+Every run that waits on a paused run gets its end and goes on. Where no run called the paused
+run, its end goes to the run that resumed it where that run waits for it, else to its delivery
+address: a model call reached over a
+[conversation route](/reference/conversation-bridge) posts its late answer back into the
+originating conversation, so a person who asked hours ago sees it land where they are
+talking. Inside a [session](/concepts/sessions#asks-inside-a-session)'s call nothing
+pauses: every ask is the session's and waits for the owner's answer.
+
+### A parked turn over a chat channel
+
+A parked **tool** turn (a preset or any other tool target) reached over a chat channel
+delivers its resumed reply back into the originating thread — mapped through the route's
+reply mapping — so a person who asked hours ago sees the answer land in the same
+conversation.
 
 ### Ask the caller instead of a person
 
@@ -203,10 +211,11 @@ last write (7 days by default) on both durable providers, `redis` and `postgres`
 Choose an `expiry_at` inside that window: a park
 whose deadline lies beyond the retention horizon could lose its checkpoint
 before the answer or expiry arrives, and the run refuses it loudly when it suspends
-rather than parking a run its own storage would later strand. An agent run asks for one
-more margin: the platform may still deliver an answer or expiry up to
-`INTERACTIONS_IDLE_TTL_SECONDS` (1 day by default) after the deadline, so an agent's
-deadline must leave that much of the retention free (with the defaults, within 6 days). An ask with no
+rather than parking a run its own storage would later strand. A
+[model call](/concepts/agents) asks for one more margin: the platform may still deliver an
+answer or expiry up to `INTERACTIONS_IDLE_TTL_SECONDS` (1 day by default) after the deadline,
+so an ask that pauses a model call must leave that much of the retention free (with the
+defaults, within 6 days); past it, the call ends failed. An ask with no
 `expiry_at` at all is rejected too — a deadline that cannot be proven durable is
 never parked.
 
@@ -219,7 +228,9 @@ through `ask`. Its accepted result carries a `_meta` key `tai42/reply_to`
 (`ELICIT_META_REPLY_TO` in the contract), the slot where the quoted message would sit.
 Because such an elicitation is answered in the inbox and not on a channel, the key is
 `null` there. The answer's `params` are not carried. An elicitation answered by a real MCP
-client carries no such key.
+client carries no such key. Inside a session the same elicitation is a [session ask](/concepts/sessions#asks-inside-a-session):
+addressed to the session's owner, answered in the inbox and on the session's question card,
+the eliciting call waiting for the answer.
 
 ## Show images and links with a question
 
@@ -248,7 +259,8 @@ stored:
 <AskWithMedia />
 
 An agent asks with the builtin `ask` tool using the same shape; `media` is an
-array of the same objects:
+array of the same objects. Inside a session the builtin `ask` tool's question is a
+[session ask](/concepts/sessions#asks-inside-a-session), addressed to the session's owner and waited for by the call:
 
 ```json
 {
@@ -267,8 +279,7 @@ array of the same objects:
   <img className="hidden dark:block" src="/images/studio/scoped-interactions-dark.png" alt="The Studio Interactions inbox rendering a question together with its attached images and links." />
 </Frame>
 
-Media renders in the Studio inbox only — it is **not forwarded to a channel**
-delivery, which carries the question text. See
+Media renders in the Studio inbox and rides a question's channel delivery too. See
 [Media on a question](/concepts/interactions#media-on-a-question) for the accepted
 url forms, the caps, and the privacy note.
 
@@ -276,10 +287,12 @@ url forms, the caps, and the privacy note.
 
 A pending question surfaces on the paged list and the tail-only SSE stream — the
 Studio inbox, or the CLI. Print one page of the pending list, tail the stream live,
-or answer one:
+or answer one. A page with more questions after it ends with a `Next page: --cursor <value>`
+line; pass that flag to read the next page:
 
 ```bash
-tai interactions list --page 1 --page-size 50   # print one page of the pending list, then exit
+tai interactions list --page-size 50             # print one page of the pending list, then exit
+tai interactions list --cursor <value>           # print the page after it
 tai interactions stream                          # tail the live add/answered/removed stream
 ```
 
@@ -295,10 +308,21 @@ tai interactions answer i_123 --answer '"production"'            # select
 tai interactions answer i_123 --answer '{"name":"Ada","email":"ada@example.com"}'  # form
 ```
 
+`--text` sends a reply as plain text instead, exactly as typed. A `text` question takes
+it as given; a `free` question reads it by its schema — as the text where the schema takes
+text, else as the JSON value it parses as (with no schema: the JSON value where it parses,
+else the text):
+
+```bash
+tai interactions answer i_123 --text 'Point release 2.0.1'
+```
+
 The value is validated server-side against the question's declared format and
 schema; a mismatch is rejected with a 400 that names the failing field (for
 example, `answer does not match schema at count: ...`), and the caller stays
-blocked.
+blocked. A plain-text reply a `free` question's schema refuses is rejected with the
+reason of each reading, never the reply itself (for example, `answer does not match
+schema: as text, the reply is not of type 'number'`).
 
 ## External questions and the callback flow
 
@@ -489,8 +513,9 @@ curl -X PUT .../api/hooks/topics/confirmations/verifier \
 curl -X POST .../api/hooks -d '{
   "name": "confirmations-bridge",
   "topic": "confirmations",
-  "tool": "confirm_action",
-  "execution_key": "<key user_id>",
+  "target_kind": "tool",
+  "target_name": "confirm_action",
+  "runs_as": "<key user_id>",
   "condition": {"content": ".type == \"confirmation.completed\""},
   "start_expr": {"content": "{event: {type: .type, id: .id, reference: .data.object.reference, decision: .data.object.decision, metadata: .data.object.metadata}}"}
 }'
@@ -524,7 +549,7 @@ accordingly. The `condition` gates the hook so only `confirmation.completed` eve
 fire it; without it every event on the topic fires the bridge, which raises loudly
 on the wrong type and floods the only failure surface this design has.
 
-The hook fires under its bound `execution_key`'s identity. That key is identity
+The hook fires under the identity of its `runs_as` key. That key is identity
 and liveness only — for a capability tool the authorization layer never runs a
 per-tool check — so bind a key the operator owns and control the surface by
 restricting who may WRITE hooks. Binding a key is mandatory: a hook with none is
@@ -609,15 +634,37 @@ Confirmation asks are the protected case precisely because they bind the verifie
 and pin the const schema; an ordinary unbound external ask has nothing that refuses
 a forged answer.
 
-There is no lever that keeps a registered tool off "every surface an LLM or API
-caller can reach": `POST /api/tool-runs`, `POST /api/schedules`,
-`POST /api/agents/{name}/run` and the MCP edge are all run-any-registered-tool
-doors at `write`, a capability tool carries no per-call authorization decision, and
-the preset version doors are `write` too. The hard requirements, stated to what
-actually enforces them:
+A capability tool carries no per-call authorization decision. Only its
+[registration tier](/guides/build-a-tool#fenced-tools) fences it at every door at once:
+a `fenced` or `secret` tool runs for an administrator alone. A tool that declares neither
+is in reach of whatever lets its holder **choose a tool or an agent to run, or choose the
+tools another run may call**. That one test decides which features to restrict (rule 1) and
+which tools to keep from an agent (rule 3).
 
-1. **Restrict `write`** on any deployment carrying a confirmations topic — the
-   tool-runs, schedules, agent-runs and preset-version doors, and the MCP edge.
+Judge `write` on every feature by it, a plugin's included. The platform's own features that
+pass it:
+
+- **Choose what runs**: `tool-runs`, `schedules`, `hooks`, `sessions`, `conversations`.
+- **Choose what another run may call**: `presets`, `agents`, `sub-mcp`, and `manifest` and
+  `extensions`, which add to the registered tools the MCP transport serves.
+
+A definition that names a stored file for one of its programs — a hook, a schedule, a route or
+a preset — hands the choice to that file's owner, who changes it with `write` on `storage` or
+`templates` alone. Keep the whole program inline, or name only files you own.
+
+Two things sit outside the role levels:
+
+- **The MCP transports and the sub-MCP mounts** run the tools they serve. No role level opens
+  or closes them: a key's scopes and its policy condition do.
+- **An administrator alone** runs a tool synchronously (`POST /api/run-tool`), sets the
+  environment, imports a backup (which restores presets, agent templates, hooks, schedules,
+  routes and sub-MCP mounts) and replaces the whole manifest.
+
+The hard requirements, stated to what actually enforces them:
+
+1. **Restrict `write`** on any deployment carrying a confirmations topic — on every
+   feature named above (`hooks` is rule 2). Restrict the MCP transports and the sub-MCP
+   mounts by the key's scopes and its policy condition.
    ANY holder of `write` can `POST /api/tool-runs` with a crafted `event` and forge
    an answer for any ticket they know — no external access, no signing secret, no
    hook — and can rewrite the binding through the preset version door. `write`
@@ -634,9 +681,19 @@ actually enforces them:
 3. **Exclude four names** from `user_tools` and every agent toolset:
    `confirm_action`, `reconcile_confirmations`, `request_confirmation` AND the
    un-preset composed `request_confirmation_ask_external`. Agents are given the
-   pinned PRESET and nothing else. This is caller discipline with no enforcing
-   lever — an agent's toolset is what the run request names, not what the manifest
-   says — so its backstop is rule 1 on the agent-runs door.
+   pinned PRESET and nothing else. Nothing refuses these names, so rule 1 is the backstop:
+   - **A model call** takes the tools its `tools` and `presets` name, from the caller or
+     baked into a saved model call.
+   - **An agent session** may itself call only the tools its template's `tools`
+     selects. List them by name, in `TAI_AGENTS_DEFAULT_TOOLS` as well: a pattern
+     (`confirm*`) or `all-readable` selects these names too. The list does not bound what a
+     listed tool does, so leave out every tool that passes the test above. Two kinds do:
+     the platform's own tools that write to a feature named above (`create_agent`,
+     `open_session`, `session_input` and the like), and a tool with a parameter that takes a
+     tool's name (`next_tool_name` on a `<tool>_chain` branch, `tools` on
+     `model_call`, `reaction_tool` on `ask`; `tai tools schema <name>` shows the parameters).
+     Where a parameter is an open object, read the tool's docs. A preset that bakes the
+     choice takes it out of the caller's hands.
 4. **Treat tickets as secret.** The bridge secret is required in addition to the
    ticket, so a stolen ticket alone forges nothing — but a ticket plus a `write`
    grant does. Treat hook traces, tool-run records and logs on a confirmations topic

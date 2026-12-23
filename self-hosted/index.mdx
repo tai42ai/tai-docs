@@ -63,22 +63,32 @@ production**; `latest` moves under you.
 - **A default database connection.** `POSTGRES_PASSWORD` has no default — the
   stack refuses to start until it is set. It feeds the `default` database every
   core Postgres store binds to (`TAI_DATABASE_DEFAULT_PG_*`).
+- **The two network subnets.** `TAI_DEFAULT_NETWORK_SUBNET` and
+  `TAI_SANDBOX_CTRL_NETWORK_SUBNET` have no default — the stack refuses to start
+  until both are set. They are the private subnets of the bundle's `default` and
+  `sandbox-ctrl` networks; the bundle's `.env.example` sets `10.231.0.0/24` and
+  `10.231.1.0/24`. Each must be free on the host: every further core stack on the
+  same host sets a pair of its own. Compose applies a subnet only to a network it
+  creates: after setting or changing either key, remove the stack with every profile
+  enabled (volumes are kept) before `docker compose up -d`:
+  `COMPOSE_PROFILES="$(docker compose config --profiles | paste -sd, -)" docker compose down`.
+  A plain `docker compose down` leaves a profile's containers running and the
+  networks they sit on in place.
 - **A Redis URL** once any of these is on: access control, a registered task
   backend, more than one server worker, or config served from a non-`file`
   provider. The Compose bundle registers the arq backend and runs two workers,
   so it presets `TAI_BUS_REDIS_URL` (and the per-feature Redis URLs) for you.
-  The agents layer's default checkpoint store and LLM store need that Redis to
-  carry the JSON and search modules (Redis 8 ships both); the Compose bundle's
-  Redis does.
+  The default checkpoint store needs that Redis to carry the JSON
+  and search modules (Redis 8 ships both); the Compose bundle's Redis does.
 - **Everything else has a working default** — see the
   [settings reference](/reference/settings) for every variable and its default.
 
 ## What the image bundles
 
-The image is the **minimal core**: the platform layers, the agents layer, and
-the baked reference providers — local storage, the arq task backend, the Redis
-identity (API-key) provider, and both sandbox providers — and the built Studio
-SPA. The bundled package set is exactly:
+The image is the **minimal core**: the platform layers, the agents plugin, and the
+baked reference providers — local storage, the arq task backend, the Redis identity (API-key)
+provider, and both sandbox providers — and the built Studio SPA. The bundled
+package set is exactly:
 
 {/* core-roster:start — checked against tai-distribution/docker/pypi-requirements.txt by scripts/check_docs_refs.py; keep this table equal to that pinned set (names only). */}
 
@@ -89,45 +99,51 @@ SPA. The bundled package set is exactly:
 | `tai42-cli` | the `tai` command — the remote client over the server's HTTP API |
 | `tai42-skeleton` | the runtime — the server, plus the local and runtime commands it adds to `tai` (with the `toolbox` and `files` extras) |
 | `tai42-toolbox` | the standard toolbox tools and composition extensions |
-| `tai42-agents` | the agents layer |
+| `tai42-agents` | the platform's long-running agent kinds, each the engine of a session (a kind stays off until a manifest's `agents` entry names its module) |
 | `tai42-storage-local` | the local-disk storage provider |
 | `tai42-backend-arq` | the arq (Redis-only) task backend |
 | `tai42-identity-redis` | the Redis-backed API-key identity provider |
 | `tai42-sandbox-docker` | the container-isolated sandbox provider (weightless; the sandbox stays off until a manifest selects it) |
-| `tai42-sandbox-local` | the direct-on-host sandbox provider (weightless; the sandbox stays off until a manifest selects it) |
+| `tai42-sandbox-local` | the host sandbox provider, a session's namespaces on the host (weightless; the sandbox stays off until a manifest selects it) |
 
 {/* core-roster:end */}
 
 The bundle ships a value for these bundled-plugin variables (a compose-file or
-env-template value; a value the operator must fill is shown as a placeholder):
+env-template value):
 
-{/* bundled-plugin-env:start — the value each row shows is checked against tai-distribution/compose (the docker-compose.yml anchor, each service's environment block, and .env.example) by scripts/check_docs_refs.py; the variable set is derived from the bundled plugins' settings prefixes, so keep every row equal to the value the bundle ships. Operator-fill placeholders use one convention: an image digest the operator replaces shows as `@<digest>`, a value the operator sets shows as `<set by operator>`. */}
+{/* bundled-plugin-env:start — the value each row shows is checked against tai-distribution/compose (the docker-compose.yml anchor, each service's environment block, and .env.example) by scripts/check_docs_refs.py; the variable set is derived from the bundled plugins' settings prefixes, so keep every row equal to the value the bundle ships. */}
 
 | Bundled plugin | Variable | Value the bundle ships |
 | --- | --- | --- |
 | `tai42-backend-arq` | `ARQ_REDIS_URL` | `redis://redis:6379/0` |
 | `tai42-sandbox-docker` | `SANDBOX_DOCKER_HOST` | `tcp://sandbox-engine:2376` |
-| `tai42-sandbox-docker` | `SANDBOX_DOCKER_READINESS_PROBE_ENABLED` | `1` |
+| `tai42-sandbox-docker` | `SANDBOX_DOCKER_NETFILTER_IMAGE` | `docker:28-dind-rootless@sha256:7c3e797187e43738220462658f4586572cbd3bf009f728b21e34d9c5c06ce431` |
 | `tai42-sandbox-local` | `SANDBOX_LOCAL_ROOT` | `/var/lib/tai-sandbox-local` |
 
 {/* bundled-plugin-env:end */}
 
-The bundle does not pass the `tai42-agents` settings: the two session images
-(by digest) and the operator credential (exactly one of
-`TAI_AGENTS_CLAUDE_API_KEY` or `TAI_AGENTS_CLAUDE_OAUTH_TOKEN`) are admin
-settings, set in `config/.env` or saved from Studio. `tai42-storage-local`
-writes under `STORAGE_LOCAL_ROOT_PATH`, which the image sets to `/app/templates`
-(the provider has no default root and refuses every call until it is set); the
-bundle's example manifest selects
-the provider (`storage_module: tai42_storage_local`) and backs `/app/templates`
-with the `tai-storage-local-data` named volume, so stored files survive a
-container recreation. `tai42-identity-redis` presets nothing — it stays off until
-a manifest names it, then reads the shared `TAI_DEFAULT_REDIS_URL`. The two sandbox
-providers stay off until a manifest names one (`sandbox_module`); the variables
-above apply once a provider is selected. The bundle turns the docker sandbox's
-egress-firewall readiness probe on for the session-creating services
-(`SANDBOX_DOCKER_READINESS_PROBE_ENABLED` on serve and backend), which has no
-effect until that provider is active.
+The image carries `tai42-agents`; [Use the ready-made agents](/guides/use-the-ready-made-agents)
+switches its `claude_code` kind on. Its settings — the `claude_code` kind's base image (`TAI_AGENTS_CLAUDE_BASE_IMAGE`),
+by digest, and the deployment's model credential (`TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL`, a
+secret object `{way, fields}`: one of the kind's sign-in ways and that way's fields) — are admin
+settings, set in `config/.env` or saved from Studio.
+
+`tai42-storage-local` writes under `STORAGE_LOCAL_ROOT_PATH`, which the image
+sets to `/app/templates` (the provider has no default root and refuses every call
+until it is set); the bundle's example manifest selects the provider
+(`storage_module: tai42_storage_local`) and backs `/app/templates` with the
+`tai-storage-local-data` named volume, so stored files survive a container
+recreation. `tai42-identity-redis` presets nothing — it stays off until
+a manifest names it, then reads the shared `TAI_DEFAULT_REDIS_URL`.
+
+The two sandbox providers stay off until a manifest names one (`sandbox_module`); the variables
+above apply once a provider is selected. `SANDBOX_DOCKER_NETFILTER_IMAGE` is the
+image the docker sandbox runs its packet-filter helper from: the sandbox engine's
+own image, pinned by digest. The bundle also sets the platform's
+`TAI_SANDBOX_INTERNAL_CIDRS` to
+`${TAI_DEFAULT_NETWORK_SUBNET},${TAI_SANDBOX_CTRL_NETWORK_SUBNET}`, the two network
+subnets you set in `.env` (see [Minimum to run](#minimum-to-run)): the private
+ranges a sandbox session on the `internal` tier reaches.
 
 Every other plugin — the channels, the S3/GitHub storages, the celery/rq
 backends, the connectors, the webhook verifiers, monitoring, accounts, and the
@@ -155,12 +171,13 @@ A tool that fetches a URL server-side — the toolbox
 [`request`](/guides/standard-toolbox) tool, or any tool you write — passes tai's
 URL guard before it connects. The guard is on by default and refuses private,
 loopback, and link-local addresses. Every service in the Compose bundle rides
-the `default` network, which takes a private Docker subnet, so such a tool
-cannot reach another Compose service until you allow that subnet in.
+the `default` network, which sits on the private subnet `TAI_DEFAULT_NETWORK_SUBNET`
+sets, so such a tool cannot reach another Compose service until you allow that
+subnet in.
 
 To let a tool reach a service on the Compose network, set
 [`TAI_URL_GUARD_ALLOW_CIDRS`](/reference/settings#urlguardsettings) to that
-network's CIDR. It is an explicit opt-in — the guard blocks that range until you
+subnet. It is an explicit opt-in — the guard blocks that range until you
 name it, and it bypasses nothing on its own.
 
 A run that only needs to reach the platform itself opens no network at all. The

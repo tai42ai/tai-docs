@@ -30,7 +30,8 @@ an install needs.
 
 [`tai-distribution`](https://github.com/tai42ai/tai-distribution) packages the
 whole platform as one minimal-core container image plus a Docker Compose
-bundle. The image ships the platform core, the agents layer, and the baked
+bundle. The image ships the platform core, the [agents plugin](/plugins/tai42/agents)
+(which carries the one agent kind, the coding agent), and the baked
 reference providers — local storage, the arq backend, redis identity, and both
 sandbox providers — and bakes the built [Studio](/studio) in,
 so a self-hosted install is one image and the services it talks to. Every other
@@ -43,8 +44,9 @@ The image runs `tai` under `tini` (`ENTRYPOINT ["tini", "--", "tai"]`) and its
 default command is `serve`. `tini` is the container's init: it forwards signals to
 `tai` and reaps every orphaned process, such as what a host-sandbox exec leaves
 behind. A container that runs the server itself as PID 1 needs an init of its own
-(`docker run --init`, or an init as the entrypoint). Three long-lived processes come
-out of the same image:
+(`docker run --init`, or an init as the entrypoint).
+
+Three long-lived processes come out of the same image:
 
 | Process | Command | What it does |
 | --- | --- | --- |
@@ -57,8 +59,9 @@ system after a burst of work, so the bundle needs nothing for it — see
 [Memory after a burst](/operate/deploy#memory-after-a-burst).
 
 A one-shot `config-init` step hands the bind-mounted `config/` directory to the
-image's user (uid 1000), since the runtime writes its saved settings there. A
-one-shot `db-migrate` step runs `tai db migrate`, and `serve` and `backend` wait
+image's user (uid 1000), since the runtime writes its saved settings there.
+
+A one-shot `db-migrate` step runs `tai db migrate`, and `serve` and `backend` wait
 for both to complete before they start. It applies the ordered migration chain
 — the core, and each plugin that owns one, installed or loaded by the
 manifest — and is idempotent: a run
@@ -88,6 +91,8 @@ fixed in the file and points the services at each other.
 ```bash
 TAI_VERSION=latest                    # image tag; pin a release in production
 TAI_SERVE_PORT=8000                   # host port for serve
+TAI_DEFAULT_NETWORK_SUBNET=10.231.0.0/24      # required — free on the host
+TAI_SANDBOX_CTRL_NETWORK_SUBNET=10.231.1.0/24 # required — free on the host
 POSTGRES_USER=tai
 POSTGRES_DB=tai
 POSTGRES_PASSWORD=                    # required — openssl rand -hex 24
@@ -95,7 +100,11 @@ ACCESS_CONTROL_ENABLE=false           # the auth-free quickstart shape
 TAI_BACKEND_MODULE=tai42_backend_arq  # which backend the worker runs
 ```
 
-`POSTGRES_PASSWORD` has no default: Compose refuses to start until it is set.
+`POSTGRES_PASSWORD`, `TAI_DEFAULT_NETWORK_SUBNET` and
+`TAI_SANDBOX_CTRL_NETWORK_SUBNET` have no default: Compose refuses to start until
+each is set. The two subnets are the private ranges of the bundle's networks; see
+[Minimum to run](/self-hosted#minimum-to-run) for choosing and changing them.
+
 The `minio` and `celery` service profiles add `MINIO_ROOT_USER`,
 `MINIO_ROOT_PASSWORD`, `STORAGE_S3_BUCKET`, `RABBITMQ_USER`, and
 `RABBITMQ_PASSWORD`. Those profiles drive the S3 storage and celery backend
@@ -177,18 +186,20 @@ last three refuse the door with a `501`; [initializing a deployment whose logins
 covers the case where every human signs in through OIDC.
 
 `ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES` selects further paths served without a
-key. The login routes need no entry — each declares itself a public
+key. A path under one of them is served with nobody to run as, and every tool call
+made with nobody to run as is refused — a plain tool's too. The server refuses to boot
+with a route that runs a tool as its caller under one of these prefixes; a
+[trigger link](/studio/hooks#mint-a-trigger-link) is the way to run a tool from a public
+address.
+
+The login routes need no entry — each declares itself a public
 [pre-authentication route](/concepts/access-control#routes-declare-their-reach) — and
-the app sets none itself. The bundle's value names the Studio's static assets (and
-`/api/login`, which the declarations already cover):
+the Studio needs none either: its
+[dataless shell is served public](/concepts/access-control#the-studio-spa-shell-is-public-its-data-is-not)
+by default. Neither the app nor the bundle sets any.
 
-```bash
-ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES='["/api/login", "/assets", "/vendor", "/favicon.ico", "/tai42-logo-icon.png", "/apple-touch-icon.png", "/"]'
-```
-
-`/health` and `/ready` are deliberately absent: the app already serves them
-public by route-level declaration, and listing them here is rejected at boot as a
-conflict.
+Do not list `/health` or `/ready`: the app already serves them public by
+route-level declaration, and listing them here is rejected at boot as a conflict.
 
 For human sign-in — sessions, roles, invites, and the first admin — add the
 accounts provider described in [Accounts](/operate/accounts).

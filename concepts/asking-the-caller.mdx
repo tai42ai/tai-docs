@@ -8,7 +8,9 @@ An [interaction](/concepts/interactions) normally asks a **person**. A **caller
 ask** asks the **run that called this one** instead: the asking run pauses and hands
 its question up, and the calling run answers by resuming it. Nothing reaches a human
 inbox and nothing is delivered out of band — the question lives entirely between the
-two runs.
+two runs. That holds of a run that is no session's: inside a [session](/concepts/sessions),
+a nested run's caller ask is the session owner's question (see
+[Inside a session](#inside-a-session)).
 
 A tool or agent raises one by passing `to="caller"` to [`ask`](/concepts/interactions):
 
@@ -26,7 +28,7 @@ answer = await ask(
 ask **parks** the asking run and returns a suspension sentinel at once. The answer is
 handed back by whoever resolves the park, never by an answer door. A caller ask may
 carry a structured **`payload`** the resolving run reads in place of (or beside) the
-`question`; `payload` is forbidden on a `to="user"` ask.
+`question`; `payload` is forbidden on a `to="user"` ask of a run that is no session's.
 
 ## Parks on the subject
 
@@ -53,11 +55,16 @@ A `status` is one of `asking` (a pending ask), `running` (an ask being resumed),
 resolved run's waiting outcome that raised). An entry's unset optional fields are
 **absent**, never present as null keys.
 
+The list comes oldest first: an ask by when it was asked, a waiting outcome by when its run
+ended.
+
 A tool run through the background **submit** door answers a park exactly as the
 synchronous run-tool door does: its run record ends `status: parked` carrying the
 `asks` entries above when the tool asked its caller — else the suspension sentinel
 when only a `to="user"` ask is open — alongside the `resumed_interactions` it
-resolved on the way.
+resolved on the way. The ids either one names are open questions somebody can answer, those of
+the runs the tool waits on included. While such a run is still going on it has no open question,
+so a paused run may name none for that moment.
 
 ## The door contract
 
@@ -70,7 +77,7 @@ branches on what is already parked:
 
 | Expression | Yields | Effect |
 | --- | --- | --- |
-| `cancel_expr` | `null`, an id, or a list of ids | Cancel each named park (a whole-chain kill); the delivering channel releases its hold and nothing is delivered to the person. |
+| `cancel_expr` | `null`, an id, or a list of ids | [Cancel](#resume-take-and-cancel) each named park and end its run; the delivering channel releases its hold and nothing is delivered to the person. |
 | `resume_expr` | `null`, `{id, payload}`, a bare id, or a list of these | Resume an ask with an answer (`{id, payload}`), or **take** a waiting outcome (a bare id). |
 | `start_expr` | an object, or `null` | The kwargs the started target runs on; `null` starts nothing. No `start_expr` starts the door's own default kwargs. (A consumer's own door may use the result differently — a [Babelfish holder](/babelfish#calling-another-flow-cancel-resume-start) merges it over the node input instead of starting on it alone.) |
 | `extras_expr` | an object, or `null` | The [`extras`](#extras) mapping handed to the started target. |
@@ -83,8 +90,8 @@ undeclared `$name` is refused at save.
 # cancel_expr — cancel every parked interaction:
 [$parked[].id]
 
-# resume_expr — answer the first pending confirm ask:
-{id: $parked[0].id, payload: {answer: "yes"}}
+# resume_expr — answer the oldest pending confirm ask:
+first($parked[] | select(.status == "asking" and .to == "caller" and .answer_format == "confirm")) | {id, payload: true}
 
 # start_expr — pass the count of what is already parked to the started run:
 {payload: .msg, waiting: ($parked | length)}
@@ -107,22 +114,30 @@ must not treat it as its own commit.
 
 - **Resume** an `asking` caller ask by naming its `id` with a `payload`: the payload
   is the answer, the parked run resumes under its own identity, and its next outcome —
-  a result, fresh caller asks, or a re-park — comes back. A resume is an answer that
+  a result, fresh caller asks, or a re-park — comes back. Where the parked run
+  is nested in other runs, a door that resumes it gets the outcome of the outermost of them. A resume is an answer that
   came over no channel, so the resumed `ask` reads the payload as `answer` with
-  `reply_to` and `params` `null`.
+  `reply_to` and `params` `null`. An ask takes one answer: a resume of an ask that was already
+  answered, cancelled or expired is refused, and the first answer stands. A run that answers and waits for that outcome cannot be one
+  the parked run is itself waiting for, or one nested in it: each would wait only for the other,
+  so the run that answers fails at once with an error that says so.
 - **Take** a `finished` waiting outcome by naming its bare `id`: the resolved run's
   result is returned. Taking a `failed` outcome **raises**, so the taker fails as the
   resolved run did.
-- **Cancel** any parked interaction by naming its `id`: it and every run linked above
-  it are torn down for good. The channel that delivered the ask releases what it held for
+- **Cancel** any parked interaction by naming its `id`: its run is ended for good, and with it
+  every run waiting on it that belongs to the same start; a waiting run started from another
+  place is told that the run failed, and goes on. The runs it was itself waiting on are checked as
+  for [any run that is ended while it waits](/concepts/interactions#ending-a-run-that-waits). The channel that delivered the ask releases what it held for
   it, and a run a door started with a receiver is delivered `withdrawn`, so nothing is said
   to the person (see [Withdrawing a parked ask](/concepts/interactions#withdrawing-a-parked-ask)).
 
 ## Waiting outcomes
 
-When a resumed run finishes but the run that resumed it cannot take the result inline —
-a [hook](/concepts/hooks) or a [schedule](/guides/schedule-a-tool) fire has no
-receiver — the terminal **waits** on the subject as a `finished` (or `failed`) parked
+When a resumed run finishes, every run that waits on it gets its end (see [where the end
+goes](/concepts/interactions#a-model-call-pauses)). Where no run called it, the run that
+resumed it cannot take the result inline — a [hook](/concepts/hooks) or a
+[schedule](/guides/schedule-a-tool) fire has no receiver — and it was started with no
+delivery address, the terminal **waits** on the subject as a `finished` (or `failed`) parked
 entry. The subject's next owner **takes** it. A waiting outcome never taken is dropped
 past a retention horizon and the drop is surfaced as a platform event, never lost
 silently.
@@ -144,18 +159,56 @@ the LLM-facing face of the same door contract:
 | --- | --- |
 | `list_parked()` | Return every parked interaction on the run's subject — the full entries above. |
 | `resume_parked(interaction_id, payload=…)` | With `payload`, resume that ask with the answer; with `payload` omitted, **take** the named waiting outcome. |
-| `cancel_parked(ids)` | Whole-chain kill each named interaction; nothing is delivered to the person. |
+| `cancel_parked(ids)` | [Cancel](#resume-take-and-cancel) each named interaction and end its run; nothing is delivered to the person. |
 
 They read and write the same subject a door contract does, so an agent resolves a
 caller ask by hand exactly as a route resolves one by jq.
 
 ## Hidden from the inbox
 
-A caller ask is **not** a human question. Every user-facing read surface hides it and
+A caller ask of a run that is no session's is **not** a human question. Every user-facing read surface hides it and
 every user-facing resolution door refuses it: it never appears in the [interactions
 inbox](/concepts/interactions#the-doors) or its stream, and the human answer door
 rejects it — a caller ask is resolved only by its calling run resuming, never by a
 person.
+
+## A model call that asks its caller
+
+A [model call](/concepts/agents) is a run that can ask its caller. Where it is the
+outermost run, or nested in a run that is no session's, a `to="caller"` ask of one of its
+tools **pauses** the model call — as a `mode="async"` ask does, and a tool it calls whose
+own run paused — and the model call goes on from where it stood when the question is
+answered. A `mode="sync"` question to a person is answered inside the call instead.
+
+The caller answers through the door contract above: a conversation route's, a hook's or
+a schedule's `resume_expr`, or a run that holds the model call. A conversation route over
+a model call that has no `reply_expr` or no `resume_expr` declares that a caller ask
+cannot land there, so a caller ask on it ends the run that asked, failed with the
+machinery's text.
+
+A resumed run that asks its caller again is judged the same way, by whoever waits for it.
+Where the run or door that resumed it stays for the outcome, that one decides: a run that
+holds it and takes its caller questions gets the question, and any other is judged by its own
+door. Where nobody stays, a run that paused holding it and takes its caller questions gets the
+question; with no such run, the door it was started from decides.
+
+A model call can pause only on a checkpoint store that survives a restart (`redis` or
+`postgres`), with its pause index's Redis configured (`TAI_MODEL_CALL_REDIS_URL`, else
+`TAI_DEFAULT_REDIS_URL`). Elsewhere the ask is refused with the machinery's text,
+`async ask requires a resuming driver (no resume_continuation_tool is bound)`, as an
+error the model reads, and nothing is stored. See
+[A model call pauses](/concepts/interactions#a-model-call-pauses).
+
+## Inside a session
+
+Inside a session, a nested run's `to="caller"` ask has no calling run to hand its question
+to: its caller is the session's engine. So it is the owner's question, as every
+[session ask](/concepts/sessions#asks-inside-a-session) is — in the inbox and on the
+session's question card, the asking call waiting for the answer, nothing parked. Its
+`payload` is the question the owner reads — on the card, in the CLI, as text on a
+channel — and a `free` answer comes back as a structured value. The door contract, the
+parked entries and the three parked-run tools on this page are the words of runs that are
+no session's.
 
 ## The concurrency cap
 
@@ -168,7 +221,8 @@ outcome is counted here but **never** refused, so a result is never lost.
 ## Expiry
 
 A caller ask carries a deadline like any async park, and its `on_expiry` decides what
-a lapsed deadline does: **`kill`** (the default) tears the whole run chain down, while
+a lapsed deadline does: **`kill`** (the default) ends the run and the runs waiting on it that
+belong to the same start, while
 **`resume`** resumes the parked run with the reserved expiry marker so it takes its
 expiry branch. See [async parks](/concepts/interactions#sync-and-async).
 

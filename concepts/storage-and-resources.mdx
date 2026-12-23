@@ -25,10 +25,12 @@ line as the storage section's error instead of failing the whole export.
 A provider's `list(directory=None)` answers every stored path when no directory is given;
 given a directory, it answers only the paths beneath it (those starting with
 `directory_prefix(directory)`), read from the backend by that prefix rather than by listing
-the whole store, and `[]` for a directory holding nothing. A blank directory raises
-`ValueError`. `load_object(path)` answers a `StoredObject`, the bytes and the content type
-`stat` reports; its default makes two reads, `load_bytes` and `stat`, and a backend that
-answers both in one read overrides it.
+the whole store, and `[]` for a directory holding nothing. A directory that is the storage
+root or above it (`""`, `"/"`, `"."`, `"a/.."`, `"../a"`) raises `ValueError`, and so does one
+whose form with its surrounding slashes dropped is no store key (`"a//b"`, `"d/../e"`).
+`load_object(path)` answers a `StoredObject`, the bytes and the content type `stat` reports;
+its default makes two reads, `load_bytes` and `stat`, and a backend that answers both in one
+read overrides it.
 
 ## The ResourceManager
 
@@ -103,7 +105,7 @@ platform's own reading (a tool that is not registered names none).
 The delete refusal reads, for one object:
 
 ```text
-stored template 'jq/gate' cannot be deleted — held by:
+file jq/gate cannot be deleted — held by:
 - hook 'h' names 'jq/gate' at condition
 remove those references first
 ```
@@ -119,7 +121,7 @@ extends or imports, at any depth. Every write of a stored object — `tai storag
 `POST /api/upload-template`) and the Storage screen, and each row of a
 [backup restore](/operate/backup-and-restore) — first compiles, with the new content in place,
 every state template one of whose bodies reads the written id, exactly as the template's save
-compiles it. When any of them fails, the write is refused (`409`) and nothing is written, so no
+compiles it, as the writer. When any of them fails, the write is refused (`409`) and nothing is written, so no
 write leaves a saved template with a program body its save would refuse:
 
 ```text
@@ -134,8 +136,13 @@ answer's `holders` list carries the same entries in the caller's view. Content t
 text is refused by every template whose bodies read the id (`the new content is not UTF-8
 text`). A restore judges each row on the store as the restore leaves it — the state templates and
 texts it restores stand in for the stored ones — and names a refused row with its reason in
-the storage section's `errors`; the rest of the section still restores. With the states feature off, no write
-is checked.
+the storage section's `errors`; the rest of the section still restores. With the states feature off, no state
+template judges a write.
+
+A body that meets a stored text the writer cannot read is not judged by the write: it is judged
+where it runs, as the user it runs for. The [jq library](/concepts/jq-library) judges a write the
+same way: a write of a text a library file includes is refused when the library, rendered as the
+writer with the new text in place, no longer builds, and the library's holder line comes first.
 
 A plugin that caches something built from rendered templates follows the same eviction.
 `tai42_app.storage.template_reads()` is a context manager that records, into the set it
@@ -206,7 +213,7 @@ Storage is **dead by default** — the skeleton ships no provider. With none
 registered, `tai storage info` reports the empty state (`present: false`, a `200`
 so a UI renders it cleanly) while every CRUD door answers an honest `501` rather
 than a fabricated default. A store key is a relative, `/`-separated name with no
-empty, `.` or `..` segment and no backslash. The storage file actions, the template
+empty, `.` or `..` segment, no backslash and no NUL. The storage file actions, the template
 doors, both entry doors and restore refuse any other spelling with a `400` (a per-row
 error on restore). The CLI and the Studio refuse a key with a `.` or `..` segment
 before sending, since their HTTP clients would rewrite it, and send every other
@@ -215,12 +222,12 @@ or `--base64` (decoded bytes), and an existing id is overwritten.
 
 The store's `jq-library/` place holds the [jq library](/concepts/jq-library) files, which
 are checked as one library, and against every stored state template's programs, before they
-are written. The storage and template write doors —
-upload, delete, directory delete, `upload-template`, `delete-template`, `delete-template-dir`
-— refuse a key that is `jq-library` or lies under it with a `400` naming the library's own
-doors, `PUT /api/jq-library/files` and `PUT /api/state-templates/{name}`. The read doors read
-the library files like any other stored text. A backup carries them in its own `jq_library`
-section, never in the `storage` section.
+are written. They are platform objects, not stored files: the storage and template doors list,
+read and delete none of them, and a write through those doors whose key is `jq-library` or lies
+under it is refused with a `400` naming the library's own doors — `PUT /api/jq-library/files`,
+`PUT /api/state-templates/{name}`, `DELETE /api/state-templates/{name}` and the `jq_library`
+section of `POST /api/backup/import`. A backup carries them in its own `jq_library` section,
+never in the `storage` section.
 
 The presence answer (`GET /api/storage` / `tai storage info`) is a core,
 always-mounted read: it is answerable in every deployment, including one that mounts
@@ -240,10 +247,9 @@ tai templates render --text '{"id": "<id>"}'
 Stored content is one of the sections the [backup](/operate/backup-and-restore)
 surface can export and restore.
 
-A module may mark a prefix of the store as not backed up, so backups leave the objects
-under it out, or as unlisted, so no storage or template listing shows them while they
-stay readable and deletable by id. Inbound media carries both marks; see
-[inbound media](/operate/storage#inbound-media) for how a plugin declares one.
+The backup's `storage` section carries the stored files, each with its ownership record, and
+no other object of the store: the jq library's files travel in their own section, and
+[inbound media](/operate/storage#inbound-media) is in none.
 
 <Note>
 A specific storage provider's configuration — its bucket, credentials, or paths —

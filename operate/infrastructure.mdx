@@ -29,11 +29,17 @@ A missing service shows up in one of four ways:
   uses the shared `TAI_DEFAULT_REDIS_URL`. Setting the shared URL turns on every Redis
   feature at once (see [Default connection namespace](/concepts/config-and-secrets#default-connection-namespace)).
 - **Plain Redis or Redis with modules.** Almost every feature runs on any standard
-  `redis-server` with no modules (`redis:7`, `redis:8` or Valkey). The `redis` checkpoint store and the
-  `redis` LLM store, both the default, are the exceptions: they need the JSON and search
+  `redis-server` with no modules (`redis:7`, `redis:8` or Valkey). The `redis` checkpoint store,
+  the default, is the exception: it needs the JSON and search
   modules. Redis 8 ships both, and the Compose bundle's Redis is Redis 8. A Redis 7 needs
-  RedisJSON and RediSearch loaded. On a plain Redis the store's setup fails with
+  RedisJSON and RediSearch loaded. On a plain Redis the checkpoint store's setup fails with
   `unknown command 'FT._LIST'`.
+- **No eviction of stored keys.** The Redis API-key provider keeps the only copy of each key's
+  identity record in Redis, with no expiry. Leave `maxmemory-policy` at `noeviction`, the Redis
+  default, on that Redis. Under an `allkeys-*` policy a full Redis deletes those records: API keys
+  stop working. A key that lost only its lookup entry keeps an identity record that revoking it
+  does not delete: the revoke stops the old key, but it works again if a key with the same owner
+  is later minted for the same id.
 
 ## The minimal deployment
 
@@ -64,6 +70,7 @@ Two defaults need a service unless you change them:
 | Schema check | Postgres (the `skeleton` database, the `states` database, and the database of each loaded plugin's chain) | `TAI_DATABASE_<NAME>_PG_*`, `TAI_DB_BINDING_*` | A chain whose database is not configured is not checked; a chain on a declared [component binding](/concepts/config-and-secrets#component-bindings) whose database is not configured refuses boot. With a database set and a migration pending, boot is refused with `Run 'tai db migrate'`. See [Upgrades](/self-hosted/upgrades). |
 | Background tool runs | Plain Redis | `TAI_TOOL_RUNS_REDIS_URL` | Off. |
 | Interactions and notifications | Plain Redis | `INTERACTIONS_REDIS_URL` | Off. |
+| Model call pauses | Plain Redis for the pause index, and a checkpoint store that survives a restart (`redis` or `postgres`) | `TAI_MODEL_CALL_REDIS_URL`, `LLM_PROVIDER_CHECKPOINT` | A model call cannot pause: an async ask inside one is refused. See [A model call pauses](/concepts/interactions#a-model-call-pauses). |
 | Rate limiting on public doors | Plain Redis | `TAI_RATE_LIMIT_REDIS_URL` | Public doors are not throttled. Boot logs one `WARNING`. |
 | Hooks | Plain Redis | `HOOKS_REDIS_URL` | In memory, with a `WARNING`. In-memory hooks and their kept runs are dropped on every config reload and on restart. Each `tai serve` worker refuses to boot without it when there is more than one worker, and boot is refused for a registered execution backend at any worker count. |
 | Conversations | Plain Redis | `CONVERSATIONS_REDIS_URL` | In memory, with a `WARNING`. Every routing operation answers `501`. |
@@ -73,9 +80,8 @@ Two defaults need a service unless you change them:
 | Run index | Postgres (the `skeleton` database) | `TAI_DATABASE_<NAME>_PG_*` | Runs are not indexed. |
 | Connectors | Postgres (the `skeleton` database), plain Redis, and the `CONNECTORS_*` keys | `TAI_DATABASE_<NAME>_PG_*`, `CONNECTOR_STORE_REDIS_URL` | No Postgres: off. No Redis: the token cache reads Postgres, with a `WARNING`, and starting an OAuth connection fails at first use. |
 | Checkpoint store for runs | `redis` (default): Redis with the JSON and search modules (Redis 8). `postgres`: Postgres. `memory` or `sqlite`: nothing (development only). | `LLM_PROVIDER_CHECKPOINT`, `LLM_PROVIDER_CHECKPOINT_CONN_STRING` | Fails at first use. With no conn string, `redis` reads `REDIS_URL` or `TAI_DEFAULT_REDIS_URL`, and `postgres` reads the base `PG_*` settings. See [Checkpoints](/operate/checkpoints). |
-| LLM store (retrieval and deep agents) | `redis` (default): Redis with the JSON and search modules (Redis 8). `postgres`: Postgres. `memory` or `sqlite`: nothing. | `LLM_PROVIDER_STORE`, `LLM_PROVIDER_STORE_CONN_STRING` | Fails at first use. |
 | Schedules | An execution backend plugin that exposes scheduling | — | Answers `501`. |
-| Storage | A storage provider plugin | `storage_module` in the manifest | Answers `501`. |
+| Storage | A storage provider plugin for the stored files; beside it, for a second `tai serve` worker or a registered execution backend, Postgres (the `skeleton` database) for the stored files' records | `storage_module` in the manifest, `TAI_DATABASE_<NAME>_PG_*` | No storage provider: answers `501`. One worker and no execution backend: the records are kept in the storage provider. A second worker or an execution backend with no Postgres: every stored-file door answers `501 the stored file store is not configured: set TAI_DATABASE_<NAME>_PG_PASSWORD`. |
 | Inbound media | A storage provider plugin for the bytes, and the conversations store for each file's record | `storage_module` in the manifest, `CONVERSATIONS_REDIS_URL`, `MEDIA_INGEST_*` | No storage provider: every inbound file is rejected, the sender reads `That attachment could not be received.`, and a web chat upload answers `503` with `media_store_unavailable`. See [Inbound media](/operate/storage#inbound-media). |
 
 `tai doctor` checks the `skeleton` database (with the migrator identity), its schema,
@@ -89,7 +95,7 @@ other Redis features.
 | --- | --- | --- | --- |
 | [`identity-redis`](/plugins/tai42/identity-redis) | Plain Redis | `TAI_IDENTITY_REDIS_URL` | Boot is refused: the provider's health check reads Redis at startup. |
 | [`accounts-postgres`](/plugins/tai42/accounts-postgres) | Postgres, and plain Redis for the login throttle | `TAI_DB_BINDING_TAI42_ACCOUNTS_POSTGRES`, `TAI_ACCOUNTS_REDIS_URL` | No database: the boot schema check is skipped. A pending migration refuses boot. With neither `TAI_ACCOUNTS_REDIS_URL` nor `TAI_DEFAULT_REDIS_URL` set, `/ready` answers `503` and password logins fail closed. |
-| [`agents`](/plugins/tai42/agents) | An LLM provider; the core checkpoint store; plain Redis for parking and the workspace lease; a sandbox provider for `claude_code` and `langchain_deep_agent`; the LLM store and an embedding provider for `retrieval_tools_agent` | `LLM_PROVIDER_*`, `TAI_AGENTS_REDIS_URL`, `sandbox_module` | A park without a durable checkpoint store or the agents Redis is refused. A sandbox agent without a sandbox provider fails at first use. |
+| [`agents`](/plugins/tai42/agents) | A sandbox provider for the session a `claude_code` engine runs in, and that engine's sign-in: a connection of the kind's connector, else `TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL` | `sandbox_module`, `TAI_AGENTS_CLAUDE_DEPLOYMENT_CREDENTIAL` | With no sandbox provider, no session gets a compute (`SandboxUnavailableError`). A `claude_code` turn with no sign-in is refused. |
 | [`backend-arq`](/plugins/tai42/backend-arq), [`backend-rq`](/plugins/tai42/backend-rq) | Plain Redis, the worker bus, and the shared hooks registry | `ARQ_REDIS_URL`, `RQ_REDIS_URL` | With both its own URL and `TAI_DEFAULT_REDIS_URL` unset, it connects to `redis://localhost:6379/0` and fails there. No bus or an in-memory hooks registry: boot is refused. |
 | [`backend-celery`](/plugins/tai42/backend-celery) | A broker (AMQP such as RabbitMQ, or Redis), a result backend, Redis for the beat schedule, the worker bus, and the shared hooks registry | `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`, `CELERY_REDBEAT_REDIS_URL` | An unset broker uses `TAI_DEFAULT_REDIS_URL`, else `amqp://localhost:5672//`. No bus or an in-memory hooks registry: boot is refused. |
 | [`channel-slack`](/plugins/tai42/channel-slack), [`channel-twilio`](/plugins/tai42/channel-twilio), [`channel-whatsapp`](/plugins/tai42/channel-whatsapp) | The vendor's account, a public HTTPS URL for inbound, and plain Redis | `CHANNEL_<NAME>_REDIS_URL` | No Redis: fails at first use. |
@@ -99,7 +105,7 @@ other Redis features.
 | [`mcp-dynamic-postgres`](/plugins/tai42/mcp-dynamic-postgres) | Postgres | `PG_HOST`, `PG_DB`, `PG_USER`, `PG_PASSWORD` | The server fails at startup without `PG_DB`, `PG_USER` or `PG_PASSWORD`. |
 | [`monitoring-langfuse`](/plugins/tai42/monitoring-langfuse) | A Langfuse project and an OTLP endpoint | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | When `monitoring_module` selects it, boot is refused without the three `LANGFUSE_*` keys. |
 | [`sandbox-docker`](/plugins/tai42/sandbox-docker) | A Docker daemon | `SANDBOX_DOCKER_HOST` | The sandbox reaper stops soon after start, `/ready` answers `503`, and the process exits. |
-| [`sandbox-local`](/plugins/tai42/sandbox-local) | A local directory, no isolation | `SANDBOX_LOCAL_ROOT` | — (development only) |
+| [`sandbox-local`](/plugins/tai42/sandbox-local) | A Linux host with the namespace tools and unprivileged user namespaces, and a local directory | `SANDBOX_LOCAL_ROOT` | A session create is refused, naming the missing tool or the step the host denies. |
 | [`storage-local`](/plugins/tai42/storage-local) | A local directory | `STORAGE_LOCAL_ROOT_PATH` | Fails at first use. |
 | [`storage-s3`](/plugins/tai42/storage-s3) | S3 or S3-compatible object storage | `STORAGE_S3_BUCKET`, `STORAGE_S3_*` | Fails at first use. |
 | [`storage-github`](/plugins/tai42/storage-github) | A GitHub repository and a token | `STORAGE_GITHUB_USERNAME`, `STORAGE_GITHUB_REPO`, `STORAGE_GITHUB_TOKEN` | Fails at first use. |
@@ -112,7 +118,7 @@ other Redis features.
 | Plugin | What it needs | Setting | Without it |
 | --- | --- | --- | --- |
 | `config-kubernetes` | The Kubernetes API (read and update the Secret, read and patch the ConfigMap, and `get`, `create`, `update` and `delete` on `coordination.k8s.io` leases for the exclusive write span), and the worker bus | `TAI_CONFIG_MODE=kubernetes`, `CONFIG_K8S_*` (`CONFIG_K8S_WRITE_LEASE_NAME` names the Lease) | No bus: boot is refused. Without the Lease permissions, every config write fails with a permission-denied error. |
-| `sandbox-kubernetes` | The Kubernetes API (pods, `pods/exec`, PVCs, NetworkPolicies) | `SANDBOX_K8S_NAMESPACE`, `SANDBOX_K8S_*` | No namespace: the sandbox reaper stops soon after start, `/ready` answers `503`, and the process exits. |
+| `sandbox-kubernetes` | The Kubernetes API for `sandboxclaims` in the sandbox-only namespace, and reads of its `sandboxwarmpools` and `sandboxtemplates`; the daemon token file | `SANDBOX_K8S_NAMESPACE`, `SANDBOX_K8S_SANDBOXD_TOKEN_FILE`, `SANDBOX_K8S_*` | Boot is refused without `SANDBOX_K8S_NAMESPACE` or `SANDBOX_K8S_SANDBOXD_TOKEN_FILE`: the sandbox's registration reads both. |
 | `identity-oidc` | An OIDC issuer | `TAI_IDENTITY_OIDC_ISSUER`, `TAI_IDENTITY_OIDC_AUDIENCE` | Boot is refused without them, or when the issuer's discovery or JWKS cannot be fetched. |
 | `accounts-oidc` | OIDC issuers, plain Redis for sessions and login state, and Postgres for the invitation flow | `TAI_ACCOUNTS_OIDC_*`, `TAI_ACCOUNTS_OIDC_REDIS_URL`, `TAI_DB_BINDING_TAI42_ACCOUNTS_OIDC`, `TAI_PUBLIC_BASE_URL` | Boot is refused without `TAI_ACCOUNTS_OIDC_STATE_KEY` and `TAI_PUBLIC_BASE_URL`, when an issuer cannot be reached, or when its Redis (`TAI_ACCOUNTS_OIDC_REDIS_URL`, or `TAI_DEFAULT_REDIS_URL` when unset) is unset, unreachable, or lacks `GETDEL` (Redis 6.2 or later). `/ready` answers `503` when that Redis stops answering. |
 
@@ -132,7 +138,7 @@ These shapes are fine on a laptop and wrong in production:
 
 - `ACCESS_CONTROL_ENABLE=false`: no auth on any request.
 - `LLM_PROVIDER_CHECKPOINT=memory` or `sqlite`: runs do not survive a restart and cannot park.
-- `sandbox-local`: sandboxed code runs on the host with no isolation.
+- `sandbox-local`: sandboxed code runs on the host as the server's own user, with no container.
 - One worker with in-memory hooks, conversations and sub-MCP registrations.
 - `CHANNEL_WEB_SESSION_COOKIE_SECURE=false`: the web chat cookie over plain HTTP.
 

@@ -1,133 +1,367 @@
 ---
 title: "Agents"
-description: "LLM-driven capabilities and how they are authored."
+description: "The two kinds of run — a model call, and an agent in a session — and the agent templates and agent kinds a session runs."
 icon: "robot"
 ---
 
-An agent is an LLM-driven capability registered alongside tools. You author it
-against one uniform contract — the `Agent` ABC — and the [manifest](/concepts/manifest)
-loads it the same way it loads a tool module.
+A model reaches the platform's tools in one of two kinds of run:
 
-## The Agent contract
+- **A model call** — one call and its answer: a prompt, the tools the caller names, and an
+  answer, with a conversation it remembers where the caller names one. It holds no workspace
+  and no sandbox.
+- **An agent in a session** — a long-running engine, such as Claude Code, that works in a
+  [session](/concepts/sessions)'s sandbox turn after turn.
 
-The whole agent shape is owned once by the contract: the `Agent` ABC with its
-default stream and drain behaviour, the neutral spec descriptors, and a typed
-event vocabulary. The skeleton adds no agent implementation of its own — it
-surfaces the contract in its own namespace and registers agents against the app.
+A model call is never a session, and a session's engine is never a model call; a session's
+engine may call a model call as it calls any platform tool.
 
-You register an agent with a decorator that also names it. The skeleton
-synthesizes the agent's JSON `run` tool from its declared input model, so an agent
-is callable exactly like any other tool:
+## The model call
+
+The model call is one operation of the platform, reachable two ways that are one call path:
+
+- its route, `POST /api/model-call`;
+- its tool, `model_call`, which any run may call as it calls every platform tool — a flow, a
+  schedule, a hook, a conversation route, a session's engine, or a person on the Tools page.
+
+Its one-line description, the text every listing of it shows: "Call a model with a prompt,
+optional tools, an optional answer schema and an optional thread it remembers; returns the
+answer." From the command line it is [`tai model call`](/reference/cli/model); the walk is
+[Call a model](/guides/call-a-model).
+
+### What a call takes
+
+| Field | What it says |
+| --- | --- |
+| `input` | `{text, attachments, unseen}`: the words given to the model (inline, or a stored template with its render kwargs), the images and documents it reads, and the lines of the conversation it has not seen. At least one of `text` and `attachments`. |
+| `instructions` | The system prompt: inline, or a stored template with its render kwargs. |
+| `tools` | The model's reach: tool names or trailing-`*` patterns, or `"all-readable"`. Absent, the model has no tools. |
+| `presets` | Base tools bound to fixed kwargs, each offered to the model as a tool of its own name. |
+| `response_format` | A JSON Schema with a top-level `title`, or a stored schema. Absent, the answer is free text. |
+| `llm_provider`, `llm_kwargs` | The model's provider, and settings merged over the deployment's `LLM_*` settings. |
+| `max_steps` | This call's step bound. Absent, `TAI_MODEL_CALL_DEFAULT_MAX_STEPS`. |
+| `thread`, `checkpoint`, `checkpoint_provider` | The conversation the call continues, the point of it to continue from, and the store it lives on ([below](#the-thread)). |
+| `system_content_kwargs`, `user_content_kwargs` | Keys merged onto the system message's and the input's text block, a provider's cache mark among them ([below](#system-prompt-caching)). |
+| `subject` | The route's field, not the tool's: the [subject](/concepts/states#the-subject) the end of a paused run waits on as an outcome when nobody waits for it ([below](#a-pause)). |
+
+An attachment takes one of four forms: a media id from `POST /api/media`, or the served
+reference of one; a stored file, `{file: <resource_id>}`; or an image by its URL,
+`{url: <an http or https URL, or an image's data: URI>}`, which the model's provider fetches.
+Every field is checked before anything is written or run, so the route and the tool refuse alike:
+an empty input, a media that is unknown, expired or not yours, an unknown tool, two tools of one
+name, a schema with no `title`, a field that needs a `thread` given without one.
+
+The model's reach is `tools` intersected with what the caller may call, computed once at the
+call's start; every tool call the model then makes runs under the caller's identity, checked
+again at the call. A step is one model request and the tool calls it asks for; the call ends
+when the model answers with no tool call, at its step bound, on an error, or on a pause.
+
+### A structured answer
+
+With a `response_format`, the call picks how the model answers in that shape once, before any
+request:
+
+- **the provider's native grammar**, where the model declares native structured output, its
+  provider is one the platform binds natively (Anthropic, OpenAI, xAI, Google), and the schema
+  fits that provider's grammar;
+- else **a forced tool call** over the schema, where the model allows forced tool choice;
+- else the call is refused before any request: `400 model '<model>' (provider '<provider>')
+  cannot produce the requested structured output: <why>`.
+
+For Anthropic a schema fits unless it holds one of: a recursive `$ref`; `allOf` beside a `$ref`
+in one node; a numeric constraint (`minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`,
+`multipleOf`); a string `minLength`, `maxLength` or `pattern`; an array constraint (`maxItems`,
+`uniqueItems`, `contains`, `minContains`, `maxContains`, or a `minItems` above 1); an object or
+an array as an `enum` member; an object whose `additionalProperties` is not `false`; more than 16
+parameters using `anyOf` or a type array; more than 24 optional parameters. A schema outside it
+takes the tool path.
+
+Every answer that ends the loop is checked against the schema. A structured answer that does not
+parse or does not validate, and a final answer with none, goes back to the model with the reason
+and is asked again, up to `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES` re-prompts over the whole call;
+past them the call fails with the `422` [below](#the-answer). A failed attempt never reaches the
+call's messages or its stream.
+
+### The model's address and key
+
+The caller's `llm_kwargs` are merged over the deployment's `LLM_*` settings, the caller's value
+winning. A call that sets its own channel sends its own `api_key`, else the stand-in key
+`no-key`, which a server with no key ignores: neither the deployment's key nor the provider's key
+variable in the host's environment goes to it. On Ollama, credentials in the address
+(`http://user:pass@host`) or an `authorization` header in its client options are the call's key,
+and no stand-in is sent; every other provider sends the stand-in beside the address's credentials. A call's
+channel is every setting that decides which server receives the request or by which path it
+travels: its address (`base_url`), a proxy (`openai_proxy`, `anthropic_proxy`), an HTTP client
+or transport of its own (`http_client` and `http_async_client` for OpenAI and xAI, `client` and
+`async_client` for Mistral), and the HTTP client's options (`client_args` for Google;
+`client_kwargs`, `sync_client_kwargs` and `async_client_kwargs` for Ollama), each under its own
+name or the provider's alias for it. A channel setting or the key given inside `model_kwargs` is
+refused. A google call that sets its own channel is refused in Vertex mode. Where the deployment's key
+belongs to a gateway, set `LLM_BASE_URL`.
+
+### Tools on demand
+
+The model does not see every tool's definition on every step. Its prompt lists each tool of its
+reach by name and one line, and the model loads the full definition of the ones it needs through
+the loop's own tool, `tool_search` ("Find tools by what they do, or by name. Returns up to
+max_results tools with a one-line description each and loads them, so you can call them from
+your next step."). A loaded tool stays loaded for the rest of the call, and on a thread for the
+calls that continue it. `TAI_TOOLS_SEARCH_MAX_RESULTS` is `tool_search`'s default and ceiling.
+
+### The answer
+
+The route answers `200 {run_id, answer, usage}`: `answer` is the model's final text, or the
+validated structured object where `response_format` was given; `usage` is
+`{input_tokens, output_tokens, cost_usd}`, its `cost_usd` always `null`: the call reports no
+cost. The tool returns `answer` alone. Each call is one row
+of the runs index, kind `model-call`, with the tools the model called, their results and the
+figures.
+
+Arguments the call does not take are a `400` that names every one refused, joined by `; `: a field
+it does not know by its place, as `unknown field input.text.colour`.
+
+A call that ends with neither an answer nor a pause is refused, never handed back as a value to
+inspect:
+
+| Refusal | When |
+| --- | --- |
+| `422 the model call reached its step bound (<n>) without an answer` | the step bound is reached |
+| `422 the model produced no output matching response_format after <n> attempts` | the re-prompts for a structured answer are spent (`LLM_LOOP_STRUCTURED_OUTPUT_RETRIES`) |
+| `502 the model refused the request: <the provider's text>` | the provider's own error |
+| `502 the model's response carried no usage figures` | a model response without its usage figures |
+| `504`, the budget's text | a synchronous call still running when `TAI_TURN_TIMEOUT_SECONDS` cuts it, 3 seconds before the budget ends (at half of a budget under 6 seconds) |
+| `409 thread <thread> is still busy after <n> seconds: <state>` | a call on a [thread](#the-thread) whose running call, or whose [paused run](#a-pause) being resumed, did not end within the redelivery horizon |
+| `409 thread <thread> is the thread of the call this one runs inside: give it another thread, or none` | a tool of a call that calls the model on that call's own thread |
+| `409 thread <thread> holds a paused call of this run: give it another thread, or none` | a call on a thread where a call of the same run stands [paused](#a-pause) |
+| `409 thread <thread> is the thread of the call this delete runs inside: delete it once that call has ended` | a tool of a call that [deletes or erases](/concepts/client-conversations#conversation-lifetime) that call's own thread |
+| `501 thread <thread> needs the model call's Redis on a deployment with more than one worker: set TAI_MODEL_CALL_REDIS_URL or TAI_DEFAULT_REDIS_URL` | a `thread` where several workers, or an execution backend, have no shared Redis for it |
+| `503 the model call lost its hold on thread <thread> while running (its lease expired or another worker took it); what it wrote stands in the thread` | the worker could not keep its hold on the thread |
+| `422 tool <tool> answered audio, which the model call does not pass to the model` | a tool of the loop answered with audio |
+
+On the tool each is the tool error of the same words. A tool's own failure inside the loop is not
+the call's: the model reads it as the tool's error and goes on.
+
+### The stream
+
+With `Accept: text/event-stream` the same route streams the run's events as they happen, each
+frame `event: <name>` and `data: <json>`: `reasoning.delta {text}`, `message.delta {text}`,
+`tool.call {call_id, name, arguments}`, `tool.result {call_id, name, ok, result | error}`,
+`message.final {text, structured?}` and `usage {input_tokens, output_tokens, cost_usd}`, the
+answer's `usage` with its `null` cost. One
+frame ends the stream: `result`, the JSON form's object, or `error {code, message}`, its code one
+of `step_bound`, `structured_output_missing`, `provider_error`, `usage_missing`, `timeout`,
+`unsupported_tool_result` or `engine_error`. A refusal of the input is its HTTP status, before
+any frame.
+
+With a `response_format`, a model step reaches the stream whole when it ends, and the structured
+answer's own tool call is never a frame. A client that leaves the stream before its last frame
+ends the run; a client that leaves the JSON form ends nothing, and the run goes to its end.
+
+### The thread
+
+A **thread** is the memory of a model call: a conversation the caller names, which the call
+reads, continues and adds to. A second call on the same `thread` goes on from the first, on any
+worker; a call with no `thread` remembers nothing and leaves nothing.
+
+- **Whose it is.** A thread name is one principal's: two principals who name `notes` hold two
+  threads. A route's turns, a schedule and a hook run as their record's key, so the thread is
+  that key's principal's.
+- **What it holds.** Each input, each answer, each tool call and its result, and the tools the
+  model loaded. The system prompt is each call's own and never stored, so a call may change
+  `instructions`, the model, the tools or the schema and keep the conversation.
+- **One call at a time.** Calls on one thread run one after the other, whichever door or worker
+  they come through: a later call waits for the one running, within its own time budget. A tool
+  cannot call the model on the thread of the call it runs inside. A deployment with more than one
+  worker, or with an execution backend, needs the model call's Redis for a thread
+  (`TAI_MODEL_CALL_REDIS_URL`, else `TAI_DEFAULT_REDIS_URL`).
+- **The lines handed first.** `input.unseen` lines, oldest first, are written into the thread
+  before the input, so the model reads them as the conversation before it.
+- **A checkpoint.** `checkpoint` names a point of the thread; the call runs from it, and what
+  it adds becomes the thread's latest.
+- **Where it lives.** In the checkpoint store of `checkpoint_provider`, else the deployment's
+  (`LLM_PROVIDER_CHECKPOINT`); the same name on another provider is another thread.
+- **Its life.** It is kept `LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES` after its last
+  write; a call that names a thread past its retention starts it again, empty.
+
+### A pause
+
+A tool the model calls may ask a person. A question asked to wait — the builtin `ask` in
+`mode="sync"` — is answered inside the call. Outside a session, a question asked to come back
+later — an `ask` in `mode="async"`, an `ask` to the run's caller, or a tool whose own run paused —
+**pauses** the run: the run stops, its worker is free, and it goes on from where it stood when
+the answer comes, hours later and on any worker.
+
+A run can pause where its thread's store survives a restart and the pause index has its Redis
+(`TAI_MODEL_CALL_REDIS_URL`, else `TAI_DEFAULT_REDIS_URL`). A call with no `thread` pauses the
+same, on a thread of its own that nobody continues. Where the run cannot pause, an async ask is
+refused with the machinery's text, `async ask requires a resuming driver (no
+resume_continuation_tool is bound)`, which the model reads as the tool's error.
+
+While it is paused, the route answers `200 {run_id, pause, usage}`, the tool the platform's
+paused answer, and the stream's `result` frame carries the `pause`; none of them waits for the
+answer. A question to a person is answered in the inbox, the CLI or on the channel it was
+delivered on; a question to the caller is answered by the caller through `visit`. Every run that
+waits on the paused run gets its end ([where the end
+goes](/concepts/interactions#a-model-call-pauses)). Where no run called it, its end goes to whoever
+resumed it and waits for it, else the run's delivery address, else it waits
+as an outcome on the run's subject (the route's `subject`); a run with none of the three drops its
+end, and the server logs that it did. A later call on a paused thread first ends the waiting run,
+out loud: its questions are withdrawn. The questions a call left asked when it was lost before
+it could pause (its worker gone) are withdrawn by the next call on the thread too, so none stays
+waiting in an inbox. A later call made inside the paused run itself, on the
+thread it paused on, is refused instead: `409 thread <thread> holds a paused call of this run: give
+it another thread, or none`. Where the resumer waits for the run's end and the resumed run loses
+its hold on the thread, the run ends failed with that refusal's text, and the questions it left
+are withdrawn. Where the resumed run finds the thread busy past the bound instead, the resumer is
+refused with `409 thread <thread> is still busy after <n> seconds: <state>` and nothing is
+written: the run stays paused and the platform tries the answer again, until the run goes on or
+another call on the thread ends it, writing the answers it was given in their places.
+
+Inside a session's bridge call nothing pauses: every ask is the session's, addressed to its
+owner, and the asking call waits for the answer (see
+[asks inside a session](/concepts/sessions#asks-inside-a-session)).
+
+### A saved model call
+
+A **saved model call** is a [preset](/concepts/presets) whose base tool is `model_call`: its
+fixed kwargs bake any of the call's fields — instructions, tools, presets, a schema, a model,
+the cache marks, a checkpoint provider, a thread — and the caller supplies the rest, `input` at
+least. It is a tool of its own name that a model, a flow, a schedule, a conversation route or a
+person calls, owned, private until shared, versioned and tagged as every preset is. Its run is a
+model call, its row naming the preset and its version.
+
+A tool it names, in `tools` or as the base tool of an entry of `presets`, is
+[checked when it is saved](/concepts/presets#every-stored-reference-is-checked-at-write) and held
+while it is named: renaming that tool is refused with a `409` listing the saved call, and while it
+names a `state_*` tool, deleting a state is refused too. A trailing-`*` pattern and `all-readable`
+name no tool, so nothing they match is checked or held: a tool matched only by a pattern can be
+renamed, and a state it writes deleted, with no refusal.
+
+### On a conversation route
+
+A conversation route whose target is `model_call`, or a saved model call, answers each message
+through a model call with no program written: the turn hands it the message's text, its media,
+and the conversation's lines it has not seen, and sets `thread` to the route's thread, so each
+address has its own memory. A saved model call that bakes `thread` keeps one memory for every
+address. See [the conversation bridge](/reference/conversation-bridge).
+
+### Context management
+
+Before each model request the loop trims the conversation to fit a token budget — the default
+context-management strategy, configurable via `CONTEXT_OVERFLOW_METHODS` — keeping the most
+recent turns and dropping older ones; a trim that drops history logs a warning. With
+`TRIMMING_MIDDLEWARE_STRATEGY=first` it keeps the earliest messages and the current turn instead,
+and drops what lies between.
+
+The newest human message is never discarded: when the budget cannot hold the call's own
+`instructions` plus the current turn (the newest human message and what follows it), the run raises
+a typed `TrimmingBudgetTooSmallError` naming the budget rather than answering from the instructions
+alone. Raise the budget with `TRIMMING_MIDDLEWARE_MAX_TOKENS`.
+
+Any system message found in a thread's stored history is stripped before the model sees it, so
+the prompt holds only the call's own `instructions` and the list of
+[tools on demand](#tools-on-demand). The instructions count against the trimming budget; that list
+and the loaded tool definitions do not.
+
+### System-prompt caching
+
+Every model request re-sends the whole system prompt. On a provider that takes a system-prompt
+cache breakpoint, marking that stable prefix lets the provider cache it and read it back on later
+requests instead of re-billing it. This marking is **on by default**
+(`LLM_LOOP_SYSTEM_PROMPT_CACHE_DEFAULT=true`), server-wide; a provider that takes no mark gets
+none.
+
+A call overrides the default with `system_content_kwargs`: leave it unset to take the default,
+pass `{}` for no mark, or pass a mark of your own. `user_content_kwargs` merges onto the input's
+text block; on a thread only the newest input's mark is sent, so per-call marking stays within a
+provider's per-request breakpoint cap.
+
+### Settings
+
+| Setting (default) | What it sets |
+| --- | --- |
+| `TAI_MODEL_CALL_DEFAULT_MAX_STEPS` (`50`) | The step bound a call takes when it sets no `max_steps`. |
+| `TAI_MODEL_CALL_REDIS_URL`, `TAI_MODEL_CALL_REDIS_MAX_CONNECTIONS` (`10`) | The Redis of the pause index and of the hold on a thread; unset, `TAI_DEFAULT_REDIS_URL`. With neither URL a run cannot pause, and a thread on a deployment with more than one worker is refused. |
+| `TAI_MODEL_CALL_THREAD_LEASE_SECONDS` (`60`) | How long a worker's hold on a thread lasts without a refresh. |
+| `TAI_MODEL_CALL_THREAD_LEASE_REFRESH_SECONDS` (`20`) | How often a worker refreshes its hold on a thread. |
+| `TAI_MODEL_CALL_CHAINED_PARK_HORIZON_CAP_HOURS` (`168`) | The longest a model call waits paused on a nested run's answer. |
+| `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES` (`3`) | How many times a non-conforming answer is re-prompted. |
+| `LLM_LOOP_SYSTEM_PROMPT_CACHE_DEFAULT` (`true`) | Whether a system prompt with no mark of the caller's gets the provider's default cache mark. |
+
+A thread's store and its life are the `LLM_PROVIDER_CHECKPOINT*` settings. Every setting is on the [settings reference](/reference/settings).
+
+## An agent in a session
+
+A long-running engine runs inside a [session](/concepts/sessions): a person's live run of an
+agent template, with a sandbox, a workspace and turns. An **agent** is a versioned
+[template](/concepts/sessions#the-agent-template) of what a session is made of: its
+instructions, skills, tools, environment and network tier. A person opens a session from a
+template, and the session runs on the **agent kind** the template's `kind` field names.
+
+### Agent kinds
+
+An agent kind is a plugin item of kind `agent-kind` ([what a kind is](/concepts/sessions#what-a-kind-is)).
+The platform owns the session — its record, its event log, its input queue, its workspace and
+its sandbox session — and the kind owns what runs inside that sandbox session during a turn:
+the engine, its base environment, the hosts it dials, the directory it reads skills from, and
+its own settings.
+
+Every kind implements the same interface, the `AgentKind` protocol of
+`tai42_contract.agent_kinds`, and the platform hands every call the same runtime, a
+`SessionRuntime`. The full surface is in the
+[`tai42_contract.agent_kinds` reference](/reference/python-sdk/contract-agent-kinds).
+
+### How a kind is installed
+
+A kind registers itself when its item's module is imported, through the app's agent-kinds
+namespace:
 
 ```python
-from pydantic import BaseModel
-from tai42_contract.agent import Agent
 from tai42_contract.app import tai42_app
 
-
-class GreetInput(BaseModel):
-    text: str
-    times: int = 1
-
-
-@tai42_app.agents.agent("echo_agent")
-class EchoAgent(Agent):
-    tool_name = "echo_agent"
-    tool_description = "Echo text a number of times."
-    ToolInput = GreetInput
-
-    async def run(self, *, text: str = "", times: int = 1, **_):
-        return text * times
+tai42_app.agent_kinds.register(MyKind())
 ```
 
-An agent whose run can park (it async-asks, or its tool calls park it) declares that its
-run tool can pause, `meta={"tai42/pauses": True}` on the decorator, like any
-[tool that can pause](/guides/build-a-tool#tools-that-can-pause). A tool an agent calls
-that parks without that declaration fails the agent's run with `UndeclaredPauseError`
-naming the tool; the model is never handed a tool error to retry around, so the tool's
-body runs once.
+Registration reads the kind together with its item, the `agent-kind` entry of the
+`tai-plugin.yml` packaged beside the kind's class. A declaration the registration refuses
+— a sign-in connector the item does not ship, a setting named in two roles, a skills
+directory outside `/workspace`, a name another kind already holds — raises, so the import
+fails and the plugin cannot load. `tai42_app.agent_kinds.get(name)` answers the installed
+kind of that name, or `None`.
 
-An `ask` inside an agent's run returns `{answer, reply_to, params}`, as it does anywhere
-(see [Block or park](/guides/use-interactions#block-or-park-sync-and-async)). A parked
-agent run resumes through the agents' continuation tool (`agent_resume`), which is run
-with `{interaction_id, ask_result}` and hands the waiting `ask` the `ask_result` object
-unchanged.
+A kind is on when its plugin is installed and the [manifest](/concepts/manifest)'s `agents:`
+section names its module, one entry `{title, module, include, exclude}`; installing a plugin
+that provides an `agent-kind` item adds its entry, titled by its module:
 
-## Streaming events
-
-An agent run streams a typed sequence of `StreamEvent`s rather than returning a
-single blob. The vocabulary covers message deltas and finals, reasoning steps,
-tool-call and tool-result steps, structured finals, interrupt finals, and run
-usage. The event producers — the projection over the agent runtime's updates and
-messages — live in the agents runtime; a client renders the frames as they arrive.
-
-When a run carries a `response_format`, the structured result reaches a
-user-visible stream **only** as the terminal structured final — the stream carries
-no synthetic structured-output tool-call/result frame for the internal call that
-produced it.
-
-A structured-output run that never conforms, or one that exhausts its graph step
-limit, ends with a typed non-fatal terminal — `structured_output_unresolved_final`
-(the schema, the attempts, the last validation error) or `recursion_limit_final`
-(the limit) — that a calling run or route branches on by `type` rather than receiving a
-generic failure. The re-prompt bound is the server-wide
-`TAI_AGENTS_STRUCTURED_OUTPUT_REPROMPT_CAP` (default 3).
-
-Run an agent and watch its stream from the CLI:
-
-```bash
-tai agents run <name> --input '{"text": "hi", "times": 2}'
+```yaml manifest.yml
+agents:
+  - title: tai42_agents.claude_code
+    module: tai42_agents.claude_code
 ```
 
-## Context management
+`include` names the module's kinds to switch on; left empty, every kind the module holds is on
+but those `exclude` names.
+Switching a kind on or off is an administrator's act, like the manifest.
 
-Before each model call an agent trims its conversation history to fit a token
-budget — the default context-management strategy, configurable via
-`CONTEXT_OVERFLOW_METHODS` — keeping the most recent turns and dropping older
-ones; a trim that drops history logs a warning. The newest human message is never discarded: when the
-budget cannot hold the system prompt plus the current message, the run raises a
-typed `TrimmingBudgetTooSmallError` naming the budget rather than answering from
-the system prompt alone, so an overflow surfaces loudly instead of returning a
-silently wrong reply. Raise the budget with `TRIMMING_MIDDLEWARE_MAX_TOKENS`.
+### Listing the installed kinds
 
-The system prompt is **per-run configuration**, supplied fresh at each model call
-(`create_agent(system_prompt=...)`) — it is never stored in thread or checkpoint
-state. Any system message found in replayed thread history is stripped before the
-model sees it, so the prompt comes only from the run's own configuration; it counts
-against the trimming budget above.
+`tai agents kinds` (`GET /api/agent-kinds`) lists every installed kind — the kinds that are on —
+with its description, its capabilities (whether its engine reads images, answers a structured
+value, or runs a template's own image), the schema a template's `kind_settings` validate
+against, its skills directory and its sign-in connector. A template of a kind that is off is
+refused.
 
-## System-prompt caching
+### The shipped kind
 
-Every agent turn re-sends its whole system prompt. On a provider that takes a
-system-prompt cache breakpoint, marking that stable prefix lets the provider cache
-it and read it back on later turns instead of re-billing it. This marking is **on
-by default** (`TAI_AGENTS_SYSTEM_PROMPT_CACHE_DEFAULT=true`), server-wide; a provider
-that caches without a mark, or supports none, is left unmarked.
+The [agents plugin](/plugins/tai42/agents) ships one kind,
+[`claude_code`](/plugins/tai42/agents#claude-code): "Run Claude Code inside a session: the
+real claude binary over the Agent SDK, with the platform's tools, your skills, commands and
+subagents." [Use the ready-made agents](/guides/use-the-ready-made-agents) is its walk, and
+[Author an agent](/guides/author-an-agent#build-an-agent-kind) builds a kind of your own.
 
-A `tools_agent` node overrides the default with `system_content_kwargs`: leave it
-unset to take the default, pass `{}` to opt the node out (no mark), or pass an
-explicit mark of your own. Most agent faces carry the default; the retrieval agent
-and the Claude Code agent are excluded — see [the agents
-plugin](/plugins/tai42/agents) for the per-face detail.
+## See also
 
-## Authored agents
-
-Beyond code-defined agents, you can author an agent as a saved spec that rides the
-[versioning spine](/concepts/versioning-spine) — a preset that bakes the agent's
-preset-bakeable fields. Authored agents version and roll back exactly like
-[presets](/concepts/presets), so an agent's configuration evolves without breaking
-its callers.
-
-## Composition
-
-An agent can drive other agents as sub-agents and chain multi-step work. That
-compositional side — sub-agents and the ready-made set — is its own pillar:
-[deep agents](/concepts/deep-agents). The platform ships ready-made deep agents
-that run that durable, code-executing work over the [sandbox](/concepts/sandbox) —
-the execution surface an agent reaches for a persistent workspace and code — see
-[the agents plugin](/plugins/tai42/agents) and
-[the guide](/guides/use-the-ready-made-agents).
-
-See the [author-an-agent guide](/guides/author-an-agent) for the full authoring
-path and the [Python SDK reference](/reference/python-sdk/index) for the `Agent`
-ABC and the `StreamEvent` types.
+- [Call a model](/guides/call-a-model) — the model call, step by step.
+- [Sessions](/concepts/sessions) — templates, sessions and what a kind is.
+- [Use the ready-made agents](/guides/use-the-ready-made-agents) — run the Claude Code kind in a session.
+- [Author an agent](/guides/author-an-agent) — write a template, and build an agent kind.
+- [Agents plugin](/plugins/tai42/agents) — the kind's reference.

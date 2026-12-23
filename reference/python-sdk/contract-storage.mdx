@@ -7,17 +7,19 @@ icon: "database"
 
 The base content-store contract.
 
-``Storage`` is "where content is stored" — distinct from
+`Storage` is "where content is stored" — distinct from
 `tai42_contract.template` ("what we do with it", the render mixins). The store
-exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete`` /
-``delete_dir``, the metadata read ``stat`` (content type and byte size), the bounded
-read ``load_range``, the binary surface ``load_bytes`` / ``upload_bytes`` and the
-whole-object read ``load_object`` (the bytes with their content type), with the
-module-level ``assert_not_root`` guarding deletes against the store root. ``stat`` and
-``load_range`` are abstract: only the backend knows an object's size and how to read a
-slice of it without reading all of it. ``load_bytes`` / ``upload_bytes`` ship
-text-bridging defaults and ``load_object`` a default built on ``load_bytes`` and
-``stat``; binary-native backends override them.
+exposes the text surface `load` / `list` / `upload` / `delete`, the set delete
+`delete_objects`, the metadata read `stat` (content type and byte size), the bounded
+read `load_range`, the binary surface `load_bytes` / `upload_bytes` and the
+whole-object read `load_object` (the bytes with their content type). The module-level
+`canonical_store_key` is the one rule of what a store key is and `is_name_segment` of what
+its segments name; `assert_not_root` (guarding deletes against the store root) and
+`directory_prefix` read them. `stat` and
+`load_range` are abstract: only the backend knows an object's size and how to read a
+slice of it without reading all of it. `delete_objects` ships a default built on
+`delete`, `load_bytes` / `upload_bytes` text-bridging defaults and `load_object` a
+default built on `load_bytes` and `stat`; a backend with a native form overrides them.
 
 ## ObjectStat
 
@@ -29,9 +31,9 @@ class ObjectStat(BaseModel)
 
 Metadata for a stored object, returned by `Storage.stat`.
 
-Carries the content type and the byte size. ``content_type`` is the MIME type
+Carries the content type and the byte size. `content_type` is the MIME type
 consumed for media gating (a backend that stores no metadata infers it from the
-path, a metadata-bearing backend returns the stored type); ``size`` is the stored
+path, a metadata-bearing backend returns the stored type); `size` is the stored
 object's length in bytes. Frozen: a stat snapshot is a value, not a mutable handle.
 
 **Attributes**
@@ -54,7 +56,14 @@ class Storage(ABC)
 The abstract object-store contract: load, list, upload and delete objects by path.
 
 Files and directories share one id space; a backend maps missing objects to
-``FileNotFoundError`` and colliding paths to `StoragePathConflictError`.
+`FileNotFoundError`, colliding paths to `StoragePathConflictError`, and a
+path or content it refuses to hold to `ValueError` naming why.
+
+An upload is seen whole: a reader of `path` while an upload runs gets the object as it
+stood (or `FileNotFoundError` where none stood) or the new one entire, never part of
+either. An upload that fails or is cut short leaves one of those two as well; the error the
+caller gets does not say which, and the backend may still commit the new object after the
+caller has it.
 
 ### Members
 
@@ -66,13 +75,13 @@ Files and directories share one id space; a backend maps missing objects to
 async load(self, path: str) -> str
 ```
 
-Return the content at ``path``.
+Return the content at `path`.
 
-Must raise ``FileNotFoundError`` when the item does not exist — the
-manager relies on that exact type to map a missing ``{% include %}`` /
-``{% extends %}`` dependency to Jinja's ``TemplateNotFound`` (so
-``{% include ... ignore missing %}`` works). Content that is not UTF-8
-text must raise ``UnicodeDecodeError`` (a strict decode, never a lossy
+Must raise `FileNotFoundError` when the item does not exist — the
+manager relies on that exact type to map a missing `{% include %}` /
+`{% extends %}` dependency to Jinja's `TemplateNotFound` (so
+`{% include ... ignore missing %}` works). Content that is not UTF-8
+text must raise `UnicodeDecodeError` (a strict decode, never a lossy
 substitution) — the manager maps it to a typed not-a-text-template error.
 Any other failure (auth, network) must propagate as its own error.
 
@@ -93,11 +102,11 @@ async list(self, directory: str | None = None) -> builtins.list[str]
 
 Return stored object paths, in no guaranteed order.
 
-With no ``directory``, every object in the store. With a ``directory``, only the
+With no `directory`, every object in the store. With a `directory`, only the
 objects beneath it (the paths starting with `directory_prefix` of it), read
 from the backend by that prefix rather than by listing the whole store; a
-directory holding no objects answers ``[]``. A blank ``directory`` raises
-``ValueError``.
+directory holding no objects answers `[]`. A `directory` `directory_prefix`
+refuses raises its `ValueError`.
 
 **Parameters**
 
@@ -114,9 +123,9 @@ directory holding no objects answers ``[]``. A blank ``directory`` raises
 async upload(self, path: str, content: str) -> None
 ```
 
-Store ``content`` at ``path`` (create or overwrite).
+Store `content` at `path` (create or overwrite).
 
-Files and directories share one id space, so an upload whose ``path``
+Files and directories share one id space, so an upload whose `path`
 collides with the store's existing shape — an id that still names a
 non-empty directory, or an id nested beneath an id already held as a file
 — raises `StoragePathConflictError`. An id naming an empty leftover
@@ -138,9 +147,9 @@ directory is free to hold a file.
 async delete(self, path: str) -> None
 ```
 
-Delete the object at ``path``, raising ``FileNotFoundError`` when it does not exist.
+Delete the object at `path`, raising `FileNotFoundError` when it does not exist.
 
-A caller wanting idempotent semantics maps that ``FileNotFoundError`` to a no-op.
+A caller wanting idempotent semantics maps that `FileNotFoundError` to a no-op.
 
 **Parameters**
 
@@ -149,25 +158,27 @@ A caller wanting idempotent semantics maps that ``FileNotFoundError`` to a no-op
 | `path` | `str` | — | — |
 
 
-#### delete_dir
+#### delete_objects
 
-`tai42_contract.storage.Storage.delete_dir`
+`tai42_contract.storage.Storage.delete_objects`
 
 ```python
-async delete_dir(self, path: str) -> None
+async delete_objects(self, paths: Sequence[str]) -> None
 ```
 
-Delete every object under ``path``.
+Delete every object of `paths`; an object already absent is deleted already.
 
-Path and existence validation (``ValueError`` / ``FileNotFoundError``) must complete
-before any deletion begins — once destruction starts, failures surface as other
-exception types, so callers can treat those two as pre-mutation.
+An empty `paths` deletes nothing. A failure once deletion began propagates as the
+backend raises it, with the objects before it possibly deleted.
+
+Default: `delete` per path, its `FileNotFoundError` taken as deleted. A backend
+with a bulk delete (e.g. S3) overrides, so a set costs it one request per batch.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `path` | `str` | — | — |
+| `paths` | `Sequence[str]` | — | — |
 
 
 #### load_bytes
@@ -178,7 +189,7 @@ exception types, so callers can treat those two as pre-mutation.
 async load_bytes(self, path: str) -> bytes
 ```
 
-Return the raw bytes at ``path``, with the same ``FileNotFoundError`` contract as `load`.
+Return the raw bytes at `path`, with the same `FileNotFoundError` contract as `load`.
 
 Text-bridge default: reads the text via `load` and UTF-8 encodes it,
 so a text-only backend serves bytes for free. A binary-native backend
@@ -199,9 +210,9 @@ so a text-only backend serves bytes for free. A binary-native backend
 async load_object(self, path: str) -> StoredObject
 ```
 
-Return the bytes and the content type of the object at ``path``.
+Return the bytes and the content type of the object at `path`.
 
-Raises ``FileNotFoundError`` when the object does not exist, as `load` does.
+Raises `FileNotFoundError` when the object does not exist, as `load` does.
 
 Default: `load_bytes` for the bytes and `stat` for the type, two
 backend reads. A backend that answers both in one read (e.g. S3, whose object
@@ -222,13 +233,13 @@ read carries its stored type) overrides, so a caller wanting both makes one call
 async upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None
 ```
 
-Store raw ``data`` at ``path``, optionally tagging ``content_type``.
+Store raw `data` at `path`, optionally tagging `content_type`.
 
-Text-bridge default: STRICT-decodes ``data`` as UTF-8 and stores it via
-`upload`; ``content_type`` is ignored (a text backend keeps no MIME
-metadata). The decode never passes ``errors=`` — non-UTF-8 bytes raise
-``UnicodeDecodeError`` loudly rather than corrupting the stored content. A
-binary-native backend overrides to store ``data`` and ``content_type`` as-is.
+Text-bridge default: STRICT-decodes `data` as UTF-8 and stores it via
+`upload`; `content_type` is ignored (a text backend keeps no MIME
+metadata). The decode never passes `errors=` — non-UTF-8 bytes raise
+`UnicodeDecodeError` loudly rather than corrupting the stored content. A
+binary-native backend overrides to store `data` and `content_type` as-is.
 
 **Parameters**
 
@@ -247,9 +258,9 @@ binary-native backend overrides to store ``data`` and ``content_type`` as-is.
 async stat(self, path: str) -> ObjectStat
 ```
 
-Return the content type and the byte size of the object at ``path``.
+Return the content type and the byte size of the object at `path`.
 
-Raises ``FileNotFoundError`` when the object does not exist; a directory is
+Raises `FileNotFoundError` when the object does not exist; a directory is
 not an object.
 
 **Parameters**
@@ -267,11 +278,11 @@ not an object.
 async load_range(self, path: str, start: int, length: int) -> bytes
 ```
 
-Return at most ``length`` bytes of the object at ``path``, from byte ``start``.
+Return at most `length` bytes of the object at `path`, from byte `start`.
 
-Fewer bytes when the object ends first, ``b""`` when ``start`` is at or past
-the end. ``length == 0`` answers ``b""`` with no request to the backend (and
-so checks no existence). Raises ``FileNotFoundError`` when the object does not
+Fewer bytes when the object ends first, `b""` when `start` is at or past
+the end. `length == 0` answers `b""` with no request to the backend (and
+so checks no existence). Raises `FileNotFoundError` when the object does not
 exist. Never reads the whole object to answer.
 
 **Parameters**
@@ -298,7 +309,7 @@ A single id space is shared by files and directories, so one id can name only
 one of them: an id that still names a directory holding objects cannot also
 become a file, and an object cannot be stored beneath an id already held as a
 file. A backend raises this instead of leaking a backend-specific error, so a
-surface maps it to a 409 conflict. ``path`` is the rejected id; ``conflicts``
+surface maps it to a 409 conflict. `path` is the rejected id; `conflicts`
 names the stored ids it collides with.
 
 **Attributes**
@@ -320,7 +331,7 @@ conflicts_summary(self) -> str
 
 The conflicting ids as a human string, capped at `_MESSAGE_CONFLICT_CAP`.
 
-Beyond the cap a ``… and N more`` tail is appended; the full list stays on
+Beyond the cap a `… and N more` tail is appended; the full list stays on
 `conflicts`.
 
 
@@ -335,7 +346,7 @@ class StoredObject(BaseModel)
 
 A stored object's bytes and its content type, returned by `Storage.load_object`.
 
-``content_type`` is the same MIME type `Storage.stat` reports. Frozen: a read
+`content_type` is the same MIME type `Storage.stat` reports. Frozen: a read
 object is a value, not a mutable handle.
 
 **Attributes**
@@ -355,19 +366,36 @@ object is a value, not a mutable handle.
 assert_not_root(path: str) -> None
 ```
 
-Reject a directory path that resolves to the storage root.
+Reject a directory path that is the storage root or above it (see `_at_or_above_storage_root`).
 
-A blank path, one consisting only of slashes and dots (``""``, ``"."``,
-``"/"``, ``"  "``), or one whose normalized form escapes to or above the
-root (``"a/.."``, ``"./x/../.."``) would target every stored item, so
-deleting it is refused. Shared by all storage backends to keep the guard
-identical.
+Such a path would target every stored item or none under the root, so deleting it is
+refused. A path holding a name (`is_name_segment`) that stays beneath the root,
+`"...."` and `" "` included, is a directory.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `path` | `str` | — | — |
+
+
+## canonical_store_key
+
+`tai42_contract.storage.canonical_store_key`
+
+```python
+canonical_store_key(key: str) -> str
+```
+
+Return `key` when it is a canonical store key; raise `ValueError` naming what it breaks otherwise.
+
+A store key is `/`-separated names (`is_name_segment`) with no backslash and no NUL.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
 
 
 ## directory_prefix
@@ -378,14 +406,37 @@ identical.
 directory_prefix(directory: str) -> str
 ```
 
-The key prefix every object beneath ``directory`` starts with: the directory and one ``/``.
+The key prefix every object beneath `directory` starts with: the directory and one `/`.
 
-Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A blank
-``directory`` (``""``, ``"/"``) names no directory and raises ``ValueError``.
+Surrounding slashes are dropped (`"a/b/"` and `"/a/b"` are `"a/b/"`). A `directory`
+that is the storage root or above it (as `assert_not_root` reads it: `""`, `"/"`,
+`"."`, `"a/.."`, `"../a"`) raises `ValueError` naming the root; any other whose
+stripped form is no store key (`canonical_store_key`) raises `ValueError` naming the
+key rule.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `directory` | `str` | — | — |
+
+
+## is_name_segment
+
+`tai42_contract.storage.is_name_segment`
+
+```python
+is_name_segment(segment: str) -> bool
+```
+
+Whether `segment` of a `/`-separated store key or directory path is a name.
+
+Every segment is a name but the empty one, `.` and `..`; spaces and dots inside a
+segment are part of its name (`"...."` and `" "` are names).
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `segment` | `str` | — | — |
 

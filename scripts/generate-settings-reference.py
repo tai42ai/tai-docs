@@ -56,6 +56,7 @@ try:
     from tai42_skeleton.app.route_registry import load_api_routes
 
     from _plugin_settings import _all_settings_subclasses, discover_plugins, import_plugin_settings
+    from mdx_escape import mdx_code_cell, mdx_code_span, mdx_table_cell
 except ImportError as exc:  # pragma: no cover - environment guard
     print(
         f"generate-settings-reference: the tai42_skeleton/tai42_kit packages are not "
@@ -211,27 +212,6 @@ def audit_secrets(groups: list[dict]) -> None:
         raise SystemExit(1)
 
 
-def mdx_cell(text: str) -> str:
-    """Escape a value for safe inclusion in a plain-text MDX table cell."""
-    return (
-        str(text)
-        .replace("|", "\\|")
-        .replace("{", "&#123;")
-        .replace("}", "&#125;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
-
-
-def code_cell(text: str) -> str:
-    """Wrap a value in an inline code span for an MDX table cell.
-
-    Inside a code span MDX leaves ``{``/``}``/``<``/``>`` literal, so only the
-    table delimiter ``|`` needs escaping.
-    """
-    return "`" + str(text).replace("|", "\\|") + "`"
-
-
 # Default factories that build an empty container are literal defaults, as is a
 # factory that only assembles constants; a factory that reaches a module or calls a
 # function computes its value from the generating machine (CPU count, hostname,
@@ -308,7 +288,7 @@ def render_default(field: dict) -> str:
         return "—"
     if isinstance(default, str) and default.startswith(_LOCAL_TMP_DIR):
         default = _CANONICAL_TMP_DIR + default[len(_LOCAL_TMP_DIR) :]
-    return code_cell(json.dumps(default))
+    return mdx_code_cell(json.dumps(default))
 
 
 def render_description(field: dict, resolve_nested: Callable[[str], tuple[str, str]] | None = None) -> str:
@@ -324,11 +304,11 @@ def render_description(field: dict, resolve_nested: Callable[[str], tuple[str, s
     parts: list[str] = []
     description = field.get("description")
     if description:
-        parts.append(mdx_cell(description))
+        parts.append(mdx_table_cell(description))
     nested = field.get("nested_group")
     if not field.get("env_var") and nested:
         display, anchor = resolve_nested(nested) if resolve_nested else (nested, _anchor(nested))
-        parts.append(f"Grouped settings — see [{mdx_cell(display)}](#{anchor}).")
+        parts.append(f"Grouped settings — see [{mdx_table_cell(display)}](#{anchor}).")
     if field.get("secret"):
         parts.append("Secret.")
     if field.get("key_material"):
@@ -350,7 +330,7 @@ def render_reload(field: dict) -> str:
     """
     if not field.get("env_var"):
         return "—"
-    return code_cell(field.get("reload_class") or "hot")
+    return mdx_code_cell(field.get("reload_class") or "hot")
 
 
 def render_env_var(field: dict) -> str:
@@ -358,7 +338,7 @@ def render_env_var(field: dict) -> str:
     env_var = field.get("env_var")
     if not env_var:
         return "—"
-    return code_cell(env_var)
+    return mdx_code_cell(env_var)
 
 
 def render_fallback(field: dict) -> str:
@@ -372,7 +352,7 @@ def render_fallback(field: dict) -> str:
     default_var = field.get("default_namespace_var")
     if not default_var:
         return "—"
-    return f"[{code_cell(default_var)}]({DEFAULT_NAMESPACE_DOC})"
+    return f"[{mdx_code_cell(default_var)}]({DEFAULT_NAMESPACE_DOC})"
 
 
 def count_rows(groups: list[dict]) -> tuple[int, int]:
@@ -502,7 +482,7 @@ def render(groups: list[dict]) -> str:
         heading = _heading_of(group, groups_by_name)
         lines.append(f"## {heading}")
         lines.append("")
-        lines.append(f"Module `{group['module']}`.")
+        lines.append(f"Module {mdx_code_span(group['module'])}.")
         lines.append("")
         if group.get("note"):
             lines.append(group["note"])
@@ -512,7 +492,7 @@ def render(groups: list[dict]) -> str:
         resolve_nested = _resolve_nested_from(group, groups_by_name)
         for field in group["fields"]:
             required = "Required" if field.get("required") else "Optional"
-            type_cell = code_cell(field["type"]) if field.get("type") else "—"
+            type_cell = mdx_code_cell(field["type"]) if field.get("type") else "—"
             cells = (
                 render_env_var(field),
                 type_cell,

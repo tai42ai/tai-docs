@@ -11,7 +11,8 @@ Guarantees: header + install line + permissions table + per-item anchors render;
 image references rewrite to the committed path; the canonical validator refuses
 unsafe third-party mdx; a non-raster image is refused; an unmapped first-item kind
 is a loud failure naming it; an empty enumeration is a loud nonzero exit; the nav
-group is built grouped by first-item kind.
+group is built grouped by first-item kind, a ``skill`` listing under "Skills" after
+"Agents" and an ``agent-kind`` listing under "Agents".
 """
 
 from __future__ import annotations
@@ -48,8 +49,7 @@ def _spec(namespace: str = "tai42", first_kind: str = "tool") -> dict:
 
 
 def _descriptor_spec() -> dict:
-    """A descriptor-only listing: ``package`` null, one oauth connector item whose
-    provider descriptor names its client credential env vars."""
+    """A descriptor-only listing: ``package`` null, one hosted server item shipping a connector."""
     return {
         "spec_version": 1,
         "namespace": "tai42",
@@ -59,21 +59,11 @@ def _descriptor_spec() -> dict:
         "description": "Connect to Acme.",
         "premium": False,
         "permissions": {"network": True, "subprocess": False, "filesystem": False},
-        "provides": [
-            {
-                "kind": "connector",
-                "name": "acme",
-                "description": "Acme OAuth connector.",
-                "provider": {
-                    "id": "acme",
-                    "kind": "oauth",
-                    "origin": "system",
-                    "client_id_env": "CONNECTORS_ACME_CLIENT_ID",
-                    "client_secret_env": "CONNECTORS_ACME_CLIENT_SECRET",
-                },
-            }
-        ],
+        "provides": [{"kind": "mcp-server", "name": "acme", "description": "Acme connector.", "connector": {}}],
     }
+
+
+_ACME_ENV = [{"name": "ACME_REGION", "secret": False}, {"name": "ACME_TOKEN", "secret": True}]
 
 
 def _files(body: str = "Body text ![pic](./images/pic.png)\n", image: bytes = _PNG) -> dict[str, bytes]:
@@ -85,13 +75,13 @@ def _files(body: str = "Body text ![pic](./images/pic.png)\n", image: bytes = _P
 
 
 def test_process_listing_renders_header_and_anchors() -> None:
-    plan = gen_plugins.process_listing(_spec(), _files())
+    plan = gen_plugins.process_listing(_spec(), _files(), [])
     page = plan["pages"]["plugins/tai42/demo"]
 
     assert plan["main_slug"] == "plugins/tai42/demo"
     assert plan["group"] == "Tools"
     assert 'title: "Demo Plugin"' in page
-    assert "tai plugins install tai42-demo" in page
+    assert "tai marketplace install tai42/demo\n" in page
     assert "| Network | yes |" in page
     assert "| Subprocess | no |" in page
     # Per-item anchors.
@@ -111,19 +101,19 @@ def test_process_listing_renders_header_and_anchors() -> None:
 def test_descriptor_listing_install_line_and_registry() -> None:
     """A descriptor-only listing (package null) installs by ref with env flags, and
     its registry row carries a null package rather than crashing on a missing key."""
-    plan = gen_plugins.process_listing(_descriptor_spec(), _files(body="Body.\n"))
+    plan = gen_plugins.process_listing(_descriptor_spec(), _files(body="Body.\n"), _ACME_ENV)
     page = plan["pages"]["plugins/tai42/connector-acme"]
 
     # Install by namespace/name ref, never a null package name.
-    assert "tai plugins install tai42/connector-acme" in page
+    assert "tai marketplace install tai42/connector-acme" in page
     assert "None" not in page.split("## Permissions")[0]
     # EVERY var gets its VALUE via --env; the secret takes an ADDITIONAL bare
     # --secret mark (never `--secret NAME=...`, which passes a value to a
     # mark-only flag).
-    assert "--env CONNECTORS_ACME_CLIENT_ID=..." in page
-    assert "--env CONNECTORS_ACME_CLIENT_SECRET=..." in page
-    assert "--secret CONNECTORS_ACME_CLIENT_SECRET" in page
-    assert "--secret CONNECTORS_ACME_CLIENT_SECRET=..." not in page
+    assert "--env ACME_REGION=..." in page
+    assert "--env ACME_TOKEN=..." in page
+    assert "--secret ACME_TOKEN" in page
+    assert "--secret ACME_TOKEN=..." not in page
     # The registry snapshot row emits a null package (consumers skip it).
     assert plan["registry"]["package"] is None
     # It shelves under the connect group, like a package-delivered connector.
@@ -131,29 +121,54 @@ def test_descriptor_listing_install_line_and_registry() -> None:
     print("  descriptor: ref install line + env/secret flags + null registry package")
 
 
-def test_install_command_package_and_descriptor() -> None:
-    """install_command uses the distribution when present, the ref otherwise; a
-    descriptor supplies every value via --env and marks the secret with a BARE
-    --secret (the mark-only flag, no =VALUE)."""
-    assert gen_plugins.install_command(_spec()) == "tai plugins install tai42-demo"
-    assert gen_plugins.install_command(_descriptor_spec()) == (
-        "tai plugins install tai42/connector-acme "
-        "--env CONNECTORS_ACME_CLIENT_ID=... --env CONNECTORS_ACME_CLIENT_SECRET=... "
-        "--secret CONNECTORS_ACME_CLIENT_SECRET"
-    )
-    print("  install_command: package by name, descriptor by ref, --env values + bare --secret")
+def test_install_command_names_the_listing_and_its_required_env() -> None:
+    """Packaged or not, the line installs by ref, gives every required var a value via
+    --env and marks a secret one with a BARE --secret (the mark-only flag, no =VALUE)."""
+    for spec, ref in ((_spec(), "tai42/demo"), (_descriptor_spec(), "tai42/connector-acme")):
+        assert gen_plugins.install_command(spec, []) == f"tai marketplace install {ref}"
+        assert gen_plugins.install_command(spec, _ACME_ENV) == (
+            f"tai marketplace install {ref} --env ACME_REGION=... --env ACME_TOKEN=... --secret ACME_TOKEN"
+        )
 
 
-def test_install_command_missing_package_key() -> None:
-    """A spec that OMITS ``package`` entirely (not just ``package: null``) is a
-    descriptor: install_command reads it with .get and never KeyErrors."""
-    spec = _descriptor_spec()
-    del spec["package"]
-    cmd = gen_plugins.install_command(spec)
-    assert cmd.startswith("tai plugins install tai42/connector-acme")
-    assert "--env CONNECTORS_ACME_CLIENT_ID=..." in cmd
-    assert "--secret CONNECTORS_ACME_CLIENT_SECRET" in cmd
-    print("  install_command: absent package key handled as descriptor (no KeyError)")
+def test_public_routes_sentence_follows_the_install_line() -> None:
+    """A listing with a public route says the install needs the accept flag and leaves the
+    line itself without it; one with authenticated routes, or none, says nothing."""
+
+    def page_with(routes: dict | None) -> str:
+        spec = _spec()
+        spec["provides"][1]["routes"] = routes
+        return gen_plugins.render_page(spec, [], "")
+
+    def routes_of(*public: bool) -> dict:
+        return {
+            "base": "demo",
+            "paths": [{"path": f"/r{i}", "methods": ["POST"], "public": flag} for i, flag in enumerate(public)],
+        }
+
+    line = "```bash\ntai marketplace install tai42/demo\n```\n\n"
+    assert f"{line}{gen_plugins.PUBLIC_ROUTES_SENTENCE}\n\n## Permissions" in page_with(routes_of(False, True))
+    for routes in (routes_of(False), None):
+        assert f"{line}## Permissions" in page_with(routes)
+    assert "`--accept-public-routes`" in gen_plugins.PUBLIC_ROUTES_SENTENCE
+
+
+def test_fetch_listing_joins_the_items_required_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each var is listed once, in first-seen order, secret when any item says so."""
+    items = [
+        {"name": "a", "required_env": [{"name": "TOKEN", "secret": False}, {"name": "REGION", "secret": False}]},
+        {"name": "b", "required_env": []},
+        {"name": "c", "required_env": [{"name": "TOKEN", "secret": True}]},
+    ]
+    responses = {
+        "https://mp.example/api/v1/plugins/tai42/demo": {"latest": {"spec": _spec(), "items": items}},
+        "https://mp.example/api/v1/plugins/tai42/demo/docs": {"files": [{"path": "docs/index.mdx", "content": "x"}]},
+    }
+    monkeypatch.setattr(gen_plugins, "_get_json", responses.__getitem__)
+    spec, required_env, files = gen_plugins.fetch_listing("https://mp.example", "tai42", "demo")
+    assert spec == _spec()
+    assert required_env == [{"name": "TOKEN", "secret": True}, {"name": "REGION", "secret": False}]
+    assert files == {"docs/index.mdx": b"x"}
 
 
 def test_item_group_tag_rendered_when_present() -> None:
@@ -161,7 +176,7 @@ def test_item_group_tag_rendered_when_present() -> None:
     spec = _spec()
     spec["provides"][0]["group"] = "core"  # grouped
     # second item has no `group` key at all — older data, ungrouped
-    page = gen_plugins.process_listing(spec, _files())["pages"]["plugins/tai42/demo"]
+    page = gen_plugins.process_listing(spec, _files(), [])["pages"]["plugins/tai42/demo"]
 
     # Grouped item carries the tag in the established ` · ` badge idiom.
     assert "`Tool` · group `core` — Do a thing." in page
@@ -170,11 +185,21 @@ def test_item_group_tag_rendered_when_present() -> None:
     print("  group tag: grouped item tagged, ungrouped item unchanged")
 
 
+def test_kind_and_group_with_a_pipe_render_without_a_backslash() -> None:
+    """A kind or group holding ``|`` renders without a backslash in the Info line and the badge, outside a table."""
+    spec = _spec(first_kind="a|b")
+    spec["provides"][0]["group"] = "c|d"
+    page = gen_plugins.render_page(spec, [], "")
+    assert "<Info>`a|b` plugin · listing `tai42/demo`</Info>" in page
+    assert "`a|b` · group `c|d` — Do a thing." in page
+    assert "\\|" not in page
+
+
 def test_absent_and_null_group_are_ungrouped() -> None:
     """An absent key and an explicit null both mean ungrouped — never a failure."""
     spec = _spec()
     spec["provides"][0]["group"] = None  # explicit null
-    page = gen_plugins.process_listing(spec, _files())["pages"]["plugins/tai42/demo"]
+    page = gen_plugins.process_listing(spec, _files(), [])["pages"]["plugins/tai42/demo"]
     assert "`Tool` — Do a thing." in page
     assert "group `" not in page
     print("  group tag: absent key and null both ungrouped")
@@ -186,7 +211,7 @@ def test_malformed_group_fails_loud() -> None:
         spec = _spec()
         spec["provides"][0]["group"] = bad
         with pytest.raises(gen_plugins.GenError) as exc:
-            gen_plugins.process_listing(spec, _files())
+            gen_plugins.process_listing(spec, _files(), [])
         assert "malformed group tag" in str(exc.value)
         assert "do_thing" in str(exc.value)
     print("  group tag: malformed value fails loud naming the item")
@@ -204,7 +229,7 @@ def test_image_ref_rewrite_variants() -> None:
 def test_third_party_unsafe_mdx_refused() -> None:
     """A third-party payload with a raw HTML tag is refused by the canonical validator."""
     with pytest.raises(gen_plugins.GenError) as exc:
-        gen_plugins.process_listing(_spec(namespace="acme"), _files(body="<div>raw html</div>\n"))
+        gen_plugins.process_listing(_spec(namespace="acme"), _files(body="<div>raw html</div>\n"), [])
     # Assert the SAFE-SUBSET reason, not merely GenError: a kit-less env would raise
     # GenError for the wrong reason (kit unimportable), which must not pass here.
     assert "not permitted in third-party docs" in str(exc.value)
@@ -214,7 +239,7 @@ def test_third_party_unsafe_mdx_refused() -> None:
 def test_non_raster_image_refused() -> None:
     """An asset whose bytes are not a raster (an SVG) is refused before commit."""
     with pytest.raises(gen_plugins.GenError) as exc:
-        gen_plugins.process_listing(_spec(), _files(body="Body.\n", image=b"<svg xmlns='...'></svg>"))
+        gen_plugins.process_listing(_spec(), _files(body="Body.\n", image=b"<svg xmlns='...'></svg>"), [])
     # Assert the RASTER guard fired, not the kit-unimportable path (wrong-reason pass).
     assert "not a raster image" in str(exc.value)
     print("  refusal: non-raster image")
@@ -244,10 +269,10 @@ def test_sniff_raster() -> None:
 
 
 def test_build_nav_group_by_kind() -> None:
-    tool_plan = gen_plugins.process_listing(_spec(), _files(body="Body.\n"))
+    tool_plan = gen_plugins.process_listing(_spec(), _files(body="Body.\n"), [])
     id_spec = _spec(first_kind="identity")
     id_spec["name"] = "accounts-x"
-    id_plan = gen_plugins.process_listing(id_spec, _files(body="Body.\n"))
+    id_plan = gen_plugins.process_listing(id_spec, _files(body="Body.\n"), [])
 
     nav = gen_plugins.build_nav_group([tool_plan, id_plan])
     assert nav["group"] == "Plugins"
@@ -264,6 +289,55 @@ def test_build_nav_group_by_kind() -> None:
     tools = next(s for s in subgroups if s["group"] == "Tools")
     assert "plugins/tai42/demo" in tools["pages"]
     print("  nav: grouped by first-item kind in fixed order")
+
+
+def _skill_spec() -> dict:
+    """A skill plugin: one ``skill`` item whose block names its folder."""
+    return {
+        "spec_version": 1,
+        "namespace": "tai42",
+        "name": "skill-demo",
+        "display_name": "Demo skill",
+        "package": "tai42-skill-demo",
+        "description": "A demo skill.",
+        "premium": False,
+        "permissions": {"network": False, "subprocess": False, "filesystem": False},
+        "provides": [
+            {"kind": "skill", "name": "demo", "description": "Write demos.", "skill": {"path": "skills/demo"}},
+        ],
+    }
+
+
+def _agent_kind_spec() -> dict:
+    """An agents plugin whose first item is an ``agent-kind``."""
+    spec = _spec(first_kind="agent-kind")
+    spec["name"] = "agents-demo"
+    return spec
+
+
+def test_skill_listing_files_under_skills_after_agents() -> None:
+    skill_plan = gen_plugins.process_listing(_skill_spec(), _files(body="Body.\n"), [])
+    agents_plan = gen_plugins.process_listing(_agent_kind_spec(), _files(body="Body.\n"), [])
+
+    assert skill_plan["group"] == "Skills"
+    page = skill_plan["pages"]["plugins/tai42/skill-demo"]
+    assert "<Info>`Skill` plugin · listing `tai42/skill-demo`</Info>" in page
+    assert "`Skill` — Write demos." in page
+
+    labels = [sub["group"] for sub in gen_plugins.build_nav_group([skill_plan, agents_plan])["pages"][1:]]
+    assert labels == ["Agents", "Skills"]
+    print("  nav: a skill listing files under Skills, after Agents")
+
+
+def test_agent_kind_listing_files_under_agents() -> None:
+    plan = gen_plugins.process_listing(_agent_kind_spec(), _files(body="Body.\n"), [])
+
+    assert plan["group"] == "Agents"
+    page = plan["pages"]["plugins/tai42/agents-demo"]
+    assert "<Info>`Agent kind` plugin · listing `tai42/agents-demo`</Info>" in page
+    assert "`Agent kind` — Do a thing." in page
+    assert "`Extension` — Wrap a tool." in page
+    print("  nav: an agent-kind listing files under Agents")
 
 
 # --- prune -----------------------------------------------------------------
@@ -301,7 +375,7 @@ def test_write_outputs_prunes_delisted_plugin(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(gen_plugins, "REGISTRY_OUT", plugins_dir / "_registry.json")
     monkeypatch.setattr(gen_plugins, "DOCS_JSON", docs_json)
 
-    plan = gen_plugins.process_listing(_spec(), _files())
+    plan = gen_plugins.process_listing(_spec(), _files(), [])
     gen_plugins.write_outputs([plan])
 
     # The delisted plugin's page + image subtree are gone.
@@ -317,7 +391,7 @@ def test_write_outputs_prunes_delisted_plugin(tmp_path, monkeypatch) -> None:
 
 
 def test_hand_authored_page_survives_prune(tmp_path, monkeypatch) -> None:
-    """A HAND_AUTHORED_PAGES entry (the descriptor-authoring guide) is NOT a
+    """A HAND_AUTHORED_PAGES entry (an authoring guide) is NOT a
     generated plugin page and must survive prune_stale_outputs — guards against a
     keep-set regression silently deleting a hand-committed page under plugins/."""
     plugins_dir = tmp_path / "plugins"
@@ -345,12 +419,19 @@ def test_hand_authored_page_survives_prune(tmp_path, monkeypatch) -> None:
     print("  prune: hand-authored pages survive, generated pages pruned")
 
 
+def test_every_top_level_guide_under_plugins_is_hand_authored() -> None:
+    """Each page directly under plugins/ but the landing is a hand-authored guide the prune keeps."""
+    guides = {page.name for page in gen_plugins.PLUGINS_DIR.glob("*.mdx")} - {"index.mdx"}
+
+    assert guides <= gen_plugins.HAND_AUTHORED_PAGES
+
+
 def main() -> int:
     print("test_gen_plugins:")
     test_process_listing_renders_header_and_anchors()
     test_descriptor_listing_install_line_and_registry()
-    test_install_command_package_and_descriptor()
-    test_install_command_missing_package_key()
+    test_install_command_names_the_listing_and_its_required_env()
+    test_public_routes_sentence_follows_the_install_line()
     test_item_group_tag_rendered_when_present()
     test_absent_and_null_group_are_ungrouped()
     test_malformed_group_fails_loud()
@@ -360,6 +441,8 @@ def main() -> int:
     test_unmapped_first_item_kind_fails_loud()
     test_sniff_raster()
     test_build_nav_group_by_kind()
+    test_skill_listing_files_under_skills_after_agents()
+    test_agent_kind_listing_files_under_agents()
     print("test_gen_plugins: OK (run under pytest for the monkeypatch case)")
     return 0
 

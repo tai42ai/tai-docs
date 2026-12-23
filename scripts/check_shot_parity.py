@@ -18,10 +18,16 @@ dir, or a filename that is not a ``.png`` of the set's naming -- fails loudly, n
 offending file and the page it came from, so a broken or partial set is never copied into
 the docs.
 
+A set may share its embed prefix with pages another set owns: ``--exclude-pages`` names
+that subtree of the pages root, and its embeds are left unread. A shot captured by hand is
+declared by key with ``--manual-shot``: some page embeds it, in every theme, and no sweep
+stages it. Whether its image file exists in the docs tree is not checked here.
+
 Usage::
 
     check_shot_parity.py --shots-dir <staging dir> [--shots-dir <staging dir> ...]
         --pages-root <docs dir> --embed-prefix <served path prefix> [--theme <name> ...]
+        [--exclude-pages <subtree of the docs dir>] [--manual-shot <key> ...]
 """
 
 from __future__ import annotations
@@ -38,13 +44,15 @@ _INLINE_CODE = re.compile(r"`[^`]*`")
 
 @dataclass(frozen=True)
 class ShotSet:
-    """One screenshot set: the path prefix its images are served under and its themes.
+    """One screenshot set: the path prefix its images are served under, its themes and its manual shots.
 
     ``themes`` is empty for a set captured in a single, unthemed rendering.
+    ``manual_keys`` are the keys captured by hand, which no sweep stages.
     """
 
     embed_prefix: str
     themes: tuple[str, ...] = ()
+    manual_keys: frozenset[str] = frozenset()
 
     def embed_pattern(self) -> re.Pattern[str]:
         """The pattern of an embed of this set's images, capturing the bare filename."""
@@ -74,15 +82,17 @@ def _blank(match: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", match.group(0))
 
 
-def find_embedded_shots(pages_root: Path, shot_set: ShotSet) -> dict[str, list[str]]:
+def find_embedded_shots(pages_root: Path, shot_set: ShotSet, excluded: Path | None = None) -> dict[str, list[str]]:
     """Map each embedded ``<name>.png`` of ``shot_set`` to the ``page:line`` locations that embed it.
 
     Code spans (fenced blocks and inline code) are blanked first so a path shown as a
-    documentation example is never mistaken for a live embed.
+    documentation example is never mistaken for a live embed. Pages under ``excluded`` are not read.
     """
     pattern = shot_set.embed_pattern()
     embedded: dict[str, list[str]] = {}
     for mdx in sorted(pages_root.rglob("*.mdx")):
+        if excluded is not None and mdx.is_relative_to(excluded):
+            continue
         rel = mdx.relative_to(pages_root.parent)
         text = mdx.read_text(encoding="utf-8")
         blanked = _INLINE_CODE.sub(_blank, _FENCED_CODE.sub(_blank, text))
@@ -148,13 +158,25 @@ def check_parity(embedded: dict[str, list[str]], staged: dict[str, list[str]], s
                 for theme in sorted(set(shot_set.themes) - keyed[key])
             )
 
+    embedded_keys = _themes_by_key(embedded_files, shot_set).keys()
+    manual_files = {
+        f
+        for f in embedded_files | staged_files
+        if (parts := shot_set.split(f)) is not None and parts[0] in shot_set.manual_keys
+    }
+    errors.extend(
+        f"the sweep staged {fn}, which is declared a manual shot" for fn in sorted(staged_files & manual_files)
+    )
+    errors.extend(
+        f"{key} is declared a manual shot but no page embeds it" for key in sorted(shot_set.manual_keys - embedded_keys)
+    )
     errors.extend(
         f"{', '.join(embedded[fn])}: page embeds {prefix}{fn} but the sweep staged no {fn}"
-        for fn in sorted(embedded_files - staged_files)
+        for fn in sorted(embedded_files - staged_files - manual_files)
     )
     errors.extend(
         f"the sweep staged {fn} but no page embeds {prefix}{fn} (dead shot)"
-        for fn in sorted(staged_files - embedded_files)
+        for fn in sorted(staged_files - embedded_files - manual_files)
     )
     return errors
 
@@ -186,8 +208,22 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="a colour scheme every shot is captured in (<key>-<theme>.png); repeat per theme, omit for <key>.png",
     )
+    parser.add_argument(
+        "--exclude-pages",
+        type=Path,
+        help="subtree of --pages-root, relative to it, whose embeds belong to another set",
+    )
+    parser.add_argument(
+        "--manual-shot",
+        action="append",
+        default=[],
+        help="key of a shot captured by hand, embedded by a page and staged by no sweep; repeat per key",
+    )
     args = parser.parse_args(argv)
-    shot_set = ShotSet(embed_prefix=args.embed_prefix, themes=tuple(args.theme))
+    shot_set = ShotSet(
+        embed_prefix=args.embed_prefix, themes=tuple(args.theme), manual_keys=frozenset(args.manual_shot)
+    )
+    excluded = None if args.exclude_pages is None else args.pages_root / args.exclude_pages
 
     missing = [d for d in args.shots_dir if not d.is_dir()]
     if missing:
@@ -198,7 +234,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_shot_parity: docs tree does not exist: {args.pages_root}", file=sys.stderr)
         return 1
 
-    embedded = find_embedded_shots(args.pages_root, shot_set)
+    if excluded is not None and not excluded.is_dir():
+        print(f"check_shot_parity: excluded pages subtree does not exist: {excluded}", file=sys.stderr)
+        return 1
+
+    embedded = find_embedded_shots(args.pages_root, shot_set, excluded)
     staged = find_staged_shots(*args.shots_dir)
     errors = check_parity(embedded, staged, shot_set)
 
@@ -210,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"check_shot_parity: {len(staged)} staged shot(s) in bijection with the {shot_set.embed_prefix} embeds "
-        f"under {args.pages_root}."
+        f"under {args.pages_root}, {len(shot_set.manual_keys)} manual shot(s) aside."
     )
     return 0
 

@@ -1,11 +1,11 @@
 ---
 title: "Park index and park seams (tai42_kit.interactions)"
-description: "The shared park index, the terminal chain notice, and the give-up handler seam a driver that parks registers so the waiter of a park its driver ends (an abandoned resume, or a resumed answer a preset's output map refused) is told."
+description: "The shared park index, the terminal chain notice, the driver seam a consumer that parks runs registers, and the acts on the runs that wait for a parked step: deliver its end, wait longer with it, give up on it, end them with it."
 icon: "square-parking"
 ---
 
 
-The durable park index a driver keeps for the runs it parks on an async ``ask``.
+The durable park index a driver keeps for the runs it parks on an async `ask`.
 
 When a driver parks a run, the platform keeps only the interaction id; the driver reverses it
 to its own run through this index. One consumer namespace holds, on one Redis:
@@ -13,14 +13,16 @@ to its own run through this index. One consumer namespace holds, on one Redis:
 * an ENTRY per resume key (an interaction id, or any key the consumer resumes by), carrying the
   consumer's own opaque rebuild payload;
 * a BARRIER per parked step (a thread's set of asks resolved together): the consumer's
-  opaque ``expected`` map, keyed by member id, the answers buffered so far, and any opaque
-  consumer fields;
+  opaque `expected` map, keyed by member id, the deadline each of the step's entry ids stands
+  to, the answers buffered so far, and any opaque consumer fields;
 * a DRIVE LEASE per step, so exactly one worker drives a completed barrier, with a
   heartbeat and a token-checked release;
 * a RESOLUTION RECORD per resolved step and a TOMBSTONE in place of every member entry,
   so a lapped redelivery replays what the first drive returned;
 * a RUN-RESOLUTION INDEX per thread (every resolved step and its members), so a kill can
   reach every stored outcome of a run;
+* a POINTER per waiter of a live step, from the key the waiter parks on to the step that lists it,
+  so whoever holds the key alone finds the step waited for;
 * a LIVE SET per thread (its steps whose barrier is live), so a checkpoint sweep can tell
   a parked thread from an abandoned one.
 
@@ -29,7 +31,7 @@ whose import graph excludes Redis may import this module. Every Redis error prop
 
 ## DRIVE_LEASE_HEARTBEAT_SECONDS
 
-`tai42_kit.interactions.park_index.DRIVE_LEASE_HEARTBEAT_SECONDS`
+`tai42_kit.interactions.park_lease.DRIVE_LEASE_HEARTBEAT_SECONDS`
 
 ```python
 DRIVE_LEASE_HEARTBEAT_SECONDS: Final[float] = 20.0
@@ -38,7 +40,7 @@ DRIVE_LEASE_HEARTBEAT_SECONDS: Final[float] = 20.0
 
 ## DRIVE_LEASE_SECONDS
 
-`tai42_kit.interactions.park_index.DRIVE_LEASE_SECONDS`
+`tai42_kit.interactions.park_lease.DRIVE_LEASE_SECONDS`
 
 ```python
 DRIVE_LEASE_SECONDS: Final[int] = 60
@@ -47,7 +49,7 @@ DRIVE_LEASE_SECONDS: Final[int] = 60
 
 ## ENTRY_TTL_FLOOR_SECONDS
 
-`tai42_kit.interactions.park_index.ENTRY_TTL_FLOOR_SECONDS`
+`tai42_kit.interactions.park_lifetimes.ENTRY_TTL_FLOOR_SECONDS`
 
 ```python
 ENTRY_TTL_FLOOR_SECONDS: Final[int] = 30 * 24 * 3600
@@ -56,7 +58,7 @@ ENTRY_TTL_FLOOR_SECONDS: Final[int] = 30 * 24 * 3600
 
 ## RESOLVED_FIELD
 
-`tai42_kit.interactions.park_index.RESOLVED_FIELD`
+`tai42_kit.interactions.park_resolutions.RESOLVED_FIELD`
 
 ```python
 RESOLVED_FIELD: Final[str] = '__park_resolved__'
@@ -71,15 +73,80 @@ RESOLVED_FIELD: Final[str] = '__park_resolved__'
 class Barrier
 ```
 
-A step barrier: the consumer's ``expected`` map, the answers buffered so far, its own fields.
+A step barrier: the consumer's `expected` map, the answers buffered so far, its own fields.
+
+`deadlines` is the deadline each entry of the step stands to, `None` for an entry that has none. `waiters`
+are the runs that wait for the step's end, in the order they came. `under` is the chain key the step's run was
+dispatched under, `None` for the outermost run of its tree. `hands_on` are the members, each a call the step
+waits for, whose questions the step's run passes to its caller.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `expected` | `dict[str, Any]` |
+| `deadlines` | `dict[str, datetime \| None]` |
 | `outputs` | `dict[str, Any]` |
 | `fields` | `dict[str, str]` |
+| `waiters` | `tuple[Waiter, ...]` |
+| `under` | `str \| None` |
+| `hands_on` | `frozenset[str]` |
+
+### Members
+
+#### fields_read
+
+`tai42_kit.interactions._park_types.Barrier.fields_read`
+
+```python
+fields_read(self) -> FieldsRead
+```
+
+Every consumer field this read of the barrier held.
+
+
+#### open_members
+
+`tai42_kit.interactions._park_types.Barrier.open_members`
+
+```python
+open_members(self) -> list[str]
+```
+
+The members no answer is buffered for, in order.
+
+
+#### latest_deadline
+
+`tai42_kit.interactions._park_types.Barrier.latest_deadline`
+
+```python
+latest_deadline(self) -> datetime | None
+```
+
+The latest deadline an entry of the step stands to, or `None` where none has one.
+
+
+
+## BarrierFieldsUnreadError
+
+`tai42_kit.interactions._park_types.BarrierFieldsUnreadError`
+
+```python
+class BarrierFieldsUnreadError(ParkIndexError)
+```
+
+A step's end was refused: its barrier holds a consumer field its caller had not read.
+
+Nothing was written and the caller's lease still holds the step, so the caller reads the barrier again, acts on
+the new fields, and ends the step naming them.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `thread_id` | — |
+| `step` | — |
 
 
 ## BarrierNotFoundError
@@ -90,7 +157,7 @@ A step barrier: the consumer's ``expected`` map, the answers buffered so far, it
 class BarrierNotFoundError(ParkIndexError)
 ```
 
-The step barrier an answer converges on is gone (expired or never written).
+The barrier of a step an answer is for, or a park depends on, is gone: ended, expired or never written.
 
 **Attributes**
 
@@ -110,6 +177,9 @@ class BufferResult
 
 Progress after an answer was buffered: answered members, all members, the still-open members in order.
 
+`deadlines` is the deadline each entry of the step stood to as the answer was given, `None` for an entry that
+has none.
+
 **Attributes**
 
 | Attribute | Type |
@@ -117,6 +187,26 @@ Progress after an answer was buffered: answered members, all members, the still-
 | `present` | `int` |
 | `total` | `int` |
 | `remaining` | `list[str]` |
+| `deadlines` | `dict[str, datetime \| None]` |
+
+### Members
+
+#### latest_deadline
+
+`tai42_kit.interactions._park_types.BufferResult.latest_deadline`
+
+```python
+latest_deadline(self, entry_ids: Iterable[str]) -> datetime | None
+```
+
+The latest deadline among `entry_ids`, or `None` where none of them has one.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `entry_ids` | `Iterable[str]` | — | — |
+
 
 
 ## DriveInProgressError
@@ -142,16 +232,16 @@ redelivers until the live drive completes or its lease expires.
 
 ## DriveLease
 
-`tai42_kit.interactions.park_index.DriveLease`
+`tai42_kit.interactions.park_lease.DriveLease`
 
 ```python
 class DriveLease
 ```
 
-A step's drive lease: ``SET NX EX`` to win it, a heartbeat while held, a token-checked release.
+A step's drive lease: `SET NX EX` to win it, a heartbeat while held, a token-checked release.
 
-Win it by entering (``async with``) or `acquire`; leave it by exiting or `close`,
-which stops the heartbeat and releases it unless `ParkIndex.finalize` consumed it.
+Win it by entering (`async with`) or `acquire`; leave it by exiting or `close`,
+which stops the heartbeat and releases it unless the step's end consumed it.
 
 **Attributes**
 
@@ -170,7 +260,7 @@ which stops the heartbeat and releases it unless `ParkIndex.finalize` consumed i
 
 #### acquire
 
-`tai42_kit.interactions.park_index.DriveLease.acquire`
+`tai42_kit.interactions.park_lease.DriveLease.acquire`
 
 ```python
 async acquire(self) -> DriveLease
@@ -179,9 +269,20 @@ async acquire(self) -> DriveLease
 Win the lease and start its heartbeat.
 
 
+#### require_held
+
+`tai42_kit.interactions.park_lease.DriveLease.require_held`
+
+```python
+require_held(self) -> None
+```
+
+Refuse a write this lease guards once it is known not to hold the step.
+
+
 #### holds
 
-`tai42_kit.interactions.park_index.DriveLease.holds`
+`tai42_kit.interactions.park_lease.DriveLease.holds`
 
 ```python
 async holds(self) -> bool
@@ -192,7 +293,7 @@ Whether this lease's token still holds the step right now.
 
 #### release
 
-`tai42_kit.interactions.park_index.DriveLease.release`
+`tai42_kit.interactions.park_lease.DriveLease.release`
 
 ```python
 async release(self) -> None
@@ -203,27 +304,45 @@ Drop the lease if this token still holds it (a reclaimer's lease is never droppe
 
 #### close
 
-`tai42_kit.interactions.park_index.DriveLease.close`
+`tai42_kit.interactions.park_lease.DriveLease.close`
 
 ```python
 async close(self) -> None
 ```
 
-Stop the heartbeat and release the lease once; a consumed lease is left as finalize left it.
+Stop the heartbeat and release the lease once; a consumed lease has nothing left to release.
 
 A cancel of the calling task delivered while the heartbeat stops propagates, after the release.
 
 
 #### mark_consumed
 
-`tai42_kit.interactions.park_index.DriveLease.mark_consumed`
+`tai42_kit.interactions.park_lease.DriveLease.mark_consumed`
 
 ```python
 async mark_consumed(self) -> None
 ```
 
-Record that a finalize dropped the lease key; stops the heartbeat so no renew reports it lost.
+Record that the step's end dropped the lease key; stops the heartbeat so no renew reports it lost.
 
+
+
+## FieldsRead
+
+`tai42_kit.interactions._park_types.FieldsRead`
+
+```python
+class FieldsRead
+```
+
+The consumer fields a caller read off a barrier: every name it held under `prefix`, the empty one for all.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `prefix` | `str` |
+| `names` | `frozenset[str]` |
 
 
 ## LeaseLostError
@@ -244,128 +363,36 @@ The caller no longer holds the drive lease its write is guarded by; another writ
 | `step` | — |
 
 
-## ParkIndex
+## MemberAnsweredError
 
-`tai42_kit.interactions.park_index.ParkIndex`
+`tai42_kit.interactions._park_types.MemberAnsweredError`
 
 ```python
-class ParkIndex
+class MemberAnsweredError(ParkIndexError)
 ```
 
-One consumer's park index under its own key namespace on its own Redis.
+A member already answered was given a different answer; the first stands and nothing is written.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
-| `namespace` | — |
+| `thread_id` | — |
+| `step` | — |
+| `member` | — |
+
+
+## ParkIndex
+
+`tai42_kit.interactions.park_index.ParkIndex`
+
+```python
+class ParkIndex(ResolvedSteps)
+```
+
+One consumer's park index under its own key namespace on its own Redis.
 
 ### Members
-
-#### entry_key
-
-`tai42_kit.interactions.park_index.ParkIndex.entry_key`
-
-```python
-entry_key(self, entry_id: str) -> str
-```
-
-The key of the entry stored for ``entry_id``.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `entry_id` | `str` | — | — |
-
-
-#### barrier_key
-
-`tai42_kit.interactions.park_index.ParkIndex.barrier_key`
-
-```python
-barrier_key(self, thread_id: str, step: str) -> str
-```
-
-The key of a step's barrier hash.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-| `step` | `str` | — | — |
-
-
-#### lease_key
-
-`tai42_kit.interactions.park_index.ParkIndex.lease_key`
-
-```python
-lease_key(self, thread_id: str, step: str) -> str
-```
-
-The key of a step's drive lease.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-| `step` | `str` | — | — |
-
-
-#### resolution_key
-
-`tai42_kit.interactions.park_index.ParkIndex.resolution_key`
-
-```python
-resolution_key(self, thread_id: str, step: str) -> str
-```
-
-The key of a resolved step's resolution record.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-| `step` | `str` | — | — |
-
-
-#### run_resolutions_key
-
-`tai42_kit.interactions.park_index.ParkIndex.run_resolutions_key`
-
-```python
-run_resolutions_key(self, thread_id: str) -> str
-```
-
-The key of a thread's run-resolution index.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-
-
-#### live_set_key
-
-`tai42_kit.interactions.park_index.ParkIndex.live_set_key`
-
-```python
-live_set_key(self, thread_id: str) -> str
-```
-
-The key of a thread's set of steps whose barrier is live.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-
 
 #### persist
 
@@ -379,17 +406,44 @@ async persist(
     step: str,
     entries: Mapping[str, Mapping[str, Any]],
     expected: Mapping[str, Any],
+    deadlines: Mapping[str, datetime | None],
     barrier_fields: Mapping[str, str] | None = None,
     entry_ttl: Mapping[str, int],
     barrier_ttl: int,
+    replaces: ReplacedStep | None = None,
+    other_steps: Sequence[StepFields] = (),
+    waiter: Waiter | None = None,
+    under: str | None = None,
+    hands_on: Collection[str] = (),
 ) -> None
 ```
 
 Write a parked step's entries, its barrier and its live-set membership, all or nothing.
 
-Each entry is written whole under its own TTL; the barrier holds ``expected`` (keyed by
-member id) and ``barrier_fields``; the thread's live set lasts as long as its longest-lived
-barrier.
+Each entry is written whole under its own TTL; the barrier holds `expected` (keyed by
+member id), `deadlines` and `barrier_fields`; the thread's live set lasts as long as its
+longest-lived barrier. `deadlines` is the deadline of every entry id the step waits on, an id
+whose entry another step holds among them, `None` for one that has none.
+
+`replaces`: the step the run leaves for this one, which may have this one's own id. It ends
+`suspended`, as `finalize` ends a step, in the same write and before this one is written; its
+lease is consumed.
+
+`other_steps`: consumer fields this write puts onto the barriers of steps it neither parks nor ends. A
+barrier that is gone is never created: it refuses the park where the park depends on it, else it is skipped.
+The park's barrier and live set are given at least the life every barrier it depends on has left at this
+write, whatever `barrier_ttl` is. Where one of those grows later, the park grows by `extend_step` alone.
+An entry another step's `deadline_for` names takes that step's deadline as the park is written.
+
+`waiter`: the run that waits for the step's end, added to its waiters unless one of its chain key is there.
+A step parked again keeps its waiters, and so does one that `replaces` another, which takes that one's. Each
+waiter's pointer names this step, and lasts as long as its barrier.
+
+`under`: the chain key the step's run was dispatched under, `None` for the outermost run of its tree. A step
+parked again, or one that `replaces` another, keeps the one the first park gave.
+
+`hands_on`: the members, each the chain key of a call the step waits for, whose questions the step's run
+passes to its caller; each park gives its own.
 
 **Parameters**
 
@@ -399,9 +453,15 @@ barrier.
 | `step` | `str` | — | — |
 | `entries` | `Mapping[str, Mapping[str, Any]]` | — | — |
 | `expected` | `Mapping[str, Any]` | — | — |
+| `deadlines` | `Mapping[str, datetime \| None]` | — | — |
 | `barrier_fields` | `Mapping[str, str] \| None` | `None` | — |
 | `entry_ttl` | `Mapping[str, int]` | — | — |
 | `barrier_ttl` | `int` | — | — |
+| `replaces` | `ReplacedStep \| None` | `None` | — |
+| `other_steps` | `Sequence[StepFields]` | `()` | — |
+| `waiter` | `Waiter \| None` | `None` | — |
+| `under` | `str \| None` | `None` | — |
+| `hands_on` | `Collection[str]` | `()` | — |
 
 
 #### threads_with_live_barriers
@@ -412,13 +472,30 @@ barrier.
 async threads_with_live_barriers(self, thread_ids: Sequence[str]) -> set[str]
 ```
 
-The subset of ``thread_ids`` with at least one live barrier.
+The subset of `thread_ids` with at least one live barrier.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `thread_ids` | `Sequence[str]` | — | — |
+
+
+#### live_steps
+
+`tai42_kit.interactions.park_index.ParkIndex.live_steps`
+
+```python
+async live_steps(self, thread_id: str) -> list[str]
+```
+
+The steps of `thread_id`'s live set whose barrier still stands, sorted.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `thread_id` | `str` | — | — |
 
 
 #### read_entry
@@ -429,64 +506,13 @@ The subset of ``thread_ids`` with at least one live barrier.
 async read_entry(self, entry_id: str) -> dict[str, Any] | None
 ```
 
-The entry or tombstone stored for ``entry_id``, or ``None`` when there is none.
+The entry or tombstone stored for `entry_id`, or `None` when there is none.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `entry_id` | `str` | — | — |
-
-
-#### tombstone_kind
-
-`tai42_kit.interactions.park_index.ParkIndex.tombstone_kind`
-
-```python
-tombstone_kind(entry: Mapping[str, Any]) -> TombstoneKind
-```
-
-Whether a read entry is a live entry, a resolved tombstone, or a detached tombstone.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `entry` | `Mapping[str, Any]` | — | — |
-
-
-#### tombstone_coordinates
-
-`tai42_kit.interactions.park_index.ParkIndex.tombstone_coordinates`
-
-```python
-tombstone_coordinates(entry: Mapping[str, Any]) -> tuple[str, str]
-```
-
-The ``(thread_id, step)`` a resolved tombstone points at.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `entry` | `Mapping[str, Any]` | — | — |
-
-
-#### read_tombstone_resolution
-
-`tai42_kit.interactions.park_index.ParkIndex.read_tombstone_resolution`
-
-```python
-async read_tombstone_resolution(self, entry: Mapping[str, Any]) -> ResolutionRecord | None
-```
-
-The record a tombstone resolves to: the stored record of a resolved one, ``None`` for a detached one.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `entry` | `Mapping[str, Any]` | — | — |
 
 
 #### read_barrier
@@ -497,7 +523,7 @@ The record a tombstone resolves to: the stored record of a resolved one, ``None`
 async read_barrier(self, thread_id: str, step: str) -> Barrier | None
 ```
 
-A step's barrier, or ``None`` when it is gone; buffered answers are decoded.
+A step's barrier, or `None` when it is gone; buffered answers are decoded.
 
 **Parameters**
 
@@ -505,6 +531,23 @@ A step's barrier, or ``None`` when it is gone; buffered answers are decoded.
 |---|---|---|---|
 | `thread_id` | `str` | — | — |
 | `step` | `str` | — | — |
+
+
+#### read_waited_step
+
+`tai42_kit.interactions.park_index.ParkIndex.read_waited_step`
+
+```python
+async read_waited_step(self, chain_key: str) -> tuple[str, str] | None
+```
+
+The `(thread_id, step)` the waiter parked on `chain_key` waits for, `None` where no step lists it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `chain_key` | `str` | — | — |
 
 
 #### set_barrier_fields
@@ -515,7 +558,7 @@ A step's barrier, or ``None`` when it is gone; buffered answers are decoded.
 async set_barrier_fields(self, thread_id: str, step: str, fields: Mapping[str, str]) -> bool
 ```
 
-Write consumer fields onto a live barrier; ``False`` (nothing written) when the barrier is gone.
+Write consumer fields onto a live barrier; `False` (nothing written) when the barrier is gone.
 
 **Parameters**
 
@@ -531,12 +574,27 @@ Write consumer fields onto a live barrier; ``False`` (nothing written) when the 
 `tai42_kit.interactions.park_index.ParkIndex.buffer`
 
 ```python
-async buffer(self, thread_id: str, step: str, member_id: str, answer: Any) -> BufferResult
+async buffer(
+    self,
+    thread_id: str,
+    step: str,
+    member_id: str,
+    answer: Any,
+    *,
+    waiter: Waiter | None = None,
+) -> BufferResult
 ```
 
 Buffer one member's answer into its barrier, idempotently, and report progress.
 
-A redelivered answer for a member already answered keeps the first one.
+The same answer given again changes nothing of the step's answers. Of answers given at the same
+moment, only the last one written reports no member open. The deadlines reported are read
+before the write, so a drive that ends the step once it is written takes none of them away.
+
+`waiter`: the run that gives the answer and waits for the step's end, added to the step's waiters in the
+answer's own write, with its pointer, unless one of its chain key is there. A run nested in a call the step
+still waits for cannot wait for the step: the answer's giver is nested where the current context is
+(`chained_lineage`).
 
 **Parameters**
 
@@ -546,6 +604,29 @@ A redelivered answer for a member already answered keeps the first one.
 | `step` | `str` | — | — |
 | `member_id` | `str` | — | — |
 | `answer` | `Any` | — | — |
+| `waiter` | `Waiter \| None` | `None` | — |
+
+
+#### remove_waiter
+
+`tai42_kit.interactions.park_index.ParkIndex.remove_waiter`
+
+```python
+async remove_waiter(self, thread_id: str, step: str, chain_key: str) -> int | None
+```
+
+Take the waiter of `chain_key` off the live step; how many waiters the step has left.
+
+The count is the step's own, whether or not it listed this waiter; `None` where the step stands no more. The
+waiter's pointer stands, so a redelivered abort finds the step again, and lapses with the TTL it has.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `chain_key` | `str` | — | — |
 
 
 #### claim
@@ -556,7 +637,7 @@ A redelivered answer for a member already answered keeps the first one.
 claim(self, thread_id: str, step: str) -> DriveLease
 ```
 
-A drive lease on a step, won by entering it (``async with`` or `DriveLease.acquire`).
+A drive lease on a step, won by entering it (`async with` or `DriveLease.acquire`).
 
 **Parameters**
 
@@ -578,14 +659,25 @@ async finalize(
     member_ids: Sequence[str],
     resolution: Resolution,
     value: Any,
-) -> None
+    fields_read: FieldsRead | None = None,
+    notes: Any = None,
+) -> ResolutionRecord
 ```
 
-Resolve a step under ``lease``: tombstone its members, store its record, drop its barrier and lease.
+Resolve a step under `lease`: tombstone its members, store its record, drop its barrier and lease.
 
-One guarded write: it lands only while ``lease`` still holds the step, and it also
+One guarded write: it lands only while `lease` still holds the step, and it also
 records the step in its thread's run-resolution index and leaves the thread's live
-set. On success the lease is consumed and its heartbeat stopped.
+set. On success the lease is consumed and its heartbeat stopped. Returns the record written.
+
+The record lists the step's waiters, none of them served, and the chain key its run was dispatched under.
+
+`fields_read`: what the caller read of the consumer fields it ends the step by. A field under its
+prefix, the empty one for all of them, that it does not name refuses the end: nothing is written, and
+`lease` still holds the step. A named field's value is not compared.
+
+`notes`: what the driver has to say of the end to the runs of its own that wait for it, opaque here and kept
+beside `value`; `None` for nothing.
 
 **Parameters**
 
@@ -595,109 +687,8 @@ set. On success the lease is consumed and its heartbeat stopped.
 | `member_ids` | `Sequence[str]` | — | — |
 | `resolution` | `Resolution` | — | — |
 | `value` | `Any` | — | — |
-
-
-#### read_resolution
-
-`tai42_kit.interactions.park_index.ParkIndex.read_resolution`
-
-```python
-async read_resolution(self, thread_id: str, step: str) -> ResolutionRecord | None
-```
-
-A resolved step's record, or ``None`` when it has none.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-| `step` | `str` | — | — |
-
-
-#### run_resolutions
-
-`tai42_kit.interactions.park_index.ParkIndex.run_resolutions`
-
-```python
-async run_resolutions(self, thread_id: str) -> dict[str, list[str]]
-```
-
-Every resolved step of a thread with its members, ``{}`` when none.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-
-
-#### drop_run_resolutions
-
-`tai42_kit.interactions.park_index.ParkIndex.drop_run_resolutions`
-
-```python
-async drop_run_resolutions(self, thread_id: str, *, keep: str | None = None) -> None
-```
-
-Drop every resolved step of a thread but ``keep`` (member tombstones and record), then its index.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-| `keep` | `str \| None` | `None` | — |
-
-
-#### drop_resolution
-
-`tai42_kit.interactions.park_index.ParkIndex.drop_resolution`
-
-```python
-async drop_resolution(self, thread_id: str, step: str, *, member_ids: Iterable[str] = ()) -> list[str]
-```
-
-Drop one resolved step: its record, its members' tombstones (and ``member_ids``), its index member.
-
-Returns the sorted member ids whose tombstones it dropped.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `thread_id` | `str` | — | — |
-| `step` | `str` | — | — |
-| `member_ids` | `Iterable[str]` | `()` | — |
-
-
-#### detach
-
-`tai42_kit.interactions.park_index.ParkIndex.detach`
-
-```python
-async detach(
-    self,
-    entry_ids: Sequence[str],
-    *,
-    expiry_ats: Iterable[datetime | None] = (),
-) -> None
-```
-
-Tombstone keys that were claimed but never parked on, never overwriting an existing key.
-
-Each detached tombstone lives the held step's park-entry life — the entry floor, extended to
-outlast the LATEST of ``expiry_ats`` by the redelivery horizon (`barrier_ttl_seconds`) — so a run
-whose chain was detached but which still fires the key until its own deadline finds the
-tombstone and its fire lands transparently, not a key the tombstone already dropped. A
-re-park grows it through `extend_horizon`. With no deadline the floor alone applies.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `entry_ids` | `Sequence[str]` | — | — |
-| `expiry_ats` | `Iterable[datetime \| None]` | `()` | — |
+| `fields_read` | `FieldsRead \| None` | `None` | — |
+| `notes` | `Any` | `None` | — |
 
 
 #### extend_horizon
@@ -708,14 +699,14 @@ re-park grows it through `extend_horizon`. With no deadline the floor alone appl
 async extend_horizon(self, entry_id: str, expiry_at: datetime | None) -> bool
 ```
 
-Grow the TTLs backing ``entry_id`` to outlast ``expiry_at``; never shrink one.
+Grow the TTLs backing `entry_id` to outlast `expiry_at`; never shrink one.
 
-A LIVE entry grows its own, its barrier's and its thread's live set's TTLs. A DETACHED
+A LIVE entry grows its own, its barrier's and its thread's live set's TTLs, and its deadline moves
+out to `expiry_at` with them, never earlier. A DETACHED
 tombstone (a chain released or claimed but never parked on, whose held run still fires the
-key until its own deadline) has no barrier and no live set, so only its own TTL grows — so a
-re-park notice carries the tombstone out to the run's new deadline. Returns ``False`` when no
-live entry or detached tombstone backs ``entry_id`` (absent, or a resolved tombstone, which
-stays at its resolution record's life).
+key until its own deadline) has no barrier and no live set, so only its own TTL grows. Returns `False` when no
+live entry or detached tombstone backs `entry_id` (absent, or a resolved tombstone, which
+keeps the life its step's end left it).
 
 **Parameters**
 
@@ -723,6 +714,45 @@ stays at its resolution record's life).
 |---|---|---|---|
 | `entry_id` | `str` | — | — |
 | `expiry_at` | `datetime \| None` | — | — |
+
+
+#### extend_step
+
+`tai42_kit.interactions.park_index.ParkIndex.extend_step`
+
+```python
+async extend_step(self, thread_id: str, step: str, ttl_seconds: int) -> bool
+```
+
+Grow a live barrier's and its thread's live set's TTLs to `ttl_seconds`; never shrink one.
+
+The step's entries and deadlines stay as they are, and so does the life of a step that depends on it. Returns
+`False` (nothing written) when the barrier is gone.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `ttl_seconds` | `int` | — | — |
+
+
+#### entry_coordinates
+
+`tai42_kit.interactions.park_index.ParkIndex.entry_coordinates`
+
+```python
+entry_coordinates(entry: Mapping[str, Any]) -> tuple[str, str]
+```
+
+The `(thread_id, step)` a live entry is of.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `entry` | `Mapping[str, Any]` | — | — |
 
 
 
@@ -757,6 +787,28 @@ class ParkValueCodecError(ParkIndexError)
 ```
 
 A value cannot be stored in, or read back from, the park index.
+
+
+## ReplacedStep
+
+`tai42_kit.interactions._park_types.ReplacedStep`
+
+```python
+class ReplacedStep
+```
+
+The step a run leaves for the one it parks on next: the lease it is driven under, its members, its value.
+
+`fields_read` is what the end depends on, as a finalize's.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `lease` | `DriveLease` |
+| `member_ids` | `Sequence[str]` |
+| `value` | `Any` |
+| `fields_read` | `FieldsRead \| None` |
 
 
 ## Resolution
@@ -794,14 +846,41 @@ A resolved tombstone points at a resolution record that is gone.
 class ResolutionRecord
 ```
 
-What a resolved step stored: how it resolved and the value a redelivery replays.
+What a resolved step stored: how it resolved, the value a redelivery replays, and whom its end is owed.
+
+`under` is the chain key the step's run was dispatched under: with one, `value` is the result of the call made
+under it; with `None` it is that run's own end. `waiters` are the step's waiters where it ended, none where its
+run parked again. `served` are the chain keys of those the end reached or who went on without the call.
+`returned` holds what the platform delivers for the step, noted once every waiter is served or, with nothing to
+deliver, once a run that waited inline took the end; `None` before. `notes` is what the driver noted on the end
+for the runs of its own that wait for it, opaque here, `None` for nothing.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
+| `thread_id` | `str` |
+| `step` | `str` |
 | `resolution` | `Resolution` |
 | `value` | `Any` |
+| `waiters` | `tuple[Waiter, ...]` |
+| `served` | `frozenset[str]` |
+| `under` | `str \| None` |
+| `returned` | `tuple[Any] \| None` |
+| `notes` | `Any` |
+
+### Members
+
+#### unserved
+
+`tai42_kit.interactions._park_types.ResolutionRecord.unserved`
+
+```python
+unserved(self) -> tuple[Waiter, ...]
+```
+
+The waiters the end has not reached, in order.
+
 
 
 ## StepAlreadyResolvedError
@@ -822,18 +901,118 @@ The barrier was finalized while an answer was being buffered into it; the step a
 | `step` | — |
 
 
+## StepFields
+
+`tai42_kit.interactions._park_types.StepFields`
+
+```python
+class StepFields
+```
+
+Another step a park reads or writes: the consumer fields it puts onto that step's barrier, and what it waits on.
+
+`must_stand`: whether the park depends on that barrier. Where it is gone, a park that depends on it writes
+nothing, and one that does not goes without these fields. A park is given at least the life a barrier it
+depends on has left when it is written.
+
+`deadline_for`: the park's entry that waits for that step. Where the step stands, the entry's deadline is that
+step's latest one as the park is written, at most `at_most`, and the entry and the park last at least as long as
+that step; where it is gone, the deadline given for the entry stands.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `thread_id` | `str` |
+| `step` | `str` |
+| `fields` | `Mapping[str, str]` |
+| `must_stand` | `bool` |
+| `deadline_for` | `str \| None` |
+| `at_most` | `datetime \| None` |
+
+
 ## TombstoneKind
 
-`tai42_kit.interactions.park_index.TombstoneKind`
+`tai42_kit.interactions.park_resolutions.TombstoneKind`
 
 ```python
 TombstoneKind = Literal['live', 'resolved', 'detached']
 ```
 
 
+## WaitCycleError
+
+`tai42_kit.interactions._park_types.WaitCycleError`
+
+```python
+class WaitCycleError(ParkIndexError)
+```
+
+An answer's giver would wait for a step that itself waits for a run the giver is nested in; nothing is written.
+
+Each would then wait for the other alone, with no question left to answer.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `thread_id` | — |
+| `step` | — |
+| `key` | — |
+
+
+## Waiter
+
+`tai42_kit.interactions._park_types.Waiter`
+
+```python
+class Waiter
+```
+
+A run that waits for a step's end: the routing its fire takes and the run it is of.
+
+`routing` is the chain routing bound around the dispatch the run made; its `chain_key` is the key the run parks
+on in its own driver's index. `door_run_id` is the run's delivery id, `None` for a run started outside any door;
+its door is the platform's to hold, under the chain key. `holder_landing` is the caller-ask declaration the run
+stood under as a holder, `None` where none was made: whether a caller ask of the step lands while nobody waits
+inline for it.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `routing` | `ChainedResume` |
+| `door_run_id` | `str \| None` |
+| `holder_landing` | `CallerAskLanding \| None` |
+
+### Members
+
+#### chain_key
+
+`tai42_kit.interactions._park_types.Waiter.chain_key`
+
+```python
+chain_key: str
+```
+
+The key the waiter parks on.
+
+
+#### encoded
+
+`tai42_kit.interactions._park_types.Waiter.encoded`
+
+```python
+encoded(self) -> str
+```
+
+The waiter as the step's records hold it.
+
+
+
 ## barrier_ttl_seconds
 
-`tai42_kit.interactions.park_index.barrier_ttl_seconds`
+`tai42_kit.interactions.park_lifetimes.barrier_ttl_seconds`
 
 ```python
 barrier_ttl_seconds(expiries: Iterable[datetime | None]) -> int
@@ -887,7 +1066,7 @@ and a plain value must be JSON-serializable.
 
 ## entry_ttl_seconds
 
-`tai42_kit.interactions.park_index.entry_ttl_seconds`
+`tai42_kit.interactions.park_lifetimes.entry_ttl_seconds`
 
 ```python
 entry_ttl_seconds(expiry_at: datetime | None) -> int
@@ -908,16 +1087,17 @@ long, by the same rule: the whole seconds remaining to the deadline plus the hor
 
 ## resolution_ttl_seconds
 
-`tai42_kit.interactions.park_index.resolution_ttl_seconds`
+`tai42_kit.interactions.park_lifetimes.resolution_ttl_seconds`
 
 ```python
 resolution_ttl_seconds() -> int
 ```
 
-The TTL of a resolution record and its tombstones: twice the platform's redelivery horizon.
+The TTL of a resolution record, and the least of its tombstones': twice the redelivery horizon.
 
-They must outlive the last redelivery the reaper can fire, plus reaper-cycle and clock-skew
-margin, and no longer (they hold a run's outcome).
+Both must outlive the last redelivery the reaper can fire, plus reaper-cycle and clock-skew
+margin, the record no longer (it holds a run's outcome). A tombstone holds none: it keeps its
+entry's longer life, so a question that still names its key finds the key's owner.
 
 
 ## step_id
@@ -950,7 +1130,7 @@ The owner is the continuation NAME, not a per-run token, because that is the who
 platform dispatches: the name is what the interaction stores and what a later answer invokes, so
 a scoped owner would have to be unscoped again before dispatch and would fork the meaning of the
 resume binding. Name equality alone is not what makes the guard sound — two runs of the same
-driver share a name — the ``None`` rule is: a park crossing a nested RUN's face carries no owner
+driver share a name — the `None` rule is: a park crossing a nested RUN's face carries no owner
 at all, so a same-named sibling is refused on that, never on a name comparison happening to
 differ.
 
@@ -964,17 +1144,8 @@ caller through the routing's delivery tool. A dispatch nothing chained still get
 The CLAIM point cannot chain: a park reaching it as content belongs to no dispatch it could
 attribute the call to, so there it is adopt-or-refuse.
 
-Every driver builds the chain fires here too — `repark_notice` when a chained run re-parks,
-`terminal_chain_notice` at its terminal — so each payload has one shape.
-
-## PARK_SUPERSEDED_OUTCOME
-
-`tai42_kit.interactions.park_adoption.PARK_SUPERSEDED_OUTCOME`
-
-```python
-PARK_SUPERSEDED_OUTCOME: Final[dict[str, str]] = {'status': 'superseded', 'reason': 'the run was resumed inline by another caller, which now owns its outcome'}
-```
-
+A run's end fires along a chain routing through `fire_terminal_chain`, its payload built by
+`terminal_chain_notice`, so each fire has one shape.
 
 ## assert_park_adoptable
 
@@ -989,16 +1160,16 @@ Guard the seam where a caller ADOPTS a park as its OWN.
 Applies to a returned sentinel or the wire-form marker, where the caller records resume
 state of its own against that interaction.
 
-``resume_owner`` is the park's `SuspendedInteraction.resume_owner`, and the guard's
+`resume_owner` is the park's `SuspendedInteraction.resume_owner`, and the guard's
 role is a NESTING DISCRIMINATOR, not an authenticity token: it separates a park a run raised
 UNDER ITS OWN resume binding (adoptable) from one that crossed a NESTED run's face on the way
 up (not — that nested run is resumed on its own path, so adopting it would wait for a resume
 fired elsewhere and hang forever). A park a run raises for itself carries the continuation it
 was raised under; a park crossing a nested RUN's face carries no owner at all. So the guard is
-sound on the ``None`` rule, not on name equality: a same-named sibling run is refused because
+sound on the `None` rule, not on name equality: a same-named sibling run is refused because
 its park reaches here ownerless, never because two names happened to differ.
 
-``None`` is never adoptable, by ANY caller: it is the signal a park crossed a nested run's
+`None` is never adoptable, by ANY caller: it is the signal a park crossed a nested run's
 face (or is content shaped to look like a park), neither of which this caller may turn into
 its own suspended state. An unbound caller is refused too — it has no continuation the
 platform could fire, so a park it claimed could only hang. A BLANK owner reads as no owner:
@@ -1033,7 +1204,7 @@ instead, which answers this same question but can also CHAIN the call rather tha
 attach_chained_park(key: str) -> None
 ```
 
-Mark a claimed chained ``key`` as ATTACHED so the ledger drops it.
+Mark a claimed chained `key` as ATTACHED so the ledger drops it.
 
 The driver recorded a park on it, so it is no longer a dead chain. A no-op when no
 `chained_park_claims` ledger is open, or when the key was never claimed inside it.
@@ -1061,17 +1232,17 @@ claim the drive never turned into a park (the run errored, or moved on without p
 Those are dead chains — the nested run will still fire its terminal at them — so the
 driver detaches them rather than leaving the fire to hunt a park that will never exist.
 
-The ledger maps each claimed chained key to the HELD step's deadline — the ``expiry_at``
-`resolve_park_adoption` recorded for it, ``None`` when the held step carried none — so a
-driver sizes the dead-chain detach past that deadline (``expiry_ats=claims.values()``) and the
+The ledger maps each claimed chained key to the HELD step's deadline — the `expiry_at`
+`resolve_park_adoption` recorded for it, `None` when the held step carried none — so a
+driver sizes the dead-chain detach past that deadline (`expiry_ats=claims.values()`) and the
 tombstone outlasts the run that still fires the key until its own deadline.
 
 The yielded dict is mutated in place, so a claim recorded inside a task the drive spawns
 (every nested dispatch runs in a child context) is visible to the opener.
 
-``claims`` lets a caller pass an EXISTING ledger to re-bind rather than a fresh one. A driver
+`claims` lets a caller pass an EXISTING ledger to re-bind rather than a fresh one. A driver
 that binds per drive-step — the resume binding cannot span a generator's yields, so it is
-re-entered around each ``__anext__`` — owns one accumulating ledger for the whole drive and
+re-entered around each `__anext__` — owns one accumulating ledger for the whole drive and
 re-binds it here each step, so a claim recorded in an early step survives to the reconcile
 at the end. Omit it (the default) to open a fresh ledger for the whole drive at once.
 
@@ -1087,15 +1258,19 @@ at the end. Omit it (the default) to open a fresh ledger for the whole drive at 
 `tai42_kit.interactions.park_adoption.fire_terminal_chain`
 
 ```python
-async fire_terminal_chain(routing: ChainedResume, result: Any, *, app: TaiApp | None = None) -> Any
+async fire_terminal_chain(
+    routing: ChainedResume,
+    result: Any,
+    *,
+    notes: Any = None,
+    app: TaiApp | None = None,
+) -> Any
 ```
 
-Fire a chained run's terminal ``result`` along ``routing``; return what the fire returns.
+Fire a chained run's terminal `result`, settled where it was recorded, along `routing`; return the fire's.
 
-The result is first settled through ``app.interactions.settle_chained_terminal`` (the output
-stages of the preset dispatches captured for the routing's chain key, a refusal settling to a
-`RunFailed`), then fired as `terminal_chain_notice`
-builds it, continuing the ancestor's own chain. ``app`` defaults to the bound ``tai42_app``.
+It is fired as `terminal_chain_notice` builds it, continuing the ancestor's own chain. `app` defaults to
+the bound `tai42_app`.
 
 **Parameters**
 
@@ -1103,6 +1278,7 @@ builds it, continuing the ancestor's own chain. ``app`` defaults to the bound ``
 |---|---|---|---|
 | `routing` | `ChainedResume` | — | — |
 | `result` | `Any` | — | — |
+| `notes` | `Any` | `None` | — |
 | `app` | `TaiApp \| None` | `None` | — |
 
 
@@ -1114,7 +1290,7 @@ builds it, continuing the ancestor's own chain. ``app`` defaults to the bound ``
 is_chained_park_key(key: str) -> bool
 ```
 
-Whether ``key`` names a chained CALL rather than a platform interaction.
+Whether `key` names a chained CALL rather than a platform interaction.
 
 The discriminator a driver indexing both key kinds reads before applying any policy that
 only makes sense for one of them (a chained key has no interaction, so nothing expires
@@ -1140,35 +1316,6 @@ Mint a fresh chained resume key for ONE nested dispatch.
 Namespaced and unique per call, so two nested calls never converge on one key.
 
 
-## repark_notice
-
-`tai42_kit.interactions.park_adoption.repark_notice`
-
-```python
-repark_notice(expiry_at: datetime | None) -> tuple[str, dict[str, Any]] | None
-```
-
-The ``(tool, payload)`` fired when a park is raised under a bound chain routing.
-
-Returns ``None`` when no chain routing is bound around the current dispatch.
-
-A chained caller's own suspension horizon is INHERITED from the nested run's current ask,
-so when that run re-parks on a new ask the caller's horizon must move with it. The notice
-is that signal: the routing's ``delivery_tool`` paired with ``{CHAINED_PARK_TOKEN_KEY:
-routing.chain_key, "expiry_at": <iso>, "status": PARK_COMPLETION_REPARKED}`` — the one
-non-terminal status, carrying the new deadline in place of a result and the chain key the
-delivery tool reverses back to the caller's park. It resolves nothing; the completion still
-fires later under a terminal status.
-
-Only a bound chain routing is notified, so no other delivery tool ever sees this fire.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `expiry_at` | `datetime \| None` | — | — |
-
-
 ## resolve_park_adoption
 
 `tai42_kit.interactions.park_adoption.resolve_park_adoption`
@@ -1185,7 +1332,7 @@ resolve_park_adoption(
 
 The park THIS run records for a returned park sentinel — ADOPT-your-own, or CHAIN.
 
-Returned as the ``(key, resume_owner)`` its own park is keyed and owned by.
+Returned as the `(key, resume_owner)` its own park is keyed and owned by.
 
 The OBJECT seams' form of `assert_park_adoptable`, for a seam holding the sentinel a
 nested call returned. Three outcomes, in this order:
@@ -1197,14 +1344,14 @@ nested call returned. Three outcomes, in this order:
   KEY instead, owned by this run's OWN resume continuation — because that park is genuinely
   this run's: it waits on the CALL, while the nested run keeps its own park and its own resume
   and re-enters here through the chain's delivery tool when it terminates. The key is recorded
-  in the open `chained_park_claims` ledger against ``expiry_at`` — the held step's
+  in the open `chained_park_claims` ledger against `expiry_at` — the held step's
   deadline — so a drive that never turns the claim into a park detaches it sized past that
   deadline;
 * otherwise `NestedParkOwnershipError`, exactly as
   `assert_park_adoptable` raises it: waiting on a foreign park with nothing chained would
   leave this run suspended behind a resume fired only at the nested run.
 
-``expiry_at`` is the returned sentinel's
+`expiry_at` is the returned sentinel's
 `expiry_at` — the held step's deadline,
 the latest of its open asks — carried so the ledger can size a dead-chain detach past it. It is
 recorded only on the CHAIN outcome; an adopted own park needs no chain claim and ignores it.
@@ -1222,44 +1369,20 @@ continuation bound here — so the claim point downstream reaches the same verdi
 | `expiry_at` | `datetime \| None` | — | — |
 
 
-## supersede_chain_notice
-
-`tai42_kit.interactions.park_adoption.supersede_chain_notice`
-
-```python
-supersede_chain_notice(routing: ChainedResume) -> tuple[str, dict[str, Any]]
-```
-
-The ``(delivery tool, payload)`` that ends a chain routing a later inline resumer superseded.
-
-A run resumed inline by a caller that chains it with a routing of its own takes the call over:
-the drive runs under the resumer's routing and its terminal reaches the resumer, so the routing
-the park had captured no longer fires at this run's terminal. This notice ends that superseded
-routing ``failed`` with `PARK_SUPERSEDED_OUTCOME`, so a caller still parked on it fails
-loudly through its own error path instead of waiting on a key nothing will fire. The drive still
-fires the resumer's routing with the real terminal through `terminal_chain_notice`.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `routing` | `ChainedResume` | — | — |
-
-
 ## terminal_chain_notice
 
 `tai42_kit.interactions.park_adoption.terminal_chain_notice`
 
 ```python
-terminal_chain_notice(routing: ChainedResume, result: Any) -> tuple[str, dict[str, Any]]
+terminal_chain_notice(routing: ChainedResume, result: Any, notes: Any = None) -> tuple[str, dict[str, Any]]
 ```
 
-The ``(delivery tool, payload)`` a run's terminal fires along its captured chain routing.
+The `(delivery tool, payload)` a run's terminal fires along its captured chain routing.
 
-A `RunFailed` result is a failed terminal: its opaque
-``outcome`` rides as the ``result`` under the ``failed`` status. Any other result is a
-success, carried whole. The payload keys are exactly the chain key, ``result`` and
-``status``.
+A `RunFailed` result is a failed terminal: its opaque `outcome`
+rides as the `result` under the `failed` status. Any other result is a success, carried whole; a
+`RunEnd` is the value it holds. The payload keys are exactly the chain
+key, `result` and `status`, and `notes` where the run's driver noted something on the end.
 
 **Parameters**
 
@@ -1267,22 +1390,147 @@ success, carried whole. The payload keys are exactly the chain key, ``result`` a
 |---|---|---|---|
 | `routing` | `ChainedResume` | — | — |
 | `result` | `Any` | — | — |
+| `notes` | `Any` | `None` | — |
 
 
-The give-up handler seam: the driver that parked a run tells its waiter when the park ends in a failure.
+The drivers that park runs on a park index of their own, each registered once, and the failures they end steps by.
 
-A park is given up for one of two causes: the platform abandons an answered park (its
-continuation-due record outlived the redelivery horizon), or a preset's output stage refuses the
-answer before the driver's continuation receives it. The waiter to tell is the one the parking
-DRIVER captured for that park. The caller that knows the cause names the interaction and hands
-the typed `ParkGiveUpFailure`; each driver that parks registers one handler, reads its own
-record of that interaction, runs its own failed-terminal epilogue with that failure and returns
-the outermost outcome for the platform to deliver to the run's address. A handler returns
-``None`` for an interaction that is not its park.
+A driver owns its own step: what it stores to rebuild its run, how that step ends, how it is given up on, how long its
+checkpoint lives. The kit reaches any driver's index through this registry: it reads which index holds a key, and asks
+that driver alone to end its step.
+
+## ParkDriver
+
+`tai42_kit.interactions.park_drivers.ParkDriver`
+
+```python
+class ParkDriver(Protocol)
+```
+
+A driver that parks runs on its own park index.
+
+### Members
+
+#### index
+
+`tai42_kit.interactions.park_drivers.ParkDriver.index`
+
+```python
+index: ParkIndex
+```
+
+The index the driver's steps are parked on.
+
+
+#### continuation_tool
+
+`tai42_kit.interactions.park_drivers.ParkDriver.continuation_tool`
+
+```python
+continuation_tool: str
+```
+
+The resume continuation the driver's parks are stored with.
+
+
+#### end_step
+
+`tai42_kit.interactions.park_drivers.ParkDriver.end_step`
+
+```python
+async end_step(self, lease: DriveLease, barrier: Barrier, reason: str) -> RunFailed
+```
+
+End the step `lease` holds for a run taken down for `reason`; return its aborted end, a failure.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `lease` | `DriveLease` | — | — |
+| `barrier` | `Barrier` | — | — |
+| `reason` | `str` | — | — |
+
+
+#### give_up_step
+
+`tai42_kit.interactions.park_drivers.ParkDriver.give_up_step`
+
+```python
+async give_up_step(self, lease: DriveLease, barrier: Barrier, failure: ParkGiveUpFailure) -> Any
+```
+
+End the step `lease` holds with `failure`; return the step's failed end.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `lease` | `DriveLease` | — | — |
+| `barrier` | `Barrier` | — | — |
+| `failure` | `ParkGiveUpFailure` | — | — |
+
+
+#### abort_live_drive
+
+`tai42_kit.interactions.park_drivers.ParkDriver.abort_live_drive`
+
+```python
+async abort_live_drive(self, entry: Mapping[str, Any], reason: str) -> None
+```
+
+Ask the drive that holds the step of the live `entry` to stop, its run taken down for `reason`.
+
+A request and no wait: the kill is delivered again, and ends what the drive then left standing. A driver whose
+drives cannot be asked does nothing.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `entry` | `Mapping[str, Any]` | — | — |
+| `reason` | `str` | — | — |
+
+
+#### keep_thread
+
+`tai42_kit.interactions.park_drivers.ParkDriver.keep_thread`
+
+```python
+async keep_thread(self, entry: Mapping[str, Any], until: datetime) -> None
+```
+
+Keep the run state of the live `entry` at least until `until`.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `entry` | `Mapping[str, Any]` | — | — |
+| `until` | `datetime` | — | — |
+
+
+#### horizon_bound
+
+`tai42_kit.interactions.park_drivers.ParkDriver.horizon_bound`
+
+```python
+horizon_bound(self, entry: Mapping[str, Any]) -> datetime | None
+```
+
+The latest deadline the live `entry` may wait to, `None` for no bound.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `entry` | `Mapping[str, Any]` | — | — |
+
+
 
 ## ParkGiveUpFailure
 
-`tai42_kit.interactions.park_giveup.ParkGiveUpFailure`
+`tai42_kit.interactions.park_drivers.ParkGiveUpFailure`
 
 ```python
 class ParkGiveUpFailure(NamedTuple)
@@ -1290,10 +1538,10 @@ class ParkGiveUpFailure(NamedTuple)
 
 The failure a park is given up with, declared whole by the caller that knows its cause.
 
-``outcome`` is the FAILED outcome mapping (opaque; no handler reads a key out of it),
-``message`` the human text, ``error_type`` the failure's type name, ``kind`` its
-`ErrorKind`, and ``transport`` whether it is a failure of a
-transport the platform owns (the contract's transport axis, independent of the kind).
+`outcome` is the FAILED outcome mapping (opaque; no driver reads a key out of it), `message` the human text,
+`error_type` the failure's type name, `kind` its `ErrorKind`, and `transport`
+whether it is a failure of a transport the platform owns (the contract's transport axis, independent of the kind).
+`answer_abandoned` says whether the platform has stopped delivering the park's answer.
 
 **Attributes**
 
@@ -1304,72 +1552,511 @@ transport the platform owns (the contract's transport axis, independent of the k
 | `error_type` | `str` |
 | `kind` | `ErrorKind` |
 | `transport` | `bool` |
+| `answer_abandoned` | `bool` |
 
 
-## ParkGiveUpHandler
+## ParkKillNotReadyError
 
-`tai42_kit.interactions.park_giveup.ParkGiveUpHandler`
-
-```python
-ParkGiveUpHandler: TypeAlias = Callable[[str, ParkGiveUpFailure], Awaitable[ParkGiveUpOutcome | None]]
-```
-
-
-## ParkGiveUpOutcome
-
-`tai42_kit.interactions.park_giveup.ParkGiveUpOutcome`
+`tai42_kit.interactions.park_drivers.ParkKillNotReadyError`
 
 ```python
-class ParkGiveUpOutcome(NamedTuple)
+class ParkKillNotReadyError(RuntimeError)
 ```
 
-The outermost outcome of a run whose park its driver gave up, for the platform to deliver.
-
-The park was given up because the platform abandoned it past the redelivery horizon, or
-because a preset's output stage refused its answer.
+A kill step cannot finish yet, a live drive aside; the platform keeps the kill's record and redelivers it.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
-| `result` | `Any` |
+| `key` | — |
 
 
-## fire_park_giveup
+## ParkKillOwnerMissingError
 
-`tai42_kit.interactions.park_giveup.fire_park_giveup`
+`tai42_kit.interactions.park_drivers.ParkKillOwnerMissingError`
 
 ```python
-async fire_park_giveup(interaction_id: str, failure: ParkGiveUpFailure) -> ParkGiveUpOutcome | None
+class ParkKillOwnerMissingError(ParkKillNotReadyError)
 ```
 
-Ask each registered handler in turn to give up ``interaction_id``'s park with ``failure``.
+No registered driver holds a key that a kill must find held.
 
-Each handler is handed ``failure`` unchanged. A handler that owns the park returns its
-outcome, which is returned, and later handlers are not called; ``None`` when no handler
-owns it. A handler's raise propagates.
+
+## owner_of
+
+`tai42_kit.interactions.park_drivers.owner_of`
+
+```python
+async owner_of(key: str) -> tuple[ParkDriver, dict[str, Any]] | None
+```
+
+The driver whose index holds an entry or a tombstone for `key`, with what it holds; `None` if none.
+
+An index with no Redis to reach holds nothing.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `interaction_id` | `str` | — | — |
+| `key` | `str` | — | — |
+
+
+## park_drivers
+
+`tai42_kit.interactions.park_drivers.park_drivers`
+
+```python
+park_drivers() -> tuple[ParkDriver, ...]
+```
+
+Every registered driver, in registration order.
+
+
+## register_park_driver
+
+`tai42_kit.interactions.park_drivers.register_park_driver`
+
+```python
+register_park_driver(driver: ParkDriver) -> None
+```
+
+Register `driver`; registering it again changes nothing.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `driver` | `ParkDriver` | — | — |
+
+
+Who waits for a parked step, and the kit's acts towards them: deliver the step's end, grow, give up, kill.
+
+A step's waiters are the runs that wait for its end, each parked in its own driver's index on the chain key its
+routing names (`Waiter`). The kit alone walks them, across every registered
+driver (`tai42_kit.interactions.park_drivers`).
+
+## WaiterNotParkedError
+
+`tai42_kit.interactions.park_wait.WaiterNotParkedError`
+
+```python
+class WaiterNotParkedError(ParkIndexError)
+```
+
+A waiter of a step's end has no entry yet: it is between its dispatch's return and its own park.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `key` | — |
+
+
+## barrier_where_run_stands
+
+`tai42_kit.interactions.park_wait.barrier_where_run_stands`
+
+```python
+async barrier_where_run_stands(key: str) -> Barrier | None
+```
+
+The barrier of the live step the run parked with `key` among its members stands on now; `None` where none.
+
+That step while it stands; where it ended `suspended`, the step its run parked on next, through every re-park.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
+
+
+## bound_waiter
+
+`tai42_kit.interactions.park_wait.bound_waiter`
+
+```python
+async bound_waiter(until: datetime | None) -> Waiter | None
+```
+
+The run that waits under the chain routing bound now, for the step it is written on; `None` for none.
+
+Called before that write: the platform holds the run's door from here on, for a wait to `until`, the step's latest
+deadline. The door and the declaration are those the run made its dispatch under, whatever run is driven now.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `until` | `datetime \| None` | — | — |
+
+
+## buffer_answer
+
+`tai42_kit.interactions.park_wait.buffer_answer`
+
+```python
+async buffer_answer(index: ParkIndex, thread_id: str, step: str, member_id: str, answer: Any) -> BufferResult
+```
+
+Buffer one member's answer (`ParkIndex.buffer`), whoever gives it and waits written as a waiter with it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `index` | `ParkIndex` | — | — |
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `member_id` | `str` | — | — |
+| `answer` | `Any` | — | — |
+
+
+## deliver_end
+
+`tai42_kit.interactions.park_wait.deliver_end`
+
+```python
+async deliver_end(
+    index: ParkIndex,
+    record: ResolutionRecord,
+    *,
+    abandoned: ParkGiveUpFailure | None = None,
+) -> Any
+```
+
+Deliver the end `record` holds to each of its waiters it has not reached; return what the caller hands on.
+
+Called inside the platform's drive. Each waiter is fired the end along its routing, in its own door's frame; an
+aborted end, a failure, is fired as one. What the waiter's run comes to, its end or its wait, is reported to the
+platform (`deliver_run_end`), and the waiter then noted served. One that went on without the call is noted served
+and told nothing. A raise propagates before its waiter is noted, so the next delivery fires it and those after it.
+
+A run that waits for this drive inline, and is a waiter, is neither fired nor noted: it reads the end returned.
+Where that never reaches it, the platform's next delivery, which nobody waits for inline, fires it as any other.
+Beside it, a waiter that cannot be told because a run has not parked yet is left unnoted, the others are told, and
+the platform is told that a delivery is still owed.
+
+`abandoned`: the failure the platform gave the answer up with, at its bound. A waiter that cannot be told is then
+given up on in its own driver's index, under its own chain key, and its own waiters told so by this same rule; one
+that never parked fails under its chain key with nothing ended. A waiter whose own identity is refused is given up
+on so at any delivery.
+
+Returned: to a run that waits inline, the run's own end, or the result of the call made under the record's key as a
+`RunEnd` that names no run. To the platform, the run's own end; of a call, `ResumeHandedOff` where a
+waiter was told, else the call's end under its own key. The record keeps the platform's with its last mark. A step
+whose run parked again returns its wait, its waiters grown as the re-park grows them.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `index` | `ParkIndex` | — | — |
+| `record` | `ResolutionRecord` | — | — |
+| `abandoned` | `ParkGiveUpFailure \| None` | `None` | — |
+
+
+## failed_end
+
+`tai42_kit.interactions.park_wait.failed_end`
+
+```python
+failed_end(failure: RunTerminalFailed) -> RunFailed
+```
+
+The failed end `failure` raises, as a value.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `failure` | `RunTerminalFailed` | — | — |
+
+
+## follow_waited_steps
+
+`tai42_kit.interactions.park_wait.follow_waited_steps`
+
+```python
+async follow_waited_steps(index: ParkIndex, thread_id: str, step: str, *, again: bool = False) -> None
+```
+
+Hold a step just parked, and its waiters, as long as each run it waits for may still wait.
+
+For the driver that parked it, after its write: a step waited for that grew between the driver's read of its
+deadline and that write found no park to grow. A step that ended, or that waits for none, is left as it is, and so
+is one already held as long; `again` holds that one anew, for a growth that may have stopped half-way.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `index` | `ParkIndex` | — | — |
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `again` | `bool` | `False` | — |
+
+
+## give_up
+
+`tai42_kit.interactions.park_wait.give_up`
+
+```python
+async give_up(key: str, failure: ParkGiveUpFailure) -> Any
+```
+
+Give up on the step `key` is of with `failure`, and deliver its end; `None` where no driver holds a step.
+
+A resolved step delivers its recorded end. A live one first leaves the runs it waits on, as a killed step does
+(`kill`), then is ended by its driver with `failure` and its failed end delivered (`deliver_end`,
+whose value this returns). A raise of a fire propagates, but where `failure` says the platform has abandoned
+the answer: a waiter that cannot be told is then given up on in its turn.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
 | `failure` | `ParkGiveUpFailure` | — | — |
 
 
-## register_park_giveup_handler
+## grow_waiters
 
-`tai42_kit.interactions.park_giveup.register_park_giveup_handler`
+`tai42_kit.interactions.park_wait.grow_waiters`
 
 ```python
-register_park_giveup_handler(handler: ParkGiveUpHandler) -> None
+async grow_waiters(index: ParkIndex, thread_id: str, step: str, deadline: datetime | None) -> None
 ```
 
-Register a driver's give-up handler; handlers run in registration order. A driver registers once at import.
+Move each waiter of a live step, and each of theirs, out to wait at least to `deadline`; never earlier.
+
+A waiter's park, its barrier, its live set and its deadline grow (`extend_horizon`), at most to its driver's
+bound, and its driver keeps its run state, and the platform its door, as long. A waiter that has not parked
+reads the step's deadline at its own park; one that went on without the call keeps its tombstone as long; one
+whose step ended is left.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `handler` | `ParkGiveUpHandler` | — | — |
+| `index` | `ParkIndex` | — | — |
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `deadline` | `datetime \| None` | — | — |
+
+
+## held_landing
+
+`tai42_kit.interactions.park_wait.held_landing`
+
+```python
+held_landing(barrier: Barrier) -> AbstractContextManager[None]
+```
+
+Declare, around the drive of the step of `barrier`, the caller-ask landing of the run that holds it.
+
+Where nobody waits inline for the drive, that is the declaration a waiter of the step stood under as a holder.
+Nothing is declared where one does wait, whose own stands, or where no waiter made one.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `barrier` | `Barrier` | — | — |
+
+
+## kill
+
+`tai42_kit.interactions.park_wait.kill`
+
+```python
+async kill(
+    key: str,
+    reason: str,
+    *,
+    continuation_tool: str | None,
+    run_delivery_id: str | None,
+) -> None
+```
+
+End the step `key` is of for `reason`, across drivers: for a run taken down, or the step alone.
+
+`continuation_tool` is the continuation of a park id, `None` for a chained call's key. `run_delivery_id` is
+the run taken down, `None` where the step alone is ended.
+
+A live step first leaves the runs it waits on (`leave_waited_runs`), then is ended by its driver and
+recorded aborted; a step whose run parked again since is followed to the step it parked on next, ended so. Then
+each waiter the end did not reach is taken down by this same rule where it is of the run taken down, and told the
+end where it is not: that run goes on, and its own end goes to its own door. An aborted record stays, a suspended
+one leads on, any other is dropped. Idempotent: a kill redelivered finds what it left. Called
+in the platform's frame of the kill.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
+| `reason` | `str` | — | — |
+| `continuation_tool` | `str \| None` | — | — |
+| `run_delivery_id` | `str \| None` | — | — |
+
+
+## leave_waited_runs
+
+`tai42_kit.interactions.park_wait.leave_waited_runs`
+
+```python
+async leave_waited_runs(
+    index: ParkIndex,
+    thread_id: str,
+    step: str,
+    barrier: Barrier,
+    reason: str,
+    *,
+    seen: set[str] | None = None,
+) -> None
+```
+
+Take the step being ended, of `barrier`, off each run it still waits on, and end those with no waiter left.
+
+Called by whoever ends the step, under its lease and before the step's end is recorded. Each run ended so leaves the
+runs it waits on by this same rule; one of a circle, that this walk is ending already, is ended once (`seen`: the
+keys of the steps the walk has reached). The outermost run of a tree goes on: its door still waits for its end.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `index` | `ParkIndex` | — | — |
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+| `barrier` | `Barrier` | — | — |
+| `reason` | `str` | — | — |
+| `seen` | `set[str] \| None` | `None` | — |
+
+
+What a parked run waits for behind a chain key: the step of another run, its deadline, the questions it is open on.
+
+A key a run parks on for another run's end names no question. The step waited for lists the run as a waiter, and the
+pointer written with it leads from the key to that step, in whichever registered driver's index it stands.
+
+## OpenQuestions
+
+`tai42_kit.interactions.park_waited.OpenQuestions`
+
+```python
+class OpenQuestions(NamedTuple)
+```
+
+The questions a step still waits on, its own and those behind its chained calls, and their latest deadline.
+
+`deadline` is `None` where none of them has one. `members` names, per id, the member of the step it lies
+behind: itself for a question of the step's own, else the key of the chained call. `handed` are the ids the
+step's run passes to its caller: its own, and each of a run that every step on the way to it hands on; which of them
+are asked of the caller is the platform's to say.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `ids` | `tuple[str, ...]` |
+| `deadline` | `datetime \| None` |
+| `members` | `dict[str, str]` |
+| `handed` | `tuple[str, ...]` |
+
+
+## WaitedStep
+
+`tai42_kit.interactions.park_waited.WaitedStep`
+
+```python
+class WaitedStep
+```
+
+The live step a waiter waits for: the index it stands in, its thread and its id.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `index` | `ParkIndex` |
+| `thread_id` | `str` |
+| `step` | `str` |
+
+
+## live_barrier
+
+`tai42_kit.interactions.park_waited.live_barrier`
+
+```python
+async live_barrier(key: str) -> Barrier | None
+```
+
+The barrier of the live step a run is parked on with `key` among its members, `None` where none stands.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
+
+
+## open_questions_behind
+
+`tai42_kit.interactions.park_waited.open_questions_behind`
+
+```python
+async open_questions_behind(index: ParkIndex, thread_id: str, step: str) -> OpenQuestions
+```
+
+Every open question the live step waits on, through each chained call it waits for, however deep, in any index.
+
+A chained call whose step ended, or has not parked, has none. A step that is gone has none. A step two calls wait
+for is reached through the one that hands it on, where one does.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `index` | `ParkIndex` | — | — |
+| `thread_id` | `str` | — | — |
+| `step` | `str` | — | — |
+
+
+## waited_deadline
+
+`tai42_kit.interactions.park_waited.waited_deadline`
+
+```python
+async waited_deadline(key: str, given: datetime | None) -> datetime | None
+```
+
+The deadline a park on `key` is to have: the latest of the step it waits for, `given` where none stands.
+
+`None` is no deadline. What the parking driver can hold a run to is its own bound to apply.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
+| `given` | `datetime \| None` | — | — |
+
+
+## waited_step
+
+`tai42_kit.interactions.park_waited.waited_step`
+
+```python
+async waited_step(key: str) -> WaitedStep | None
+```
+
+The step the run parked on the chain key `key` waits for, `None` where no live step lists it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
 

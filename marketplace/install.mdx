@@ -12,14 +12,14 @@ HTTP API all drive the same flow.
 <Steps>
   <Step title="Find the plugin ref">
     Every listing is addressed as `namespace/name`. Find it with
-    [search](/marketplace/browse) — `tai plugins search uuid` names the listing
+    [search](/marketplace/browse) — `tai marketplace search uuid` names the listing
     that ships the item you want.
   </Step>
   <Step title="Install">
     <CodeGroup>
 
     ```bash CLI
-    tai plugins install tai42/toolbox
+    tai marketplace install tai42/toolbox
     ```
 
     ```bash HTTP
@@ -40,7 +40,7 @@ HTTP API all drive the same flow.
   </Step>
   <Step title="Verify">
     ```bash
-    tai plugins installed
+    tai marketplace installed
     ```
     The plugin appears with its installed version, and its items are live —
     its tools list under `tai tools`, its extensions under `tai extensions`.
@@ -76,7 +76,7 @@ never a half-installed plugin. A failure before the switch leaves the environmen
 in use untouched; a failure after it switches the environment back, and the
 manifest, registration, and install record fully revert.
 
-Install, update, uninstall, `tai plugins upgrade --all` and `tai plugins rebuild`
+Install, update, uninstall, `tai marketplace upgrade --all` and `tai marketplace rebuild`
 hold one fleet-wide lock, so two never run at once: a second one is refused at once
 (over HTTP, a retriable `503`). An install, update or uninstall holds the lock
 exclusively while it changes the plugins directory, the install store and the
@@ -106,12 +106,14 @@ and the manifest file — so a container recreation does not drop the plugin. Se
 
 ## Provide required environment
 
-Some plugins need environment values to run — an MCP server's `!ENV` markers, an
-OAuth [connector](/concepts/connectors)'s client id and secret. The **server**
-decides what a given install requires: the install preview computes the listing's
-`required_env` — each variable as `{name, secret}` — and the `missing_env` still
-absent from this server's environment. Every surface reads that one server-computed
-answer; none of them re-derives it.
+Some plugins need environment values to run: the variables an MCP server's `!ENV`
+markers name. An OAuth [connector](/concepts/connectors) takes no client id or secret
+here; where it needs one, an administrator
+[stores the vendor app](/guides/connect-an-oauth-provider#register-the-vendor-app) after
+the install. The **server** decides what a given install requires: the install preview
+computes the listing's `required_env` — each variable as `{name, secret}` — and the
+`missing_env` still absent from this server's environment. Every surface reads that one
+server-computed answer; none of them re-derives it.
 
 A plugin can also read settings of its own that the preview does not list, such as a
 channel's bot token. An install or an update takes env values for **any** plugin, listed
@@ -119,10 +121,9 @@ or not, and stores them in the same step as the plugin, so the plugin starts wit
 The plugin's page names its settings.
 
 - **CLI** — `--env KEY=VALUE` supplies a value, and it is the only flag that
-  carries a value. `--secret KEY` is a bare mark (a key, no value) that keeps that
-  key masked in the environment and out of logs; a value you want hidden is still
-  passed with `--env KEY=VALUE` and additionally marked with `--secret KEY`. A
-  connector's client secret is auto-marked, so the mark is optional there. Both
+  carries a value. `--secret KEY` is a bare mark (a key, no value) that makes the Studio's
+  Environment view mask that key's value (`tai config env get` prints real values);
+  a value you want hidden is still passed with `--env KEY=VALUE` and additionally marked with `--secret KEY`. Both
   flags are repeatable.
 - **Studio** — the install dialog lists the missing variables, prompts for them,
   and seeds each secret toggle from `required_env`, so you fill exactly what the
@@ -130,10 +131,10 @@ The plugin's page names its settings.
   that one with the CLI, or store it in the environment editor before the install.
 
 ```bash
-tai plugins install acme/connector-example \
-  --env ACME_CLIENT_ID=... \
-  --env ACME_CLIENT_SECRET=... \
-  --secret ACME_CLIENT_SECRET
+tai marketplace install acme/mcp-example \
+  --env ACME_API_URL=... \
+  --env ACME_API_KEY=... \
+  --secret ACME_API_KEY
 ```
 
 Every value you supply is written to the env store, a key the store already holds
@@ -166,7 +167,7 @@ effects, nothing written:
 <CodeGroup>
 
 ```bash CLI
-tai plugins install acme/alerts-relay --dry-run
+tai marketplace install acme/alerts-relay --dry-run
 ```
 
 ```bash HTTP
@@ -190,7 +191,7 @@ or a route's own path:
 <CodeGroup>
 
 ```bash CLI
-tai plugins install acme/alerts-relay --mount relay=alerts/relay-2
+tai marketplace install acme/alerts-relay --mount relay=alerts/relay-2
 ```
 
 ```bash HTTP
@@ -221,7 +222,7 @@ route the core or another installed plugin already owns, install stops with
 is to remap the colliding item onto a free `base` and install again:
 
 ```bash
-tai plugins install acme/alerts-relay --mount relay=alerts/relay-b
+tai marketplace install acme/alerts-relay --mount relay=alerts/relay-b
 ```
 
 The same check runs on the manifest patch, so a collision is caught in pre-flight,
@@ -234,13 +235,32 @@ of the mount. Keep the install record and manifest on
 [persistent storage](/self-hosted/quickstart#the-persistent-mounts) so a recreated
 container does not lose them.
 
+## Install an MCP server by its address
+
+An MCP server that no listing carries installs by its `https` address, as an item with
+a [connector](/concepts/connectors) of its own. `tai marketplace discover` looks the
+server up and changes nothing: it shows where the server signs in, and refuses a server
+that publishes no sign-in, which you [mount in the manifest](/guides/bring-an-mcp-server)
+instead. `--name` names the item and its connector, and is the name
+`tai marketplace uninstall` takes; leave it out to get one made from the host:
+
+```bash
+tai marketplace discover https://mcp.example.com/mcp
+tai marketplace install https://mcp.example.com/mcp --name team_tools
+tai connections connect team_tools
+```
+
+Where the server's sign-in service neither registers clients itself nor accepts the
+deployment's client document, the connect is refused until an administrator
+[stores the vendor app](/guides/connect-an-oauth-provider#register-the-vendor-app).
+
 ## Update
 
 ```bash
-tai plugins update tai42/toolbox
+tai marketplace update tai42/toolbox
 ```
 
-`tai plugins installed` shows update availability per plugin; update resolves
+`tai marketplace installed` shows update availability per plugin; update resolves
 the new version and runs the same install flow. Pin a target with `--version`,
 or omit it for the latest. An update keeps each MCP entry's `include` / `exclude`
 (the tool selection) and replaces every other key of the entry with the new
@@ -250,13 +270,13 @@ To move the whole installed roster onto versions compatible with the running
 core in one step — the flow after a [self-hosted image upgrade](/self-hosted/upgrades#runtime-installed-plugins):
 
 ```bash
-tai plugins upgrade --all
+tai marketplace upgrade --all
 ```
 
 ## Uninstall
 
 ```bash
-tai plugins uninstall tai42/toolbox
+tai marketplace uninstall tai42/toolbox
 ```
 
 Uninstall works from the local install record alone, with no registry call. For a
@@ -275,13 +295,15 @@ next server start loads the result. It is the way out when a plugin keeps the
 server from starting — see
 [A plugin that blocks the upgrade](/self-hosted/upgrades#a-plugin-that-blocks-the-upgrade).
 
+A plugin whose skill files are stored cannot be uninstalled offline: what holds a stored file is read only by a running server, so the command refuses with `stored files cannot be deleted here: what holds them is read only by a running server` and removes nothing. Drop the plugin's entries from the manifest, start the server, then uninstall it through the server.
+
 ```bash
-tai plugins uninstall tai42/toolbox --offline
+tai marketplace uninstall tai42/toolbox --offline
 ```
 
 <Warning>
   Install, update, and uninstall mutate the running server's environment;
-  `tai plugins uninstall --offline` mutates the deployment's stores from the host
+  `tai marketplace uninstall --offline` mutates the deployment's stores from the host
   with no server. Scope the `/api/marketplace/*` routes with
   [access control](/concepts/access-control) like any other mutating surface.
 </Warning>
@@ -292,8 +314,8 @@ The Marketplace screen's plugin detail offers the same install, update, and
 uninstall actions with progress surfaced in place — it drives these routes. Each
 result shows the fleet report and the worker recycle report. Installing, updating,
 uninstalling and upgrading all need an administrator: any other session sees a line
-naming the route in place of the button. The [Connectors](/studio/screens#connectors)
-screen installs a listing inside its Connect step.
+naming the route in place of the button. The [Connections](/studio/screens#connections)
+screen's **Install and connect** installs a listing as its first step.
 
 ## See also
 

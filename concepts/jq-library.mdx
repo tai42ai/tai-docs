@@ -20,16 +20,19 @@ its own door:
 | `jq-library/files/<key>.jq` | the library files you upload, each under its own key | [`PUT /api/jq-library/files`](#install-the-library-files) |
 | `jq-library/state-templates/<name>.jq` | the one jq file a state template brings | [`PUT /api/state-templates/{name}`](#a-state-templates-jq-file) |
 
-The general store doors read these files like any other stored text (`tai storage read`,
-`tai templates get`), but they never write them: an upload or a delete through
-`/api/storage*`, `upload-template`, `delete-template` or `delete-template-dir` whose key is
-`jq-library` or lies under it is refused with a `400` that names the two library doors. So
-every file in the library, whether it arrives through one of those doors or a
-[backup restore](#in-a-backup), has passed the library's checks.
+The library files are platform objects, not stored files: no owner, no sharing, and none of the
+general store doors (`/api/storage*`, `upload-template`, `delete-template`,
+`delete-template-dir`, `tai storage`, `tai templates`) lists, reads or deletes them. A write
+through those doors whose key is `jq-library` or lies under it is refused with a `400` that
+names the library's own doors. So every file in the library, whether it arrives through one of
+those doors or a [backup restore](#in-a-backup), has passed the library's checks.
 
-Each file is rendered as a stored template before it is read, so a file may include another
-stored text. With no storage provider registered there is no stored library: programs see an
-empty one.
+Each file is a template, rendered at every use as the user whose program runs, so a file may
+include another stored text, read as that user. A use whose user cannot read a text a file
+includes fails loudly, the text not found; every other user's programs compose as before. A
+write renders the files it leaves as the writer, so no one can store a file that reads a text
+they cannot read. With no storage provider registered there is no stored library: programs see
+an empty one.
 
 ## What a library file holds
 
@@ -84,8 +87,9 @@ The door checks every key (`400`), then makes one [checked write](#one-write-at-
 2. It builds the library the store would hold — the files you send together with every state
    template's file — and checks it as one unit. A library that breaks a rule is a `422` naming
    the file and the def.
-3. Every stored state template's programs compile against that library; a template that no
-   longer compiles is a `422` naming it and its program.
+3. Every stored state template's programs compile against that library as the writer; a
+   template that no longer compiles is a `422` naming it and its program. A template whose
+   bodies meet a stored text the writer cannot read is judged where it runs instead.
 4. A stored file the set leaves out, and that a stored object names, is a `409` naming the
    holders.
 5. Only then does it delete each stored file the set leaves out and write each file whose
@@ -181,9 +185,11 @@ Under the lock, a write:
 
 1. reads the files stored now and drops each change that leaves a file as it is;
 2. builds the library the changes make and checks it as one unit;
-3. compiles every stored state template's programs against that library — a template whose
-   own file this write changes is compiled by the write itself — and refuses the write when
-   any of them no longer compiles, naming each such template and its program;
+3. compiles every stored state template's programs against that library as the writer — a
+   template whose own file this write changes is compiled by the write itself, and a template
+   whose bodies meet a stored text the writer cannot read is judged where it runs, as its user —
+   and refuses the write when any of them no longer compiles, naming each such template and its
+   program;
 4. refuses to delete a file a stored object names;
 5. deletes the removed files, then writes the new and changed ones, and every worker drops its
    loaded library once.
@@ -197,29 +203,32 @@ registering a [jq library referee](/concepts/storage-and-resources#jq-library-re
 
 ## In a backup
 
-A backup carries the library in its `jq_library` section as one unit: the uploaded library
-files and every state template with its jq file. They travel together because the library is
-checked only as the whole set of its files. The `storage` section leaves the `jq-library/` place
-out, and a restore refuses a `storage` entry under it.
+A backup carries the library in its `jq_library` section as one unit: every file under the
+`jq-library/` place — the uploaded library files and every state template's jq file — each under
+its key relative to the place. They travel together because the library is checked only as the
+whole set of its files. The template documents travel in the `states` section, which restores
+after this one and proves each archived document against the library it leaves. The `storage`
+section carries stored files alone, and a restore refuses a `storage` entry under the place.
 
-A restore writes the unit as one [checked write](#one-write-at-a-time): the library of every
-file is built and checked, every archived template's document is validated and its programs
-are compiled against it, and so are the programs of every stored template the restore does not
-install. `overwrite` writes every archived file and template; `skip` writes only those the server
-does not hold. Neither deletes a file or template the archive lacks. A refusal is one section
-error naming what broke — a file and def, or a template and its program — and nothing of the
-unit is written. See [Backup and restore](/operate/backup-and-restore).
+A restore writes the unit as one [checked write](#one-write-at-a-time), each file rendered as the
+restoring administrator: the library of every file is built and checked, and every stored
+template whose file the archive does not name is compiled against it. `overwrite` writes every
+archived file; `skip` writes only those the server does not hold. Neither deletes a file the
+archive lacks. A refusal is one section error naming what broke — a file and def, or a template
+and its program — and nothing of the unit is written. See
+[Backup and restore](/operate/backup-and-restore).
 
 ## Loading and reloading
 
-Each worker loads the library once, on the first program that needs it, and keeps it until
-a write reaches it: a library write, a write to a stored text a library file includes, or
-`tai templates clear-cache`. A stored library that fails its checks at
-load fails every
-jq program loudly, with the message that names the file and def, until a write repairs it.
+Each worker reads the library files' texts once, on the first program that needs them, and holds
+them until a library write or `tai templates clear-cache` reaches them. Every use renders the held
+texts as its user and builds the library from what they render, so a write to a stored text a
+file includes reaches the next use; uses whose rendered texts are equal share one built library.
+A rendered library that fails its checks fails loudly every jq program that composes with it,
+with the message that names the file and def, until a write repairs it.
 
-The fleet remembers, on the bus, the last library it proved: its text and the jq engine's
-version. A worker that loads that same library compiles nothing; a worker that loads another
+The fleet remembers, on the bus, the last rendered library it proved: its text and the jq
+engine's version. A worker that loads that same library compiles nothing; a worker that loads another
 one compiles it, under one fleet lock, and the fleet then remembers that library instead. So
 the workers of a fleet loading one library prove it once, and a worker reloading after a
 write compiles nothing (the write already proved the library it stored). Without a bus each

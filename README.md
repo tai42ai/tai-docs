@@ -65,11 +65,20 @@ They are confirmed on the deploy preview, not in `mint dev`.
 The reference sections are generated from source so they cannot drift from the
 code. The generators live in `scripts/` and run in the tai42 monorepo's
 environment, where `tai42_contract`, `tai42_kit`, `tai42_cli`, and `tai42_skeleton` resolve.
-Regenerate all nine from a monorepo checkout beside this one:
+They escape their Markdown for MDX through the site's own Markdown reader and
+writer, a Node.js package in `scripts/mdx_escape_remark`; install it once,
+with Node.js on the `PATH`:
+
+```bash
+npm --prefix scripts/mdx_escape_remark ci
+```
+
+Then regenerate all ten from a monorepo checkout beside this one:
 
 ```bash
 cd ../tai42/core/skeleton
 uv run python ../../../tai-docs/scripts/gen_openapi.py    # openapi.json (HTTP API)
+uv run python ../../../tai-docs/scripts/gen_doors.py      # concepts/doors.mdx (the door registry)
 uv run python ../../../tai-docs/scripts/gen_cli.py        # reference/cli/*.mdx
 uv run python ../../../tai-docs/scripts/gen_sdk.py        # reference/python-sdk/*.mdx
 uv run python ../../../tai-docs/scripts/gen_studio_sdk.py # reference/studio-sdk/*.mdx
@@ -100,7 +109,8 @@ workflow owns the Plugins section's freshness.
 ## Freshness checks
 
 Three checks keep the committed reference honest. Run the first from a monorepo
-checkout (it needs the source packages); the other two are offline:
+checkout (it needs the source packages and, as it re-runs the generators, the
+Markdown packages installed above); the other two are offline:
 
 ```bash
 cd ../tai42/core/skeleton
@@ -116,9 +126,9 @@ python3 scripts/check_docs_refs.py                    # hand-written package/rep
   verified fresh in CI" pattern. It is non-mutating (it snapshots, regenerates,
   diffs, and restores). `gen_plugins.py` is excluded (network-fed).
 - **`check_docs_refs.py`** fails if a hand-written `tai42-<name>` distribution, a
-  repo URL, or a documented config example has drifted from its source of truth
-  (the committed `plugins/_registry.json`, the tai42ai repos, and the
-  tai-distribution compose default).
+  repo URL, the image's core roster, or the bundled plugins' preset values have
+  drifted from their source of truth (the committed `plugins/_registry.json`, the
+  tai42ai repos, and the tai-distribution bundle).
 - **`check_docs.py`** is the offline build gate: `docs.json` parses, every nav
   page resolves to a file, every redirect destination exists, and every
   internal link resolves. It stands in for `mint` here — since the Mintlify CLI

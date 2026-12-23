@@ -37,7 +37,7 @@ tools:
       report: [schedule_task]
 ```
 
-Without the extension the tool has no schedule vehicle, and `tai schedules add report --cron ...` answers a `404` — the cadence has nothing to run on. `GET /api/tools/tags` marks each tool `schedulable` when its vehicle is registered, which is how Studio's schedule dialog picks the tools it offers.
+Without the extension the tool has no schedule vehicle, and `tai schedules add report --cron ...` answers a `404` — the cadence has nothing to run on. `GET /api/tools/tags` marks each tool `schedulable` when its `<name>_schedule_task` vehicle is in the caller's reach, which is how Studio's schedule dialog picks the tools it offers.
 
 ## Add a schedule
 
@@ -50,6 +50,8 @@ Name the base tool and its cadence. Pass tool arguments with `--tool-kw key=valu
 ```bash
 tai schedules add report --cron '0 9 * * *' --schedule-name morning-report
 ```
+
+With access control on, a schedule on a cadence also needs **`--runs-as KEY`** (`runs_as` over HTTP): the API key every fire runs as. With access control off, it is refused.
 
 With no cadence option the tool runs **once, now**. `--schedule-name` names a recurring schedule (its handle for `tai schedules delete`); it needs a cadence. Without it the server derives a name from the tool, its arguments and the cadence, so re-adding the same schedule updates it in place — pass `--schedule-name` when you want an explicit, stable handle.
 
@@ -80,9 +82,44 @@ The body is closed: an unknown key is a `400`, and so is naming the `<tool>_sche
 Every door checks what the schedule names. An unknown tool is a `400`
 (`scheduled tool 'ghost' is not a registered tool`), and the `tool_kwargs` are checked the
 way a [preset body](/concepts/presets#every-stored-reference-is-checked-at-write) is, for
-every kind of target: an agent's `tool_names` entry, a stored template id at a templated
+every kind of tool: a tool a model call's `tools` names, a stored template id at a templated
 field, or a name a base tool's `tool_refs` extractor reports. Each miss is one line of the
-`400`, for example `tool_kwargs.tool_names entry 'ghost' is not a registered tool`.
+`400`, for example `composed tool 'ghost' at tool_kwargs > tools[0] is not a registered tool`.
+
+## Schedule a session or an agent
+
+A schedule names its target the way every record that fires does: `--target-kind` is
+`tool` (the default, a run per fire), `session` (one session, by its id) or `agent` (an
+agent template, by its name); a session or agent target gets an input per fire.
+
+```bash
+tai schedules add relay --target-kind agent \
+  --input '{"text": "summarise the day"}' --cron '0 18 * * *' --runs-as <key>
+```
+
+- **Which session.** A `session` target delivers every fire to that one session, which
+  must be a session of the `--runs-as` key's owner (`400 session <id> is not yours`
+  otherwise). An `agent` target reaches one session: the first fire opens it from the
+  template, as the key's principal and within that person's
+  [limits](/concepts/sessions#the-limits-a-person-meets), and every later fire is an
+  input to it. The next fire opens a new one once it has ended, once the key's principal
+  is no longer its owner, or once the schedule names another agent.
+- **The input.** `--input` is required, `{text, attachments}`, and validated as an input at
+  the create. With `--start-expr`, the program runs over that stored input and builds the
+  whole input, `{text, attachments, unseen}`; `null` delivers nothing and opens no session.
+  A session or agent target takes no tool arguments and no cancel, resume or extras
+  program.
+- **The order of a fire.** The start program, then the schedule's
+  [state binding](/concepts/states#saving-a-binding), then the hand-over to the session,
+  all at the fire, under the fire's key.
+- **Nobody is answered.** A schedule has no reply address: the turn's words are in the
+  session's log and its cost on the turn's row in the runs index, and an ask the turn
+  raises is the session owner's. An update the binding holds for a reply's outcome is
+  dropped unapplied.
+
+A fire the target refuses — a session that has ended or is not the key's owner's, a
+template that is disabled, gone or not the principal's to read, the open-sessions limit —
+fails with the refusal's own text, recorded where the schedule's fires are.
 
 ## Driving parked interactions
 
@@ -94,10 +131,12 @@ interactions bound as [`$parked`](/concepts/jq-variables#doors):
 
 ```bash
 tai schedules add report --cron '0 9 * * *' \
-  --execution-key svc \
+  --runs-as svc \
   --start-expr '{waiting: ($parked | length)}' \
-  --resume-expr '$parked[0].id'
+  --resume-expr 'first($parked[] | select(.status == "finished" or .status == "failed")) | .id'
 ```
+
+This `--resume-expr` takes the oldest waiting outcome, and nothing while there is none.
 
 - **`--start-expr`** builds the fired tool's kwargs (`null` starts nothing).
 - **`--cancel-expr`** names parked interaction ids to cancel.
@@ -105,10 +144,9 @@ tai schedules add report --cron '0 9 * * *' \
   waiting outcome to take (a bare id).
 - **`--extras-expr`** builds the `extras` mapping handed to the started target.
 
-Any of the four requires **`--execution-key`** — the identity the fired run runs as. A
-schedule fire has no receiver, so a resumed run's terminal
-[waits on the subject](/concepts/asking-the-caller#waiting-outcomes) for its next owner
-to take.
+A schedule fire has no receiver, so a resumed run's terminal goes back to where that run was
+started from; with no delivery address there, it
+[waits on the subject](/concepts/asking-the-caller#waiting-outcomes) for its next owner to take.
 
 <Note>
 A schedule created with a `state_binding` has the binding checked and its templates attached
@@ -128,7 +166,7 @@ binding](/concepts/states#saving-a-binding).
     Each row names the schedule, the tool it fires, its cadence, whether it is enabled, and its next run — never the stored tool arguments.
   </Step>
   <Step title="Check the server clock">
-    Cron cadences resolve against the server's clock — read it to reason about when a job fires.
+    Cron cadences match in UTC on every backend — read the server's time, in UTC beside its local zone, to reason about when a job fires.
 
     ```bash
     tai schedules server-datetime
@@ -151,14 +189,19 @@ A schedule and a webhook binding are the two ways a tool fires without a client 
 
 ## Manage schedules in the Studio
 
-The Studio's **Scheduling** page lists the deployment's schedules: each row names the schedule, its cadence (`Every 3600s`, or `Cron:` and its five fields), whether it is enabled, and the tool it fires. A schedule carrying an `error` shows an **Error** badge beside its status; the badge's tooltip carries the message, and the time it happened when the backend recorded one. The page also shows the server clock that cron cadences resolve against.
+The Studio's **Scheduling** page lists the deployment's schedules: each row names the schedule, its cadence (`Every 3600s`, or `Cron:` and its five fields), whether it is enabled, and the tool it fires. A schedule carrying an `error` shows an **Error** badge beside its status; the badge's tooltip carries the message, and the time it happened when the backend recorded one. The page also shows the server clock; cron cadences match in UTC.
 
 <Frame caption="The Scheduling page: an interval row, two cron rows, and a schedule with an Error badge.">
   <img className="block dark:hidden" src="/images/studio/scheduling-rows-light.png" alt="The schedules table with columns Name, Schedule, Status, Tool and Actions: hourly-sync every 3600 seconds, nightly-refresh and weekly-digest on cron cadences, weekly-digest with an Error badge." />
   <img className="hidden dark:block" src="/images/studio/scheduling-rows-dark.png" alt="The schedules table with columns Name, Schedule, Status, Tool and Actions: hourly-sync every 3600 seconds, nightly-refresh and weekly-digest on cron cadences, weekly-digest with an Error badge." />
 </Frame>
 
-**Add schedule** opens the create dialog: a name, the tool (only tools the server marks `schedulable` are offered), its kwargs as JSON, and an **Interval** or **Crontab** cadence. Below the cadence sit the schedule's subject, the execution key the fire runs as (shown only with access control on; with it off the schedule runs as the gate-off identity, and the field is absent; a key session is offered its own identity when the list does not hold it, an account session must mint a key first, and a session that may not list api keys is told which read it needs), and the Start, Cancel, Resume and Extras jqs of [driving parked interactions](#driving-parked-interactions), and the schedule's [state binding](/concepts/states#saving-a-binding).
+**Add schedule** opens the create dialog: a name, the **Target kind** (Tool, Agent or Session) with the picker of that kind — the tools the server marks `schedulable`, the agents you read, or your sessions — and an **Interval** or **Crontab** cadence. Under **Tool** the dialog takes the tool arguments as JSON; under **Agent** and **Session** it takes the **Input** — "{text, attachments}: what the session receives on every run. With a start expression, what it builds from this is sent." — under the line "Every run of this schedule reaches one session. It opens on the first run, and again when it has ended or you choose another agent." for an agent, or "Every run of this schedule reaches this session." for a session. Below the cadence sit the schedule's subject, the execution key the fire runs as (shown only with access control on; with it off the schedule runs as the gate-off identity, and the field is absent; a key session is offered its own identity when the list does not hold it, an account session must mint a key first, and a session that may not list api keys is told which read it needs), then, under **Tool**, the Start, Cancel, Resume and Extras jqs of [driving parked interactions](#driving-parked-interactions), or, under **Agent** and **Session**, the **Start expression** alone — "jq over the input building the session's input {text, attachments}; null starts no turn" — and the schedule's [state binding](/concepts/states#saving-a-binding).
+
+<Frame caption="The Add schedule dialog on an Agent target: the agent picked, its line, the Input with its line and the Start expression in the place of the tool's fields.">
+  <img className="block dark:hidden" src="/images/studio/schedule-agent-target-light.png" alt="The Add schedule dialog with Agent chosen as the target kind, an agent picked, the Input field with its line, and the Start expression field." />
+  <img className="hidden dark:block" src="/images/studio/schedule-agent-target-dark.png" alt="The Add schedule dialog with Agent chosen as the target kind, an agent picked, the Input field with its line, and the Start expression field." />
+</Frame>
 
 <Frame caption="The Add schedule dialog on a crontab cadence, with the execution key the fire runs as.">
   <img className="block dark:hidden" src="/images/studio/schedule-contract-light.png" alt="The Add schedule dialog with name nightly-refresh, the tool studio_demo_echo, an empty kwargs object, Crontab selected with 0 2 * * *, and an execution key chosen." />

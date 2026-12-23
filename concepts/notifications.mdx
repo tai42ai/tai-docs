@@ -17,7 +17,7 @@ and the [`tai notifications notify`](/reference/cli/notifications) CLI command.
 
 A notification lands in either or both of two places:
 
-- **The in-app inbox** — a per-deployment feed the Studio and the API read back.
+- **The in-app feed** — read per principal by the Studio and the API (below).
   Every notification is recorded here.
 - **An external channel** — when `channel` names a registered
   [channel plugin](/plugins) (Telegram, Slack, WhatsApp, Twilio, web), the message
@@ -88,9 +88,13 @@ caller-supplied sender is refused with a `400`.
 file kinds — `image`, `document`, `video`, `audio` — carry a fetchable body (an
 absolute `https` URL, a same-origin `/api/interactions/media/<id>` served reference,
 or, for `image` only, an inline `data:image/*` URI); a `link` is a labelled `http(s)`
-anchor the person clicks through. A `document` item may also carry a **`filename`** —
-the suggested display name the medium shows for the download; it is meaningful only on
-a `document` and is refused on any other kind.
+anchor the person clicks through. A served reference may name the acting principal's own
+`POST /api/media` upload that no record holds yet only where the send is
+[recorded in a conversation thread](#what-a-notification-carries): that record takes the
+upload. A send that writes no record names only a file the platform already holds. A
+`document` item may also carry a **`filename`** — the suggested display name the medium
+shows for the download; it is meaningful only on a `document` and is refused on any other
+kind.
 
 **Options** are a **typed, discriminated** list. Each entry is one of two shapes, tagged
 by `kind`:
@@ -205,16 +209,17 @@ A form's **richer field capabilities** — [multiple choice and radio](/concepts
 
 These are two orthogonal axes, and both may be set at once:
 
-- **`audience`** is the *identity* whose scoped in-app inbox surfaces the record.
+- **`audience`** is the *principal* addressed, whose feed the record lands on — the
+  deployment-wide feed where that principal is a service principal.
 - **`recipient`** is the *delivery address* on an external channel.
 
 Setting `audience` is honored even when a channel `recipient` also delivers the
 message — you get both the external push and the in-app entry. `audience` is the
-same field, with the same isolation rules, that `ask` uses: a restricted
-[owned key](/concepts/owned-keys#audience--one-concept-across-interactions-and-notifications)
-addresses only its own slice and cannot broadcast, and addressing another identity
-is refused with a `403`. See
-[owned keys](/concepts/owned-keys#audience--one-concept-across-interactions-and-notifications)
+same field, with the same write clamp, that `ask` uses, by the writer's role on every
+binding: an administrator addresses any principal, or nobody; anyone else addresses
+its own principal when it names none, and may name a principal of its own person, any
+other refused with a `403`. See
+[owned keys](/concepts/owned-keys#audience-—-one-concept-across-interactions-and-notifications)
 for the full read/write isolation model.
 
 ## Ask-less forms
@@ -282,8 +287,8 @@ only inside the provider's 24-hour customer-service window. An out-of-window for
 notification **fails loudly** (synchronously or as a `failed` delivery status),
 never silently downgraded to a template or to text.
 
-With an `audience`, the in-app record stores the `schema` alongside the message,
-so the feed shows what was asked for — but the inbox record itself is never
+The in-app record of every form notification stores the `schema` alongside the
+message, on the channel path too, so the feed shows what was asked for — but the inbox record itself is never
 submittable, which is why a form notification with no channel is refused.
 
 ## Reading the inbox
@@ -295,8 +300,13 @@ notifications newest-first:
 tai notifications list
 ```
 
-or `GET /api/notifications`. A restricted caller reads only its own `audience`
-slice; an unrestricted operator reads the shared feed. The feed is a bounded,
+or `GET /api/notifications`. A principal reads the records addressed to it, written
+by its things and about its things; an administrator also reads the deployment-wide
+records — those addressed to nobody or to a service principal. A restricted
+[owned key](/concepts/owned-keys#data-isolation) reads its own island: the records of
+its own acts and those about its runs. Each record carries its `owner` (the acting
+principal of its write), its `key` (the key the write acted as) and its `about` (the
+thing it names: a record of a registered kind, or a run). Each feed is a bounded,
 newest-first ring: it retains a fixed maximum number of entries and trims the
 oldest past it. It rides on the [interactions](/concepts/interactions) Redis store,
 so a deployment with that store unconfigured cannot record and lists an empty
@@ -305,12 +315,12 @@ inbox.
 ### Entries the platform writes
 
 Besides the notifications tools and doors send, the platform writes entries of its own to the
-shared feed (no `audience`, so every unrestricted operator reads them) when an operator must act:
+deployment-wide feed (no `audience`, so every administrator reads them) when an administrator must act:
 
 - `A pending state save failed; its subjects are held until it is retried or discarded. Save
   {id}, run {run}, phase {phase}: {error}` — see [pending saves](/concepts/states#pending-saves).
-- `Pending state save {id} was discarded; its writes and calls will never be applied.` — an
-  operator discarded a failed save, or one held for its turn's reply.
+- `Pending state save {id} was discarded: what it had not applied is dropped, records already
+  applied stay.` — an operator discarded a failed save, or one held for its turn's reply.
 
 When the feed cannot take such an entry (its store is unconfigured, or the write fails), the
 platform logs an ERROR naming the save and counts it in
@@ -328,7 +338,7 @@ only.
 
 - [Interactions](/concepts/interactions) — the blocking counterpart, `ask`, and
   the form **ask** an ask-less form contrasts with.
-- [Owned keys](/concepts/owned-keys#audience--one-concept-across-interactions-and-notifications) — the `audience` isolation model in full.
+- [Owned keys](/concepts/owned-keys#audience-—-one-concept-across-interactions-and-notifications) — the `audience` isolation model in full.
 - [Client conversations](/concepts/client-conversations) — the channels a notification
   pushes to, and the structured participant message a form submission arrives as.
 - [CLI reference](/reference/cli/notifications) — the full `tai notifications` surface.
