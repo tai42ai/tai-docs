@@ -172,15 +172,15 @@ def _seed_ac_store() -> tuple[FakeRedis, FakeAccessControlPg]:
         FakeRedis,
     )
 
-    key_prefix = redis_identity_settings().key_prefix
+    record_key = redis_identity_settings().record_key
     fake_redis = FakeRedis(
         hashes={
-            f"{key_prefix}{hash_api_key(_ALLOW_KEY)}": {
+            record_key(hash_api_key(_ALLOW_KEY)): {
                 "user_id": "allowed-user",
                 "description": "allowed",
                 "owner_user_id": _OPERATOR_ID,
             },
-            f"{key_prefix}{hash_api_key(_DENY_KEY)}": {
+            record_key(hash_api_key(_DENY_KEY)): {
                 "user_id": "denied-user",
                 "description": "denied",
                 "owner_user_id": _OPERATOR_ID,
