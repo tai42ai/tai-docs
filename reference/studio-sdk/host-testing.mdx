@@ -53,7 +53,8 @@ interface PluginLoadInputs
 What the host knows about a plugin from its registry listing entry: `mounts`, the
 plugin's own route items and their resolved absolute bases (`{item: "/api/<base>"}`),
 and `declaredRoutePanels`, the channels its manifest lists under
-`contributions.route_panels`.
+`contributions.route_panels`. `signal`, where the host gives one, bounds the entry:
+once it aborts, an entry that has not settled is a failed load.
 
 **Properties**
 
@@ -61,6 +62,7 @@ and `declaredRoutePanels`, the channels its manifest lists under
 |---|---|---|
 | `declaredRoutePanels` | `readonly string[]` | — |
 | `mounts` | `Readonly<Record<string, string>>` | — |
+| `signal?` | `AbortSignal` | — |
 
 
 ## PluginLoaderState
@@ -81,7 +83,7 @@ contributions are complete, and the error fields carry the loud failures.
 | `loaded` | `readonly string[]` | Names of plugins whose bundle imported and registered successfully. |
 | `plugins` | `readonly LoadedPlugin[]` | Identity (name + version) of every successfully-loaded plugin, parallel to `loaded`. The host reads it to attribute a contribution to its plugin — e.g. the nav provenance badge's "Plugin: name version". Empty before any plugin loads. |
 | `registryError` | `string \| null` | A registry-listing failure that is NOT a 401 (surfaced loudly, never hidden). |
-| `status` | `"idle" \| "loading" \| "ready"` | `idle` while no pass stands: before the first, and after one that loaded nothing was forgotten; `loading` while it runs, `ready` once done. |
+| `status` | `"idle" \| "loading" \| "ready"` | `idle` while no pass stands: before the first, and after one that loaded nothing was forgotten; `loading` while it runs, `ready` once done. `ready` is reached under every projection: a pass the projection cannot make is settled empty. |
 
 **Related:** [LoadedPlugin](/reference/studio-sdk/host-testing#loadedplugin)
 
@@ -123,6 +125,27 @@ function __resetPluginHostState(): void
 ```
 
 Tests reset the module-level host state between cases.
+
+
+## awaitUnlessAborted
+
+```ts
+function awaitUnlessAborted<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T>
+```
+
+Await `promise` until `signal` aborts: settles with the promise, or rejects with the
+signal's reason where the abort comes first. The abort cancels nothing: the promise
+runs on detached, and nothing after the await runs for it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `promise` | `Promise<T>` | — | — |
+| `signal` | `AbortSignal \| undefined` | — | — |
 
 
 ## contributionCovered
@@ -291,7 +314,9 @@ done first: a post-`await` throw skips the commit (atomicity holds for async too
 and a post-`await` registration cannot slip past the batch. The seal is set after
 `entry` has SETTLED, so a later registration throws loudly; registrations made
 during `entry`'s synchronous body — including a microtask it enqueues then — are
-still captured and committed. A `register` that throws commits nothing.
+still captured and committed. A `register` that throws commits nothing, and so does
+one that has not settled when `host.signal` aborts: the load rejects with the
+signal's reason and the context is sealed.
 
 **Parameters**
 
@@ -302,6 +327,23 @@ still captured and committed. A `register` that throws commits nothing.
 | `host` | `PluginLoadInputs` | — | — |
 
 **Related:** [PluginEntry](/reference/studio-sdk/plugin-api#pluginentry), [PluginLoadInputs](/reference/studio-sdk/host-testing#pluginloadinputs)
+
+
+## pluginHostStateAt
+
+```ts
+function pluginHostStateAt(status: "idle" | "loading" | "ready"): PluginLoaderState
+```
+
+The plugin load pass's state at `status`, with no plugin loaded and no failure.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `status` | `"idle" \| "loading" \| "ready"` | — | — |
+
+**Related:** [PluginLoaderState](/reference/studio-sdk/host-testing#pluginloaderstate)
 
 
 ## setElementOverflow
@@ -346,7 +388,7 @@ driver); every subscriber is notified so feature pages re-render off it.
 | `loaded` | `readonly string[]` | Names of plugins whose bundle imported and registered successfully. |
 | `plugins` | `readonly LoadedPlugin[]` | Identity (name + version) of every successfully-loaded plugin, parallel to `loaded`. The host reads it to attribute a contribution to its plugin — e.g. the nav provenance badge's "Plugin: name version". Empty before any plugin loads. |
 | `registryError` | `string \| null` | A registry-listing failure that is NOT a 401 (surfaced loudly, never hidden). |
-| `status` | `"idle" \| "loading" \| "ready"` | `idle` while no pass stands: before the first, and after one that loaded nothing was forgotten; `loading` while it runs, `ready` once done. |
+| `status` | `"idle" \| "loading" \| "ready"` | `idle` while no pass stands: before the first, and after one that loaded nothing was forgotten; `loading` while it runs, `ready` once done. `ready` is reached under every projection: a pass the projection cannot make is settled empty. |
 
 **Related:** [PluginLoaderState](/reference/studio-sdk/host-testing#pluginloaderstate)
 
@@ -375,8 +417,9 @@ function usePluginContributions(): PluginContributionsSnapshot
 
 Subscribe to the plugin host state and read the committed contributions. The
 status drives re-renders as the load pass advances; `contributions` is only
-meaningful once `status === 'ready'` (before then the pass has committed
-nothing, so callers render their non-plugin content).
+meaningful once `status === 'ready'`. Until then a caller whose content depends on
+the contributions draws its loading state; one whose content only gains contributed
+parts draws its own and adds them at `ready`.
 
 **Related:** [PluginContributionsSnapshot](/reference/studio-sdk/host-testing#plugincontributionssnapshot)
 

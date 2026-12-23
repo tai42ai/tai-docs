@@ -385,8 +385,9 @@ Without it the parent keeps reading its mint-time snapshot — a silent stale re
 A subflow reads only the states **its own** bindings declare, fresh at its own start. The
 [declared-reads check](#declaring-the-states-a-node-reads) runs per subflow against that
 subflow's bindings, so a state the parent declares never covers a read the subflow does
-not declare. Its findings carry the subflow's path into the Studio problems panel like
-the parent's.
+not declare. An embedded subflow's findings carry its path into the Studio problems panel
+like the parent's. A saved flow called by name is reported as a warning on the node that
+leads to it, naming that flow.
 </Warning>
 
 ### The run input a node reads
@@ -473,6 +474,11 @@ The arguments are judged only when the expression is a single object literal, su
 a conditional branch routes to, or a Recovery node, also receives a payload written to it
 directly, so a required argument is not judged there; an argument outside the schema still
 is. A sub-flow's calls are judged too, with each code under the sub-flow's site.
+
+A flow that calls itself is judged by the input the version being saved declares, not by the
+version it replaces. The arguments of a call of the flow's own
+[extension branch](/concepts/tools-and-extensions) are not judged at the save, since what the
+branch takes is known only once the new version is active.
 
 ## Calling another flow: cancel, resume, start
 
@@ -741,6 +747,11 @@ the holder settles that two ways:
 A holder that can ask its caller needs one or the other, or a caller ask has nowhere to
 go.
 
+When a flow is checked for whether it can ask its caller, a call of an
+[extension branch](/concepts/tools-and-extensions) counts as a call of the flow the branch runs.
+A flow run as a job (`_async_task`, `_sync_task`) asks on the same conversation: its question is
+in `$parked` at the next message, and the route's `resume_expr` answers it.
+
 **A run a holder resumed can park on it again.** When a holder resumes or takes a held
 run and that run asks this run's caller again with send-up off, the new asks route to the
 ask exit as usual. When it asks a person, or asks the caller with send-up on, the holder
@@ -835,18 +846,24 @@ built or overridable at run time is filled unchecked.
 A flow exports to a single `.babelfish-flow.json` file — the stored graph verbatim —
 and imports back the same way. When the flow carries state bindings, the export gains
 an optional **`state_bindings` sidecar**: each node's binding travels alongside the
-graph with its state names, subject expressions, input injections and updates, and a
-stable **schema fingerprint** of the state's declaration at export time. The graph itself is
-untouched and the sidecar is never persisted onto the saved preset, so a flow with no
-bindings exports byte-identically to the pre-sidecar format and an older file (no
-sidecar) imports exactly as before.
+graph, with the states it attaches and the states it reads. The graph itself is untouched
+and the sidecar is never persisted onto the saved preset; a flow with no bindings exports
+the graph alone.
 
-On import, the editor offers to re-attach each carried binding against the target
-environment's states. A state of that name whose schema fingerprint still matches
-re-attaches straight through; when the schema has changed, each bound path is
-re-checked and the binding re-attaches only if every path still resolves; a state
-that does not exist here, or a bound path that no longer resolves, is reported per
-binding and left unattached rather than silently dropped.
+An export holds the binding edits just made on the page: it stores them first, and the
+editor's **Export flow** button is held meanwhile. When such an edit is refused, the file
+holds what is stored.
+
+On import, the editor offers to re-attach each carried binding. A binding whose states all
+exist in this environment can be attached; one that names a missing state is listed with
+that state's name and left unattached. **Attach** replaces what the flow has stored at that
+moment. A binding the server refuses, or one somebody else changes while the import runs,
+shows its reason on its own row, and **Attach** tries it again.
+
+The flow list's **Import flow** makes a new flow from the graph alone. When the file
+carries bindings, the **New flow** dialog says so: "This file also carries state bindings
+for 2 steps. They are not attached here: open the new flow and import the file there to
+attach them."
 
 ## Structured output of a Model card
 
@@ -1045,11 +1062,11 @@ step. A node reached both ways keeps its own status and gains the On Error mark.
 
 ### The participant reply on a failed run
 
-When a conversation route runs the flow and the run fails, the person reads the route's
-failure line. The flow-level On Error's **Reply** gives that person the flow's own text
-instead: a jq expression (inline or a stored template) whose result is the reply. It
-runs once, at the end of the failed run, and the route sends its result in place of its
-`reply_texts.error` or the built-in line
+When a conversation route runs the flow on a person's message and the run fails, the person
+reads the route's failure line; when it runs the flow on an event, they are sent nothing. The
+flow-level On Error's **Reply** gives that person the flow's own text in both cases: a jq
+expression (inline or a stored template) whose result is the reply. It runs once, at the end
+of the failed run, and the route sends its result in place of any line of its own
 ([failure replies](/reference/conversation-bridge#failure-replies)). The thread's next turn
 hands the flow that reply, as the person read it, in
 [`turn.unseen`](/reference/conversation-bridge#what-the-target-has-not-seen).
@@ -1070,13 +1087,13 @@ hands the flow that reply, as the person read it, in
   success, so the Reply is never evaluated. A run whose start was refused never began, so
   it gives no reply either.
 - **The condition gates it.** When the On Error's condition is false for the failure,
-  neither the handler nor the Reply applies, and the route sends its own failure line. A
+  neither the handler nor the Reply applies, and the failure goes out with no reply. A
   condition that raises is logged at ERROR and gives no reply.
 - **What it returns.** Text of 1 to 2,000 characters that is not blank, or `null` for no
   reply. Any other result — a non-string, blank text, text over 2,000 characters, a jq
   error, or a template that does not render — is a fault: it is logged at ERROR, recorded
   on the On Error's trail entry as `additional.reply_error`, and the failure goes out with
-  no reply, so the route's fixed line is kept. A reply fault never replaces the run's own
+  no reply. A reply fault never replaces the run's own
   failure.
 - **A Reply on its own is valid.** A flow-level On Error with only a Reply runs no handler
   and records neither `handler_result` nor `handler_error`; the run still fails, carrying
@@ -1645,6 +1662,9 @@ engine hands the node's `$states` exactly those states: each is the state's reco
 `null` when the attach's `scope_expr` left it out of the run. A node that declares no
 read, and a stateless run, get an empty `$states` object.
 
+A run through an [extension branch](/concepts/tools-and-extensions) of a flow reads the flow's
+bindings. Bind the flow itself: a binding under the name of a saved flow's branch is refused.
+
 ```json
 {
   "states": [{ "state": "account", "templates": ["account_fields"] }],
@@ -1710,6 +1730,10 @@ its state_undeclared_read, state_refresh_unbound, template-attached checks were 
 A conversation-route bind refuses a flow on `state_undeclared_read` and
 `state_refresh_unbound`. It does not skip these checks: a store it cannot read fails the
 bind.
+
+The bind judges every saved flow the flow's calls run, at any depth, by the flow's own name or
+through an extension branch, each on its own bindings. A flow a model call is only given, among
+its tools or in a saved model call's presets, is not judged.
 
 A call to a [template jq](#state-templates) is judged per environment too. Every flow jq
 is compiled when the flow is saved, so a program that is not valid jq — a syntax error,
@@ -1979,6 +2003,17 @@ A binding always attaches or reads **at least one state**:
 document (a node with no binding contributes nothing to the
 [`state_bindings` sidecar](#portable-flow-files)).
 
+A write can name the copy it was made from, so it never replaces a binding its author has
+not seen. Every stored binding carries `updated_at`, the time it was stored; `PUT` and
+`DELETE` take it back as `?if_updated_at=<that value>`, or `?if_updated_at=none` where no
+binding was stored. When that is no longer what is stored, nothing is saved and the answer
+is a `409` with `reason: binding_changed` and the stored `updated_at` (`null` when the
+binding was removed).
+
+A `DELETE` where no binding is stored removes nothing and answers `deleted: false`, whatever
+copy it names. Any other value of `if_updated_at` is a `422`. A write that names no copy
+replaces what is stored.
+
 The bind door keeps every node's declared reads whole. `PUT` refuses a binding when:
 
 - its `reads` leave out a state its node's jq in the saved flow reads, or that jq reads
@@ -2135,8 +2170,9 @@ platform's own [`/api/states`](/concepts/states#the-http-surface) doors:
 
 An unknown or missing `kind` is `422`; the response is `{kind, name}` (plus `version` for a
 preset). The per-node bindings have direct routes too, keyed `(flow_name, node_id)`:
-`GET /api/babelfish/bindings` (by `?flow=` or `?state=`),
-`PUT/DELETE /api/babelfish/bindings/{flow_name}/{node_id}`,
+`GET /api/babelfish/bindings` (by `?flow=` or `?state=`, each row with its `updated_at`),
+`PUT/DELETE /api/babelfish/bindings/{flow_name}/{node_id}` (with `?if_updated_at=`, refused
+with a `409` when the binding [was changed since](#binding-a-node-to-a-state)),
 and `DELETE /api/babelfish/bindings/{flow_name}` (removes every per-node binding of a flow,
 returning `{removed}`). Every one of these routes answers the same gated refusal (`503`,
 `reason: states_unavailable`) when the flow states feature is off. A flow rename or delete
@@ -2377,6 +2413,10 @@ the **Rename flow** dialog ("Moves the flow's tool identity to a new name."), wi
 by — update these first:". The flow's own state bindings are not listed and never block:
 the rename is one server-side action, and the plugin's rename cascade re-keys every
 binding of the flow onto the new name inside it, so the dialog sends the rename alone.
+Binding edits just made on the page are sent first, under the dialog's *Renaming…*, so
+those that are stored move with the flow. When one is refused while its State tab is open,
+the flow is not renamed: the dialog says so, and the tab keeps your version.
+
 A refusal at submit that names holders shows them in that same list beside the
 refusal's first line; any other server error shows on the dialog's error line, and the
 dialog stays open. Bindings never merge onto another flow: a new name that already
@@ -2390,7 +2430,8 @@ custom node's delete in the palette each open a confirm that lists the holders u
 "Still used by — remove these first:", labelled "Holders of `<name>`", with its
 **Delete flow** or **Delete custom node** button disabled while any holder remains. A
 refusal at confirm that names holders shows them in that same list as links, beside the
-refusal's first line.
+refusal's first line. Binding edits just made on the page are answered before the delete is
+sent.
 
 **A stored preset the server cannot read.** When the presets read fails on one stored
 preset row the server cannot walk, the Flows page and the editor show the error with

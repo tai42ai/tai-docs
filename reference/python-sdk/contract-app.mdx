@@ -1083,10 +1083,11 @@ async record_delivery_status(
 Ingest a channel's out-of-band delivery receipt for an outbound message.
 
 `provider_message_id` is one of the ids a prior `notify` or `deliver` returned,
-resolved to its record through the outbound-id reverse index. `FAILED` marks the
-record failed; `DELIVERED` confirms a `provisional` record. `errors` is the
-provider's error detail, carried onto the trace receipt event of a recorded
-`notify_user` send. Raises when the id resolves to no record.
+resolved to its record through the outbound-id reverse index. The first report of a message
+stands. `FAILED` marks the record failed; `DELIVERED` confirms it once every message it
+sent is reported delivered. `errors` is the provider's error detail, carried onto the
+trace receipt event of a recorded `notify_user` send. Raises when the id resolves to no
+record.
 
 **Parameters**
 
@@ -1975,7 +1976,9 @@ Every parked interaction on the current run's subject — the full parked entrie
 Reads the ambient run's subject candidates and returns the union over its subject keys,
 de-duplicated, each a `ParkedEntry` with its id, status
 (`asking`/`running`/`finished`/`failed`) and the question/answer fields a
-state-backed entry carries. The same rows a door-contract jq reads as `$parked`.
+state-backed entry carries. Oldest first, to the millisecond, ties by id: an ask by its
+`created_at`, a waiting outcome by when its run ended, an entry with neither last. The same rows a
+door-contract jq reads as `$parked`.
 
 
 #### list_parked_for
@@ -3182,10 +3185,11 @@ register_write_validator(self, base_tool: str, validator: PresetWriteValidator) 
 Register the write validator for `base_tool` (one per base tool; duplicate registration raises).
 
 A base-tool plugin calls this through the `tai42_app` handle when its tool
-module loads. The validator runs on every write that persists a body —
-create / save-version / rollback — and in the dry-run `validate` verdict,
-so a body its base tool cannot accept is a loud 400 that never persists. A
-base tool with no registered validator gets no extra check.
+module loads. The validator is given the preset's name and the body. It runs on
+every write that persists a body — create / save-version / rollback — and in
+the dry-run `validate` verdict, so a body its base tool cannot accept is a
+loud 400 that never persists. A base tool with no registered validator gets no
+extra check.
 
 **Parameters**
 
@@ -4939,6 +4943,32 @@ run; `None` binds an empty mapping.
 | `extras` | `Mapping[str, Any] \| None` | `None` | — |
 
 
+#### checked_return
+
+`tai42_contract.tools.AppTools.checked_return`
+
+```python
+checked_return(self, name: str, returned: Any, check: Callable[[Any], None]) -> Any
+```
+
+Have an extension's `check` read the answer `returned` gives, and return what the extension hands on.
+
+`returned` is what the wrapped tool `name` returned to the extension. `check` is called once with the
+JSON value a run answers for it, a secret in it still a
+`SecretValue`; what `check` raises propagates. The return is the value the
+check read, each content block kept as a block and a tool-result object as itself. A failed call's result,
+a park signal and a `RunEnd` are no answer: they are returned as they are
+and `check` is not called. A value JSON cannot hold raises, naming `name` and the place in it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+| `returned` | `Any` | — | — |
+| `check` | `Callable[[Any], None]` | — | — |
+
+
 #### extras
 
 `tai42_contract.tools.AppTools.extras`
@@ -5019,6 +5049,26 @@ surfaces the not-found).
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `key` | `str` | — | — |
+
+
+#### base_of
+
+`tai42_contract.tools.AppTools.base_of`
+
+```python
+base_of(self, name: str) -> str
+```
+
+The tool `name` was produced from, and `name` itself when it is no extension branch.
+
+A branch answers the one tool its extensions were applied to, however many it stacks. A preset is no branch, so
+it answers itself, and a preset's branch answers the preset. An unknown name answers itself.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
 
 
 #### remove_tool
@@ -5371,7 +5421,8 @@ class AppVersioning(Protocol)
 The generic versioned-document store namespace (`app.versioning`).
 
 This is the platform persistence primitive — append-only versions + an active
-pointer + rollback over an opaque JSONB body, discriminated by `kind`. Direct
+pointer + rollback over an opaque JSON body, read back as it was written,
+discriminated by `kind`. Direct
 consumers (e.g. AC policies under `kind="ac_policy"`) reach it here; presets
 reach it through `AppPresets`, never as a new kind.
 

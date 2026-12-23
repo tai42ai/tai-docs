@@ -96,7 +96,10 @@ On Kubernetes, pin the token ahead of boot: set `TAI_SETUP_TOKEN` from a Secret 
 
 Create a key for a user. The raw `sk-…` value is printed once — capture it then. Grant scopes with the repeatable `--scope`, and attach an inline jq authorization condition with `--condition`. A key needs at least one scope or a condition: a key with neither grants nothing, so the mint refuses it with a `400` and writes nothing — `an api key needs at least one scope or a condition: a key with neither grants nothing, and every door treats it as no key`.
 
+A named scope must [have a path](#map-routes-to-scopes) before a key can take it, and on a fresh deployment none has, so map one first:
+
 ```bash
+tai scopes add read /api/tools
 tai keys create --user alice --description 'CI key' --scope read
 ```
 
@@ -127,10 +130,14 @@ A principal and a key never share a user id. Creating a principal under the user
 
 This step is for **scoped keys** — a key minted with named scopes rather than `*`. Role-holders (admin/editor/viewer and any custom role, all carrying `*`) already reach every registered route, so a fresh deployment needs **no** route-mapping step to be usable. Map a route to a named scope only to let a scoped key reach it. A scope maps URLs to a named policy target; add a URL to a scope, optionally with a dynamic match pattern, and list the current mappings.
 
+A named scope exists only while a URL is mapped to it. A key create or edit that names any other scope is refused with a `400` and nothing is written — `scope 'read' does not exist or has no urls assigned`. The universal scope `*` needs no mapping. Mapping needs an administrator, and mapping a URL again replaces the scope it had.
+
 ```bash
 tai scopes add read /api/tools
 tai scopes list
 ```
+
+Two URLs may be mapped with the same match pattern, and both mappings count, in whatever order they were written or restored: a path the pattern matches needs every scope mapped to it, and it is public only when every one of those mappings is public.
 
 A route that declares itself public at registration answers everyone whatever scope it is mapped to, so it cannot be mapped. `tai scopes add` on a URL such a route serves, on any method, is refused with a `400` and nothing is written — mapping `/health` reads `'/health' is public by its own declaration and stays open to everyone whatever scope it is mapped to, so it cannot be mapped into scope 'read'`. `tai scopes routes` lists every route with its mapping, and its `declared_public` column is `true` for each route public by its own declaration.
 
@@ -145,16 +152,20 @@ The route table stores every URL in its **canonical** form — each segment perc
 A jq condition compiles against the request context and returns whether the request is allowed. Validate one before you save it — compile it, and optionally sample-evaluate it against a `JqAuthContext`-shaped sample.
 
 ```bash
-tai keys validate-condition --condition '.method == "GET"'
+tai keys validate-condition --condition '{"content": ".request.method == \"GET\""}'
 ```
 
-Attach the validated condition when you create or edit a key with `--condition`.
+The option takes a JSON object with the jq text under `content`. Attach the validated condition when you create or edit a key with `--condition`.
 
 An edit that would leave a policy with neither a scope nor a condition is refused with a `400` and nothing is written — an edit (`PUT /api/auth/api-keys/{user_id}`) that sets `"scopes": []` while no condition is set, `tai keys edit --clear-condition` on a key with no scope, or `tai keys scopes --remove` taking away the last scope of a key with no condition. The refusal names the repair for the row it refuses:
 
 - a key reads `the edit leaves the policy with neither a scope nor a condition: a policy with neither grants nothing, and every door treats it as no key; revoke the key instead`;
 - a principal's own policy reads `the edit leaves the principal's policy with neither a scope nor a condition: a policy with neither grants nothing, and every door treats it as no key; disable or delete the principal instead`;
 - the last enabled admin principal's own policy is refused with the last-admin `409` instead, ahead of the `400`.
+
+An edit that is refused with a `400` has changed nothing. The policy is saved first and the description last, because they live in two stores. If the key's identity record disappears in between, the edit answers `409` and says that the description was not saved and the rest was; send the edit again to see what became of the key. After a server error, send the same edit again: it completes whatever is missing.
+
+A description belongs to a key, so one sent for a principal's own id is refused with a `400`: `user id '<id>' is not an api key: no key was minted on it, so it has no key description to edit; a principal's display name is changed through the principals door`. That door is `PUT /api/auth/principals/{user_id}`, or `tai principals rename`.
 
 A condition that tests the path reads `.request.path`, the canonical request path: a mount prefix the app is served under is removed, segments are decoded once, slashes collapsed, dot segments resolved and a trailing slash dropped. Write path tests against that form — `.request.path | startswith("/api/tools")` — never against a decoded-but-unnormalized or mount-prefixed spelling such as `"/mnt/api/tools"` or `"/api/tools/"`; a condition written against such a spelling never matches and must be rewritten. The validator's sample verdict is the enforcer's own: `validate-condition` with a sample runs the same evaluation the gate runs.
 

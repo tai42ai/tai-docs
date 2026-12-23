@@ -6,8 +6,7 @@ icon: "webhook"
 
 Wire your own application to an agent through the conversation bridge's **API
 door**: your system `POST`s a message, the bridge runs an agent turn as the route's
-execution key, and the answer comes back by a signed HTTPS callback (or inline on a
-bounded wait).
+execution key, and the answer comes back by a signed HTTPS callback.
 
 See [client conversations](/concepts/client-conversations) for the model.
 
@@ -18,25 +17,43 @@ An API route separates two authorities, and you provision both:
 - **The invoking key** — the API key your system authenticates with when it `POST`s
   a message. The access-control gate authorizes it for the route's send door; it
   answers *who may send*.
-- **The execution key** — the identity the turn runs **as**. Its live grants are
-  the turn's entire authority; it answers *what the agent may do*.
+- **The execution key** — the identity the turn runs **as**; it answers *what the agent may
+  do*. Its live grants decide each platform operation the agent runs, but
+  [not every tool](/concepts/client-conversations#how-a-route-is-authorized).
 
 They are independent. The sender never inherits the agent's authority, and the
 agent never runs as the sender.
 
 <Steps>
+  <Step title="Map the route's paths to a scope">
+    A scope must [have a path](/guides/access-control#map-routes-to-scopes) before a key can take it.
+    As an administrator, map the send door and the two reads this guide uses:
+
+    ```bash
+    tai scopes add conversations /api/conversations/account/messages
+    tai scopes add conversations /api/conversations/account/transcript
+    tai scopes add conversations '/api/conversations/account/messages/{message_id}' \
+      --pattern '/api/conversations/account/messages/[^/]+'
+    ```
+
+    To post [events](/reference/conversation-bridge#the-event-door) as well, map
+    `/api/conversations/account/events` the same way.
+  </Step>
   <Step title="Mint the invoking key">
-    A scoped key your system will send with. Scope it to reach the route and no
-    more.
+    The key your system sends and reads with. It reaches the paths of its scope and no more:
+    any other path answers it `403`.
 
     ```bash
     tai keys create --user account-app --description 'invokes the account route' --scope conversations
     ```
   </Step>
   <Step title="Mint the execution key">
-    A least-privilege key the agent runs as (see [owned keys](/guides/owned-keys)).
+    A least-privilege key the agent runs as (see [owned keys](/guides/owned-keys)). This
+    one takes the `read` scope, which needs a path too; leave the first command out where it
+    already has one.
 
     ```bash
+    tai scopes add read /api/tools
     tai keys create --user account-agent --description 'account route agent' --scope read
     ```
   </Step>
@@ -46,24 +63,33 @@ agent never runs as the sender.
 
 An `api` route may carry an HTTPS `callback_url` — the sink the answer is POSTed to;
 this walkthrough uses one. When set, the URL **must** be absolute HTTPS; an `http://`
-or relative URL is rejected at create. A route with no `callback_url` reads its answers
-back from the poll door instead (below).
+or relative URL is rejected at create. On a route with no `callback_url` you
+[read the answers back](#without-a-callback) instead.
 
 ```bash
 tai conversations create account \
   --door api:conversations-messages --target-name account-agent-spec --runs-as account-agent \
-  --callback-url https://your-app.example.com/tai/answers
+  --callback-url https://your-app.example.com/tai/answers \
+  --turns-per-hour-override 600
 ```
 
-The response carries a **`callback_secret`** — shown **once**, here, and never
-readable again. It signs every callback for this route. Capture it now and store it
+`--target-name` is an agent your deployment already has
+([author an agent](/guides/author-an-agent)).
+
+`--turns-per-hour-override` is the hourly rate at which the route takes messages from your
+system, [kept by each worker on its own](/reference/conversation-bridge#turn-engine-bounds).
+All your users share that number, so set it for your whole application. Without the flag it is the
+deployment's `per_address_turns_per_hour`, 20 by default.
+
+For a route with a callback, the response carries a **`callback_secret`** — shown **once**,
+here, and never readable again. It signs every callback for this route. Capture it now and store it
 where your callback receiver can read it.
 
 ```json
 {
   "created": true,
   "route_name": "account",
-  "route": { "door": "api:conversations-messages", "target_kind": "agent", "target_name": "account-agent-spec", "callback_url": "https://your-app.example.com/tai/answers" },
+  "route": { "door": "api:conversations-messages", "target_kind": "agent", "target_name": "account-agent-spec", "callback_url": "https://your-app.example.com/tai/answers", "turns_per_hour_override": 600 },
   "callback_secret": "shown-once-store-it-now"
 }
 ```
@@ -81,28 +107,98 @@ curl -sS -X POST "$TAI_BASE_URL/api/conversations/account/messages" \
   -d '{"external_user_id": "user-42", "text": "What is my usage?"}'
 ```
 
-The default answer is `202` with the id to correlate the callback against:
+The door answers `202` with two ids:
 
 ```json
-{ "data": { "message_id": "4f1c…", "thread_id": "bridge:account:user-42" } }
+{ "data": { "message_id": "4f1c…", "thread_id": "bridge:account:alice/user-42" } }
 ```
 
-Without a `callback_url` on the route, read the answer back once the turn finishes from
-`GET /api/conversations/{route_name}/messages/{message_id}`, keyed by the `message_id`
-this `202` returned.
+- `message_id` names the message you sent. Its own outcome comes back under this id.
+- `thread_id` names the user's conversation: the route, the principal that owns your invoking
+  key (here `alice`) and your `external_user_id`. Every callback of the conversation carries it.
 
-The door refuses loudly rather than silently: `404` unknown route, `429` the
-address rate cap, `503` the thread queue is full, `501` no conversations backend
-configured, `400` a malformed body, `401` an unauthorized caller.
+The door refuses loudly rather than silently: `400` a malformed body, `401` a missing or
+unknown key, `403` a key whose scopes do not reach the path, `404` unknown route, `429` your
+system is over the route's hourly number (`--turns-per-hour-override`), `501` no conversations
+backend configured, `503` the thread queue is full. The reads below answer `401` and `403` for
+the same reasons.
+
+## Receive the callback
+
+The bridge `POST`s each outcome to your `callback_url` as JSON. This route targets an agent, so
+a message that goes well brings at least two callbacks.
+
+**The message's own callback.** The message is handed to the user's session, and the answer is
+the session's to give. The message itself ends `silent`, with **no** `answer` key:
+
+```json
+{ "message_id": "4f1c…", "thread_id": "bridge:account:alice/user-42", "status": "silent" }
+```
+
+**The reply's callback.** Each final message the session writes comes in a callback of its own,
+with a new `message_id` made of the session's id and a number:
+
+```json
+{ "message_id": "session-7d2e…-12", "thread_id": "bridge:account:alice/user-42",
+  "status": "answered", "answer": "Your usage is 12 runs this week." }
+```
+
+Match a reply to its user by `thread_id`, not by the `202`'s `message_id`. The callbacks are
+separate deliveries, so do not rely on their order. One message can bring several replies, and
+a session can also write when no message is waiting. To learn which message an answer belongs
+to, read its record at `GET /api/conversations/{route_name}/messages/{message_id}`: its
+`turn_message_id` is the `message_id` of your message. It is `null` on a message the session
+wrote unprompted, on one an [operator](/reference/conversation-bridge#operator-send) sent by hand,
+and on the line that says a message of yours [failed](#when-it-fails).
+
+The `thread_id` changes when the user is
+[linked to another address of theirs](/guides/link-a-person-across-channels).
+
+<Note>
+A route that targets a **`tool`** answers under the message's own id: one callback, with the
+`202`'s `message_id`, `status: "answered"` and the `answer`. A tool that pauses for an answer
+replies later, in a callback with a new `message_id`. The `turn_message_id` of that reply's record
+is the `message_id` of the message whose turn the tool paused in.
+</Note>
+
+### Without a callback
+
+On a route with no `callback_url`, read the conversation's
+[transcript](/reference/conversation-bridge#the-transcript) with the `thread_id` from the `202`.
+It holds your messages and each reply of the session.
+
+Once a user is linked to a person, the `202` names the person's thread, `bridge:@person:<id>`.
+Only those who may read the route can read it; any other caller gets a `404`.
+
+Ask for the newest first:
+
+```bash
+curl -sS -G "$TAI_BASE_URL/api/conversations/account/transcript" \
+  -H "X-Api-Key: $INVOKING_KEY" \
+  --data-urlencode 'thread_id=bridge:account:alice/user-42' \
+  --data-urlencode 'order=desc'
+```
+
+A page holds 50 records, about 25 messages with their replies. Read further back by sending the
+page's `next_cursor` as `cursor`, until you meet a `message_id` you already have. Without
+`order=desc` the first page is the oldest one, so a longer conversation's new replies are not on
+it.
+
+In a record, `inbound_text` is what you sent, `answer` is what the user reads, and
+`answer_status` is what a callback calls `status`. On a reply, `turn_message_id` names the message
+it answers, [as above](#receive-the-callback). While a message's `answer_status` is `null` it
+has no outcome yet: read it again, since a message that fails before a session takes it gets its
+line on its own record.
+
+On a `tool` route, `GET /api/conversations/{route_name}/messages/{message_id}` with the `202`'s
+`message_id` holds the answer once the turn finishes.
 
 ### Sync variant: `wait_seconds`
 
-Add `wait_seconds` to wait inline for a fast turn. A turn that finishes within the
-window answers `200` with the answer embedded and its callback **suppressed** (so it
-never double-fires); a turn still running when the wait elapses falls back to `202`
-and the answer arrives by callback as usual. A turn that finishes **silent** resolves
-the same way — `200` inline with `status: "silent"` and no answer text. The window is
-clamped to the deployment's `sync_wait_max_seconds` cap.
+Add `wait_seconds` to wait for the message's own outcome. One that is there within the window
+comes inline in a `200`, and its callback is **suppressed**, so it never double-fires.
+Otherwise the door answers `202` and the callback comes as usual. The window is clamped to the
+deployment's `sync_wait_max_seconds` cap.
 
 ```bash
 curl -sS -X POST "$TAI_BASE_URL/api/conversations/account/messages" \
@@ -111,34 +207,48 @@ curl -sS -X POST "$TAI_BASE_URL/api/conversations/account/messages" \
   -d '{"external_user_id": "user-42", "text": "What is my usage?", "wait_seconds": 20}'
 ```
 
-```json
-{ "data": { "message_id": "4f1c…", "thread_id": "bridge:account:user-42",
-            "answer": { "message_id": "4f1c…", "thread_id": "bridge:account:user-42",
-                        "status": "answered", "answer": "Your usage is 12 runs this week." } } }
-```
-
-## Receive the callback
-
-The bridge `POST`s the answer to your `callback_url` as JSON. The body is the
-answer payload; correlate it by `message_id`:
+On this route the inline outcome is the `silent` one. It says that the session has the message,
+and the reply still arrives by its own callback:
 
 ```json
-{ "message_id": "4f1c…", "thread_id": "bridge:account:user-42",
-  "status": "answered", "answer": "Your usage is 12 runs this week." }
+{ "data": { "message_id": "4f1c…", "thread_id": "bridge:account:alice/user-42",
+            "answer": { "message_id": "4f1c…", "thread_id": "bridge:account:alice/user-42",
+                        "status": "silent" } } }
 ```
 
-On a turn that errored, the shape is identical but `status` is `error` and `answer`
-is **client-safe text** — never an internal detail the platform holds. By default it is
+On a `tool` route the inline outcome is the answer itself, `status: "answered"` with its
+`answer`.
+
+### When it fails
+
+A message that fails before a session takes it ends `error` under its own `message_id`. The
+`answer` is **client-safe text**, never an internal detail the platform holds. By default it is
 the generic line:
 
 ```json
-{ "message_id": "4f1c…", "thread_id": "bridge:account:user-42",
+{ "message_id": "4f1c…", "thread_id": "bridge:account:alice/user-42",
   "status": "error", "answer": "Sorry, something went wrong handling your message. Please try again." }
 ```
 
-The `answer` is the first of: the failing target's own reply, when its failure carries
-one; the route's `reply_texts.error`; the built-in line above. A tool target supplies its
-reply on the failure it raises, and the internal outcome stays out of the answer:
+A message refused because its session or its key cannot take it carries another fixed line;
+[failure replies](/reference/conversation-bridge#failure-replies) lists them, and the route's
+`reply_texts` changes their words.
+
+Once a session has the message, its own callback stays `silent`. If the session then fails
+before it replied, or drops the message, the fixed line comes as a reply of the session, with a
+`message_id` of its own. Its `status` is `answered`, as an answer's is:
+
+```json
+{ "message_id": "session-7d2e…-input-91ab…", "thread_id": "bridge:account:alice/user-42",
+  "status": "answered", "answer": "Sorry, something went wrong handling your message. Please try again." }
+```
+
+This line does not say which message it is about: the `turn_message_id` of its record is `null`.
+If your system must know, let a user's next message wait until the last one has its reply or its
+line.
+
+On a `tool` route the failure is the message's own `error`, and the tool can supply the text on
+the failure it raises. The internal outcome stays out of the answer:
 
 ```python
 from tai42_contract.app import tai42_app
@@ -152,22 +262,34 @@ async def usage_report(reason: str) -> str:
 ```
 
 The reply is text of 1 to 2,000 characters, not blank, and you own that it is safe for the
-person reading it. See [failure replies](/reference/conversation-bridge#failure-replies)
-for the failures that always keep the fixed text.
+person reading it.
 
-On a **silent** turn — a `tool` target whose mapped reply was `null` or blank, or an
-ordinary inbound on a [`manual`-mode
-thread](/reference/conversation-bridge#control-mode) whose suppressed target turn
-produced no reply — the callback carries `status: "silent"` and **no** `answer` key at
-all:
+An [event](/reference/conversation-bridge#the-event-door) you post into a thread is no message
+of the person's, so its failure gets no fixed line. When it fails before a session takes it, or
+in a tool that gave no reply of its own, its callback (or inline outcome) carries
+`status: "error"` and **no** `answer` key:
 
 ```json
-{ "message_id": "4f1c…", "thread_id": "bridge:account:user-42", "status": "silent" }
+{ "message_id": "4f1c…", "thread_id": "bridge:account:alice/user-42", "status": "error" }
 ```
 
-Every turn therefore resolves to one of `answered`, `error`, or `silent`, so your
-receiver always gets a terminal callback (or inline reply) and never waits on a turn
-that quietly went nowhere.
+A session's reply that cannot be built, to an event or of a turn its engine opened, has the same
+callback, under the reply's own `message_id`.
+
+Read `answer` as optional on an `error`. [When a
+turn fails](/concepts/client-conversations#when-a-turn-fails) has the rule on every route.
+
+### Every outcome of a message
+
+Each message you send gets one outcome under its own `message_id`, by callback or inline, so
+your receiver never waits on a message that quietly went nowhere:
+
+| `status` | Meaning | `answer` |
+| --- | --- | --- |
+| `answered` | The text is here: a `tool` route's answer, or a line of the platform's own such as a pairing reply. | the text |
+| `silent` | The message sends nothing itself: a session took it, a tool paused or had nothing to say, or the thread is in [`manual` mode](/reference/conversation-bridge#control-mode). A reply may still come in a callback of its own. | none |
+| `error` | It failed. | the text; none for an event whose target gave no reply |
+| `merged`, `superseded` | Another message took its place under the route's [overlap policy](/reference/conversation-bridge#the-overlap-outcomes); `successor_id` names it. | none |
 
 ## Verify the `X-Tai-Signature`
 
@@ -194,6 +316,11 @@ whose signature does not verify; never act on an unverified callback.
 Delivery is retried with backoff if your receiver is down, and a permanently
 undelivered answer ends `failed` (listed on `tai conversations failed`) rather than
 being lost.
+
+A session's reply is POSTed inside its turn, and so are
+[its retries](/reference/conversation-bridge#the-delivery-lifecycle). A receiver that is down
+therefore holds that conversation's next message until the reply is delivered or its attempts are
+spent, about an hour per reply by default.
 
 ## See also
 

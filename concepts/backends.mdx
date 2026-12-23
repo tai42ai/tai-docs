@@ -72,12 +72,12 @@ before anything is read or written.
 
 | Tool | Reply |
 | --- | --- |
-| `backend_list_schedules` | One row per schedule in the caller's reach: `name`, the `target_kind` and `target_name` it fires, `cadence`, `paused`, its ownership fields (`enabled`, `owner`, `visibility`, `shared_with`), `next_run_at_ts` / `next_run_at_iso`, and its last scheduling `error`. Never its arguments. |
+| `backend_list_schedules` | One row per schedule in the caller's reach: `name`, the `target_kind` and `target_name` it fires, `cadence`, `paused`, its [ownership fields](/concepts/ownership#what-every-record-carries), `next_run_at_ts` / `next_run_at_iso` (for a paused schedule, the run it makes if resumed before then), and its last scheduling `error`. Never its arguments. |
 | `backend_get_schedule` | A `ScheduleDetail`: the listing row plus the `args` and `kwargs` the schedule fires its target with. |
-| `backend_update_schedule` | Changes the cadence, the next run, or both in one step: `{"status": "updated", "name", "previous_schedule", "new_schedule", "next_run_at_ts", "next_run_at_iso"}`. |
+| `backend_update_schedule` | Changes the cadence, the next run, or both in one step: `{"status": "updated", "name", "previous_schedule", "new_schedule", "next_run_at_ts", "next_run_at_iso"}`. A new cadence without a next run first runs at its next time from now: one interval on, or the crontab's next match. A next run already past is due at once; one before 1970 or after the year 9999 is refused. |
 | `backend_pause_schedule` | `{"status": "paused", "name"}`: the schedule is kept and fires no more until it is resumed. |
-| `backend_resume_schedule` | `{"status": "resumed", "name"}`: the schedule fires on its cadence again. |
-| `backend_run_schedule_now` | `{"status": "queued", "name"}`. The cadence is kept. |
+| `backend_resume_schedule` | `{"status": "resumed", "name"}`: the schedule fires on its cadence again. The runs it missed are not made up. |
+| `backend_run_schedule_now` | `{"status": "queued", "name"}`: the schedule runs once at once. Its cadence and its next run are kept, and a paused schedule stays paused. |
 | `backend_schedule_exists` | `true` or `false`. |
 | `backend_delete_schedule` | `{"status": "deleted", "name"}` |
 | `backend_share_schedule` | `{"status": "shared", "name", "shared_with"}` |
@@ -90,11 +90,13 @@ A schedule tool's status reply is `{"status": ..., "name": name}`, and a name wi
 schedule in the caller's reach replies `{"status": "not_found", "name": name}`. An update
 given no new cadence and no next run writes nothing and replies
 `{"status": "skipped", "name": name, "message": "No changes provided; nothing updated."}`.
-What a backend's store cannot represent is refused on every write: a cadence its scheduler
-cannot fire, and a paused schedule on a backend that holds none. On such a backend no
-stored schedule is paused, so `backend_resume_schedule` replies `resumed` and writes
-nothing, and `backend_pause_schedule` raises `UnsupportedBackendTool`, leaving the schedule
-as it is.
+
+What a backend's store cannot represent is refused on every write: a schedule name it cannot
+hold, a cadence its scheduler cannot fire, a next run that is no date (before 1970 or after the
+year 9999), and a paused schedule on a backend that holds none. Creating a schedule under such
+a name or cadence answers `400` with the reason. On a backend that holds no paused schedule no
+stored schedule is paused, so `backend_resume_schedule` replies `resumed` and writes nothing,
+and `backend_pause_schedule` raises `UnsupportedBackendTool`, leaving the schedule as it is.
 
 The twelve task and worker tools read the backend's own views of its tasks and workers:
 `backend_ping_worker`, `backend_list_active_workers`, `backend_task_status`,
@@ -206,9 +208,9 @@ not offer, and the tools refuse it the same way on every backend.
 - **The schedule store.** A `ScheduleStore` is the engine's durable home of schedules:
   `read`, `read_all`, `exists`, `delete`, `set_paused`, `run_now`, `set_ownership`,
   `set_fire_error` and `update`, read back as `StoredSchedule`. Its `ScheduleWriter` part
-  is the one writer every write door shares (`write`) and says which cadences its
-  scheduler can fire (`check_cadence`); `holds_paused` says whether it holds a paused
-  schedule.
+  is the one writer every write door shares (`write`) and says which names the store can hold
+  (`check_name`) and which cadences its scheduler can fire (`check_cadence`);
+  `holds_paused` says whether it holds a paused schedule.
 - **The worker inspection.** A `WorkerInspection` answers the task and worker views. The
   kit's `BackendInspection` base refuses each view with `UnsupportedBackendTool` until the
   backend overrides it; `addresses_workers` and `terminates` say whether the backend can
