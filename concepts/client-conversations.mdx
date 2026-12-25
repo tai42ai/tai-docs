@@ -44,20 +44,12 @@ it. It never mints a thread; it always joins one that already exists.
 ## The routing table
 
 A **route** is one row in the conversation routing table. It binds an inbound door
-to what a turn runs — an agent, a session or a tool — and the execution key that turn runs as:
-
-| Field | Meaning |
-| --- | --- |
-| `route_name` | A slug (`[a-z0-9-]+`); the handle and the thread-key namespace. |
-| `door` | `channel` or `api`. |
-| `target_kind` | `agent` (a session of the agent per address), `session` (one session for every address) or `tool` (a stateless tool dispatch). |
-| `target_name` | The agent or tool, which must be registered, or a session of the route's owner. |
-| `runs_as` | The API-key identity the turn runs **as**. |
-| `initial_mode` | The default [control mode](#control-mode-and-operator-messages): `agent` (run the turn) or `manual` (suppress it for an operator). |
-| `start_expr` / `reply_expr` / `cancel_expr` / `resume_expr` / `extras_expr` | A `tool` target: jq mapping the message to the tool's kwargs, the result to the reply, and driving the run's [parked interactions](/concepts/asking-the-caller). An `agent` or `session` target carries `start_expr`, building the session's input, and `reply_expr`, shaping each final message sent back; the other three are refused on it. Each is a templated text: inline jq, or a stored template by id with its kwargs. The Studio route form takes either form and keeps a stored template and its kwargs through an edit. |
-| `channel` / `our_identity` | `channel` rows: an installed channel (see `tai channels list`, which also shows each channel's hint for `our_identity`) and the address texted. |
-| `callback_url` | `api` rows, optional: the HTTPS answer sink; without one, the caller [reads the answers back](/guides/connect-your-own-system#without-a-callback). |
-| `overlap` | The [overlap policy](#when-messages-overlap): how a running turn treats newer messages on the same thread — leave it, cancel it, or carry a burst into one turn. The default leaves each message its own turn. |
+to what a turn runs — an agent, a session or a tool — and the execution key that turn runs as.
+It may also carry the [control mode](#control-mode-and-operator-messages) its threads start in,
+the [overlap policy](#when-messages-overlap), and the programs that shape a turn, below. The
+fields of a route are in the
+[HTTP API reference](/reference/api/index). `tai channels list`
+shows the installed channels, each with its hint for `our_identity`.
 
 A `channel` route's `(channel, our_identity)` pair is unique — a second route
 claiming the same identity is refused at write, so every inbound message resolves
@@ -108,9 +100,8 @@ A route's turn is caught up with the thread, shaped by its start program and run
 its state binding, in that order, whatever its target. A `tool` target carries the route's
 optional programs shaping the call:
 
-- **`start_expr`** maps the inbound payload `{message, sender, our_identity,
-  channel, route, turn}` to the tool's kwargs; without it the tool gets those six keys (plus
-  `event` on an event turn).
+- **`start_expr`** maps the inbound payload to the tool's kwargs; without it the tool gets the
+  door's [default kwargs](/reference/conversation-bridge#route-targets-and-the-tool-programs).
 - **`reply_expr`** maps the run's result to the reply text; without it the result
   must itself be a string, `null` or a list of message parts. It only ever sees a
   **returned** result: a run that fails (a run's `error`, `stopped`, or `aborted` terminal among them)
@@ -122,12 +113,8 @@ optional programs shaping the call:
   interactions, each reading `$parked`.
 
 The payload also carries a **`params`** object when the inbound entry supplied one —
-a web-channel visitor's [link parameters](/plugins/tai42/channel-web#link-parameters),
-the API message door's `params` field, or a channel's **tap enrichment** when a person
-taps a control the target offered: the tapped reply's author-set `id` arrives as
-`params.reply_id` (a sectioned row's `description` as `params.reply_description` where
-the medium carries it), a template quick-reply as `params.button_payload`, a
-click-to-chat entry as its `referral_*` fields. All are string values reachable as
+a visitor's link parameters, the API message door's `params` field, or what a channel adds when a
+person taps a control the target offered. All are string values reachable as
 `.params.<name>`, present only when non-empty. They are untrusted transport the
 platform caps and delivers but never signs or interprets; a value a target must trust is
 a secret the target checks in its own store.
@@ -202,35 +189,20 @@ consumes one validates what it reads. The API [message door](/reference/conversa
 accepts the same shape: a `form` object beside the required `text`, under the same
 bounds.
 
-An inbound message may carry three more structured siblings the same way — **beside**
-the text-first turn, delivered to a `tool` target's payload only when present:
+An inbound message may carry other structured siblings the same way — **beside**
+the text-first turn, delivered to a `tool` target's payload only when present — such as the files
+the person sent with the text, or the
+[earlier message it replies to](/reference/conversation-bridge#replies-to-an-earlier-message).
 
-- **`attachments`** — a list of `MediaItem`s the person sent with the text
-  (image/document/video/audio), the inbound counterpart of an outbound answer's
-  `media`. It rides under an `attachments` payload key.
-- **`location`** — a geographic point the person shared, a `LocationElement`
-  (latitude/longitude with an optional name/address). It rides under a `location`
-  payload key.
-- **`reply_to`** — the earlier message this one replied to, as the platform resolved it
-  from the conversation's own records: `{message_id, status, text}`, the quoted text when
-  it is held. It rides under a `reply_to` payload key. See [replies to an earlier
-  message](/reference/conversation-bridge#replies-to-an-earlier-message).
-
-All three follow the `form` pattern exactly: the `text` stays the whole turn every reader
+Each follows the `form` pattern exactly: the `text` stays the whole turn every reader
 consumes, the structured copy rides a `tool` route's payload — and the payload a session
-target's `start_expr` reads — and a form-less, attachment-less, location-less
-inbound that quotes nothing is byte-identical to the pre-vocabulary payload. The values are the same
-untrusted, transport-bounded participant data. A quote's `text` is the platform's own
-record of the earlier message, not text the person sent with this one.
+target's `start_expr` reads — and an inbound that carries none leaves the payload unchanged.
+The values are the same untrusted, transport-bounded participant data. A quote's `text` is the
+platform's own record of the earlier message, not text the person sent with this one.
 
 <Note>
-On some channels an inbound attachment bridges as **params** rather than a typed
-`attachments` entry — WhatsApp, for one, forwards an inbound media message with its
-identity under `params.media_kind` / `params.media_id` (the Graph media id is not a
-durable served-media source, so a consumer re-fetches the bytes with operator
-credentials). An inbound **location** on that channel does land as a typed
-`location`. What each channel bridges is documented on its
-[plugin page](/plugins).
+What each channel bridges of an inbound message, and whether a file arrives typed or as
+`params`, is on its [plugin page](/plugins).
 </Note>
 
 ### The person's locale
@@ -260,16 +232,10 @@ A locale change while the person is being erased answers `503`, and nothing chan
 
 A `tool` target need not answer with a single string. Its `reply_expr` (or, with no
 expr, the tool's own result) may emit an ordered **array of parts** — each element
-either a plain string (a text-only message) or an object carrying `message` with the
-same rich forms a [notification](/concepts/notifications#what-a-notification-carries)
-carries: `media` (image/document/video/audio files with an optional document
-`filename`, plus links), a shared `location`, tappable `options`, a sectioned
-`sections` list, a media `header` and text `footer`, a pre-approved `template`, or an
-[ask-less form](/concepts/notifications#ask-less-forms)'s `schema`. A form part may also
-carry the same per-send [`data` and `pages`](/concepts/interactions#prefilling-per-send-options-and-pages)
-an ask does — `data.values` prefills top-level properties, `data.options` supplies a per-send
-choice list, and `pages` lays the form out in titled steps — so a reply part can open its form
-already filled in and stepped. `data`/`pages` ride ONLY a form part (a part carrying `schema`);
+either a plain string (a text-only message) or an object carrying the same rich forms a
+[notification](/concepts/notifications#what-a-notification-carries) carries. A part that is an
+[ask-less form](/concepts/notifications#ask-less-forms) may also carry the per-send
+[`data` and `pages`](/concepts/interactions#prefilling-per-send-options-and-pages) an ask does;
 on any other part they are refused, and on a form part each is cross-checked against that part's
 `schema` before delivery. The delivery
 machine sends each part as its own message in order, so one turn can reply with
@@ -277,9 +243,7 @@ several bubbles, attach a document, share a pin, or offer tappable options. A pa
 be **content-only** — an object with `media` or `location` and no text — for a
 caption-less image or a bare pin. The array is strict: an unknown key or an empty
 array is a loud error, never silently coerced, and each part obeys the same
-[composition rules](/concepts/notifications#what-a-notification-carries) (`options`
-XOR `sections`; `schema` excludes both; `header`/`footer` require a choice surface;
-`template` stands alone) and the same per-channel
+[composition rules](/concepts/notifications#what-a-notification-carries) and the same per-channel
 [capability gate](/concepts/notifications#channel-capability-matrix) — a channel
 without the matching capability never receives the field. Each part is also held to
 the same channel checks a notification gets — a `template` part to the channel's own
@@ -290,12 +254,9 @@ property, parameter or limit, and the record shows `failed` in the route owner's
 failed-delivery listing. Where the reply answered something the end user sent, they are told
 the route's `reply_texts.error` (else the built-in notice).
 
-`options` are the same **typed** shapes a notification uses — a `reply` (its `text`
-becomes the person's next message; an author-set `id` echoes back on the next turn's
-`params.reply_id`, and a `description` renders as a row's secondary line) or a `link`
-(opens its `url`, submits nothing). A `template` is the same
-[`ChannelTemplate`](/concepts/notifications#out-of-window-templates) a notification
-sends.
+`options` and `template` are the same typed shapes a
+[notification](/concepts/notifications#media-kinds-and-typed-options) uses; an option's
+author-set `id` echoes back on the next turn's `params.reply_id`.
 
 Every reader that consumes a single answer string keeps working unchanged. The parts'
 non-blank message texts are joined with a blank line into the same `answer` an `api`
@@ -376,56 +337,24 @@ with no `callback_url` the caller
 
 ## Answer outcomes
 
-Every accepted message gets a durable **answer record** that moves through a
-delivery lifecycle:
-
-- `accepted` — admitted, turn not yet complete (carries no answer).
-- `pending_delivery` — the turn's answer is persisted and awaiting send; this is
-  what a restart re-drives once it is older than
-  [`delivery_claim_lease_seconds`](/reference/conversation-bridge#delivery-bounds).
-- `provisional` — sent, awaiting an out-of-band delivery receipt or a grace
-  timeout.
-- `delivered` — confirmed.
-- `failed` — undelivered after the attempt budget, reported failed by the
-  provider, or a delivery row the sweep can never parse (loud, retained, and listed on the
-  failed-delivery listing of the route's readers).
-- `shed` — refused by the address rate cap; no turn ran.
-- `silent` — on a **channel** route, this record sends nothing back for the inbound:
-  - the turn had nothing to say: a `tool` turn that started nothing or gave no reply (`null` or
-    blank), a session's reply whose `reply_expr` gave `null`, or a
-    `manual`-mode inbound whose suppressed target turn produced no reply (see [control
-    mode](#control-mode-and-operator-messages)) — a due pairing reply or first-contact
-    greeting is sent instead, so those are *not* silent;
-  - its reply is a later record's: a session took the message, or the tool's run parked;
-  - it failed and the participant is sent nothing ([when a turn fails](#when-a-turn-fails)).
-
-  On an **api** route the outcome is communicated instead — the record ends `delivered`, its
-  callback carrying the outcome's `status` and no answer.
-- `merged` — this message's text was carried into the turn named by its `successor_id` under an
-  [overlap policy](#when-messages-overlap) (`deliver: all`).
-- `superseded` — this message was dropped in favour of the turn named by its `successor_id` (a
-  running turn cancelled by a newer message, or a queued message overtaken by a newer one on a
-  `cancel` route).
-
-`merged` and `superseded` are answerless terminal outcomes that name the turn that took the
-message's place through a `successor_id`. On a **channel** route they are terminal and send
-nothing; on an **api** route they are delivered as a marker exactly as `silent` is — the
-callback carries the `status` and `successor_id` with no answer text.
-
-A turn's own outcome is orthogonal: `answered`, `error`, `silent`, `merged`, or `superseded`.
-`silent`, `merged`, and `superseded` carry no answer text at all, and `merged`/`superseded`
-name their `successor_id`; an `error` carries text only [where a line is
-sent](#when-a-turn-fails). Delivery is retried with backoff; a permanently undelivered answer
+Every accepted message gets a durable **answer record** that moves through the
+[delivery lifecycle](/reference/conversation-bridge#the-delivery-lifecycle), which defines its
+statuses. Delivery is retried with backoff; a permanently undelivered answer
 ends `failed` rather than disappearing.
+
+A turn's own outcome is orthogonal to delivery, and not every outcome carries answer text: a turn
+may have nothing to say, its message may be carried into another turn or dropped in favour of one
+([when messages overlap](#when-messages-overlap)), and a failure carries text only [where a line is
+sent](#when-a-turn-fails). On a **channel** route such a record sends nothing back; on an **api**
+route the outcome is communicated instead, as a callback with its `status` and no answer.
 
 Each time a record lands in `provisional` or a terminal outcome, the platform also fires the
 [`conversations_delivery_status_changed`](/concepts/hooks#platform-events) event, so a hook can
 act on how the message ended.
 
-Late failures surface too: a channel can send a `2xx` and then a `failed`
-delivery-status webhook (a message rejected outside WhatsApp's 24-hour service
-window arrives this way), which flips the record to `failed`. A `tool` target can
-see that window before it replies: its payload carries it as
+Late failures surface too: a channel can accept a message and then report it failed in a
+delivery-status webhook, which flips the record to `failed`. A `tool` target can
+see a channel's reply window before it replies: its payload carries it as
 [`turn.reply_window`](/reference/conversation-bridge#route-targets-and-the-tool-programs)
 (`open` with its close time, `closed`, or `none` where the channel has no window).
 
@@ -548,17 +477,15 @@ target: once the thread is back in `agent` mode, the first turn the target runs 
 everything that happened on the thread without it — see [what the target has not
 seen](#what-the-target-has-not-seen).
 
-Three parties flip the switch:
+The switch is flipped from outside or from inside the conversation:
 
-- **An operator**, on a named thread — the Studio's [Conversations
+- **On a named thread** — the Studio's [Conversations
   screen](/studio/screens#conversations) toggle, `tai conversations mode-set`, or the
   `PUT …/thread/mode` door.
-- **The agent itself**, from inside its own turn, with the `set_conversation_mode`
+- **By the agent itself**, from inside its own turn, with the `set_conversation_mode`
   builtin tool — it flips the **current** conversation (the thread the turn runs on),
   so an agent can hand its own conversation off to a human. The tool reads the live
   thread from the turn context and names none; called outside a turn it refuses loudly.
-- **An external system**, through the same `PUT …/thread/mode` door, which names its
-  thread explicitly.
 
 ### Operator messages
 
@@ -566,10 +493,8 @@ An operator answers a thread **by hand** with `tai conversations send` (the
 `POST …/thread/messages` door) or the Studio compose box. No turn runs: the message is
 stored already answered and **delivered through the same machine a produced answer
 takes** — sent from the route identity, with the same chunking, ledger, and receipts.
-An operator reply may itself carry **media**, tappable **options** (the same
-[typed reply/link shapes](/concepts/notifications#media-kinds-and-typed-options)), a
-pre-approved **template**, or an [ask-less form](/concepts/notifications#ask-less-forms)'s
-**schema** — the same rich content a produced answer can — validated up front so a bad
+An operator reply may itself carry the same rich content a produced answer can,
+validated up front so a bad
 attachment is a clean rejection rather than a failed send. A form the channel cannot draw,
 or a template whose parameters the channel cannot map, fails the record before anything is
 sent, like a missing capability, with no notice to the end user. It is allowed in
@@ -630,10 +555,7 @@ it is read by the route's owner and those it is shared with; a transcript read t
 conversations read grant.
 See [the read doors](/reference/conversation-bridge#the-read-doors).
 
-The listing narrows with `?status=` (a delivery-status the thread's newest record must
-match) and `?address=` (a substring of the thread id's client-address suffix); a transcript
-narrows with `?q=` (records whose inbound text or answer contains the substring); and
-`GET …/messages/search?q=` searches every record on the route. None has a dedicated index, so
+The listing, the transcript and the message search take filters. None has a dedicated index, so
 each is a **bounded post-scan** whose envelope carries a `truncated` flag — `true` when a page
 spent its scan budget before the route was exhausted, so a client never mistakes a bounded
 page for the whole result. See [the read
@@ -646,13 +568,9 @@ A transcript page also carries `person_id`: the linked person a `bridge:@person:
 thread aggregates, or `null` for a route-keyed thread, so a reader of one open thread knows
 whose aggregated history it is (and which person an erase would remove).
 
-Each transcript record carries its `origin` — `client` for an inbound turn, `operator`
-for a by-hand reply, `send` for a message the platform sent on its own (a `notify_user`
-send, a question, a notice) — so an operator's messages and the platform's sends read as
-distinct from the target's answers. A send made during a turn carries that turn's
-`turn_message_id`. So do the record of a session's reply, naming the message it answers, and that
-of a reply delivered after a parked run resumed, naming the turn that parked. In the whole record, the route owner's read, a turn's record also says which target it ran against
-(`target_kind`, `target_name`) and what the turn did to it (`target_action`), so a
+Each transcript record carries its `origin`, so an operator's messages and the platform's own
+sends read as distinct from the target's answers. In the whole record, the route owner's read, a
+turn's record also says which target it ran against and what the turn did to it, so a
 `manual`-mode message reads as distinct from a target's deliberate silence. See [send records](/reference/conversation-bridge#send-records). From
 the same Studio screen an operator can also flip the thread's [control
 mode](#control-mode-and-operator-messages) and compose a reply by hand.

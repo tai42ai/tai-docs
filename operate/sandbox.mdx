@@ -9,15 +9,10 @@ engine, an agent or a `sandbox_exec` preset runs code in. The `sandbox` slot is 
 install exactly **one** provider, and which one you install **is** the execution
 mode. The consuming agents keep one code path either way.
 
-| Provider | Package | Runs a session | Network tiers | Disks | Prepared environment | Isolation |
-| --- | --- | --- | --- | --- | --- | --- |
-| `sandbox-docker` | `tai42-sandbox-docker` | in a container on a Docker engine, reached over the Engine API with mTLS | the provider's packet filter on the engine | two named volumes on the engine | an image built on the engine | `none` or `container` |
-| `sandbox-local` | `tai42-sandbox-local` | on the host, in user, network, mount and pid namespaces of its own | rules inside the session's network namespace | two host directories under `SANDBOX_LOCAL_ROOT` | a host directory under `SANDBOX_LOCAL_ROOT` | `none` only |
-
-Each provider's full setup — its `<PREFIX>_*` settings and its engine
-contract — lives on its own plugin page under the [Plugins section](/plugins):
-[`sandbox-docker`](/plugins/tai42/sandbox-docker) and
-[`sandbox-local`](/plugins/tai42/sandbox-local). This page is the operator
+[`sandbox-docker`](/plugins/tai42/sandbox-docker) runs a session in a container on a Docker
+engine. [`sandbox-local`](/plugins/tai42/sandbox-local) runs it on the host, in namespaces of
+its own, with no container around it. Each provider's full setup — its settings and what it
+needs from its engine or host — lives on its own plugin page. This page is the operator
 narrative that gets you to them: what each deployment provides, and what a person
 reads when something is wrong.
 
@@ -35,15 +30,14 @@ declares, which that session alone reaches. Past them:
 | `internal` | the deployment's own private network, `TAI_SANDBOX_INTERNAL_CIDRS`; nothing public |
 | `egress` (the default) | the public internet, or only the allow-list's addresses where `TAI_SANDBOX_EGRESS_ALLOW` is set; never a private range |
 
-The private ranges an `egress` session never reaches are `10.0.0.0/8`,
-`172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` (the cloud metadata endpoint among
-it), `fc00::/7` and `fe80::/10`.
+The private ranges an `egress` session never reaches, the cloud metadata endpoint among them,
+are listed in `tai42_kit/sandbox/network.py`.
 
 - **`TAI_SANDBOX_INTERNAL_CIDRS`** states the deployment's private network. While it
   is empty, a create on the `internal` tier is refused:
   `the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated`.
 - **The allow-list**, `TAI_SANDBOX_EGRESS_ALLOW`, narrows the `egress` tier to the host
-  names and CIDRs it lists; empty is every public address. Both providers enforce it.
+  names and CIDRs it lists; empty is every public address.
   Its names are resolved when the provider is registered, at every reload, and again
   at each reaper interval while an entry has not built.
 - **An entry that does not build** — a name that does not resolve
@@ -121,10 +115,8 @@ tai marketplace install tai42/sandbox-local
 
 ### What the host provides
 
-- **The tools**: `unshare`, `nsenter`, `setpriv` and `pivot_root` (util-linux), `ip`
-  (iproute2), `iptables-restore` and `ip6tables-restore` (iptables, either backend) and
-  `pasta` (passt), on the server's `PATH` or in `/usr/local/sbin`, `/usr/sbin` or
-  `/sbin`. A create or a prepare on a host that lacks one is refused before anything
+- **The tools** the [plugin page](/plugins/tai42/sandbox-local#host-prerequisites) lists, on the
+  server's path. A create or a prepare on a host that lacks one is refused before anything
   is made, naming each one: `the local provider needs pasta on the host for the egress tier`.
 - **pasta** gives each session namespace its network and forwards its DNS to the
   host's resolver; it forwards no port, so a session cannot reach the host's loopback.
@@ -198,22 +190,9 @@ private ranges an `internal` session may reach through the engine's own network.
 
 ## The platform's sandbox settings
 
-Beside each provider's own `<PREFIX>_*` group, the platform's `TAI_SANDBOX_*` group
-bounds every session, whichever provider runs it:
-
-| Setting | Default | Reload | What it bounds |
-| --- | --- | --- | --- |
-| `TAI_SANDBOX_REDIS_URL` | unset (`TAI_DEFAULT_REDIS_URL`) | `recycle` | the sandbox ledger's Redis |
-| `TAI_SANDBOX_KEY_PREFIX` | `tai42:sandbox:` | `excluded` | the namespace of every ledger key |
-| `TAI_SANDBOX_CREATE_TIMEOUT_SECONDS` | `300` | `hot` | how long a create may stay silent before it counts as abandoned |
-| `TAI_SANDBOX_PREPARE_TIMEOUT_SECONDS` | `1800` | `hot` | how long a prepare's claim holds with no renewal |
-| `TAI_SANDBOX_PREPARE_POLL_SECONDS` | `2` | `hot` | the wait between two reads of an environment another caller is preparing |
-| `TAI_SANDBOX_PREPARED_ENVIRONMENT_RETENTION_SECONDS` | `2592000` | `hot` | how long a [prepared environment](/concepts/sandbox#prepared-environments) no session names is kept after its last use |
-| `TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES` | `1048576` | `hot` | the most output one exec may produce; past it the exec ends, marked truncated |
-| `TAI_SANDBOX_PUT_FILE_MAX_BYTES` | `268435456` | `hot` | the largest file transfer into a session, refused before it starts |
-| `TAI_SANDBOX_FILE_TRANSFER_TIMEOUT_SECONDS` | `120` | `hot` | one file transfer or directory listing, and each of the sandbox's own commands at a create |
-| `TAI_SANDBOX_EGRESS_ALLOW` | empty (every public address) | `hot` | the host names and CIDRs an `egress` session may reach; a provider that cannot enforce the list refuses an `egress` session while it is set |
-| `TAI_SANDBOX_INTERNAL_CIDRS` | empty | `hot` | the deployment's own private network, comma-separated, which an `internal` session reaches |
+Beside each provider's own settings group, the platform's `TAI_SANDBOX_*` group
+bounds every session, whichever provider runs it. Each setting, its default and what it bounds
+is in the [settings reference](/reference/settings#sandboxsettings).
 
 ## The ledger
 
@@ -230,17 +209,16 @@ named from its `workspace_key`: the workspace, mounted at `/workspace`, and the 
 mounted at the spec's `home_path`. Sleeping stops the compute and keeps both; a later
 create over the same key wakes the session over them.
 
-| Provider | The workspace | The home |
-| --- | --- | --- |
-| `sandbox-docker` | the volume `tai-sbx.<workspace_key>.workspace` | the volume `tai-sbx.<workspace_key>.home` |
-| `sandbox-local` | `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.workspace` | `<SANDBOX_LOCAL_ROOT>/tai-sbx.<workspace_key>.home` |
+What a disk is — a named volume or a host directory — and how it is named is on each provider's
+page: [`sandbox-docker`](/plugins/tai42/sandbox-docker#disks-sleep-and-wake),
+[`sandbox-local`](/plugins/tai42/sandbox-local#disks).
 
 **The disk class.** A provider that offers disk classes gives a persistent session's two
 saved disks the class the session's person has as a
 [per-person setting](/concepts/sessions#the-disk-class), `TAI_SESSIONS_DISK_CLASS` or the
 administrator's override, and its own default where the person has none; the class is
 fixed at the session's first create and stays through sleep and wake. `sandbox-docker`
-and `sandbox-local` offer none: their disks are the volumes and directories above, and a
+and `sandbox-local` offer none: a
 session for a person with a disk class is refused at its create,
 `this provider runs one disk class; a disk class is not a facet it can honour`. A provider
 that offers them names its classes and its default on its own page.
@@ -272,17 +250,9 @@ for `sandbox-local`. Without it, a session's data does not survive a node move.
 ## Prepared environments
 
 A prepared environment is built once per definition and cached; each provider keeps it
-in its own form:
-
-- **`sandbox-docker`**: an image on the engine, tagged `tai-env:<digest>`, built from the
-  definition's base image with its `apt`, `pip` and `npm` packages; a definition that
-  names an `image` is that image as it is.
-- **`sandbox-local`**: the directory `<SANDBOX_LOCAL_ROOT>/.tai-env/<digest>`, its `pip`
-  packages in a virtual environment and its `npm` packages under a prefix, installed by
-  the host's `python3` and `npm`. It refuses `apt` packages,
-  `this provider materialises a cached directory and cannot install apt packages; the base image carries them`,
-  and a custom `image`,
-  `this provider runs the platform's images; a custom image is not a facet it can honour`.
+in its own form, and may refuse a definition it cannot build:
+[`sandbox-docker`](/plugins/tai42/sandbox-docker#prepared-environment) builds an image on the
+engine, [`sandbox-local`](/plugins/tai42/sandbox-local#prepared-environments) a host directory.
 
 Both fetch packages on the `egress` tier, under the allow-list: a list that leaves out
 the package index fails the prepare. The reaper removes an environment no session names
@@ -290,19 +260,10 @@ once it has gone unused for `TAI_SANDBOX_PREPARED_ENVIRONMENT_RETENTION_SECONDS`
 
 ## What `tai sandbox info` reports
 
-`tai sandbox info` prints what `GET /api/sandbox` returns:
-
-| Field | What it says |
-| --- | --- |
-| `present`, `provider`, `module` | whether a provider is installed, and which |
-| `policy` | the resolved `egress` ceiling, `isolation` floor, `scrub_transcript` and `durable` settings, present with or without a provider |
-| `tiers_enforced` | the network tiers the provider enforces, from the most closed to the most open |
-| `egress_allow_list` | `true` while the `egress` tier's public reach in force is the allow-list's |
-| `prepared_environments` | the count of ready prepared environments |
-| `sessions` | the count of the ledger's sessions, the same on every worker |
-
-With no provider installed, `tiers_enforced` is empty, `egress_allow_list` is `false`
-and both counts are `0`.
+[`tai sandbox info`](/reference/cli/sandbox) prints what `GET /api/sandbox` returns: whether a
+provider is installed, the policy in force, the network tiers the provider enforces, and the
+counts of sessions and prepared environments. Its fields are in the
+[API reference](/reference/api).
 
 ## What it costs
 

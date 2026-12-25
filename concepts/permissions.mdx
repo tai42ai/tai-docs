@@ -13,7 +13,7 @@ It builds on [access control](/concepts/access-control) (the request gate),
 
 ## The model at a glance
 
-Before the full matrix, here is the one-line model: an **editor** does everything
+The one-line model: an **editor** does everything
 across the feature surface **except** access-control administration and a small
 set of admin-only deployment and infrastructure actions; a **viewer** sees that
 same surface read-only; and both always keep self-service over their own
@@ -27,29 +27,15 @@ an editor reaches through its **role grants** (a per-tag `read` / `write` level)
 because an editor is trusted to build and run the features it is granted.
 </Note>
 
-The two columns below are independent lists — the left is the admin-only set, the
-right is what an editor drives through its grants:
+Which side an action falls on is declared by its route. The routes listing of a running
+server (`GET /api/auth/routes`, an admin's) answers it for every route: its `action` class,
+its feature `tags`, and its `role_reach`.
 
-| Admin-only (never grantable) | Editor — via role grants (per-tag read / write) |
-|---|---|
-| Install, update and remove plugins, and plugin discovery (marketplace) | Hooks |
-| Backup import / export | Presets and schedules |
-| Write config and environment, and settings profiles | Connections |
-| Read the deployment env / settings store — it holds deployment secrets such as the connector encryption key | Async tool runs |
-| Members, principals, roles and policy administration | MCP config and sub-MCP mounts |
-| Per-person limits | Tool extensions, and reading the config mode |
-| Share a connection as the deployment's, and re-encrypt connection tokens | |
-| Another maker's team things — list, transfer, disable, enable | |
-| Fleet / tool reloads, manifest replace, MCP-server registration and deregistration | |
-| Run a tool directly, hook topic verifiers, runs prune, checkpoint sweep | |
-
-A **viewer** reaches that same editor surface at `read` only. Both an editor and a
-viewer always keep **self-service** — their own API keys, their own identity, and
-their own password.
+A **viewer** reaches that same editor surface at `read` only.
 
 ## Identity types
 
-There are eight actors. Each is distinguished by **how it authenticates** and
+Each actor is distinguished by **how it authenticates** and
 **whether it is an admin** — the admin verdict is a condition-free `*` effective
 policy, computed server-side and stamped on the request, never taken from a
 provider's word.
@@ -60,10 +46,10 @@ provider's word.
 | **Admin account** | Admin | password → session | A human on the reserved `admin` role — full reach, including access-control administration and every path, mapped or not. Its per-tag pass is skipped. |
 | **Editor account** | Non-admin | session token | A human on the `editor` role: `write` on every grantable feature group, plus self-service. Everything except the admin-only fence and access-control administration. |
 | **Viewer account** | Non-admin | session token | A human on the `viewer` role: `read` on every grantable feature group, plus self-service. Read-only over the same surface. |
-| **Owned API key** | Non-admin | `sk-…` bearer / `X-Api-Key` | A key a user minted. It inherits its **owner's live role** — the owner's base-tier ceiling and per-tag grant map, re-applied each request — and its scopes are intersected with the owner's, isolated to its own runs / interactions / notifications. It cannot mint keys. |
-| **Service principal's key** | Non-admin | `sk-…` bearer | A key an admin minted for a non-human **service principal**: an owned key under its principal's role, owner-capped and isolated like any other — its island every surface a restricted key reads (the notifications feed, the runs index, the background tool runs, the asks and the sessions), by the `key` each record carries, and nothing of its principal's other sessions. |
+| **Owned API key** | Non-admin | `sk-…` bearer / `X-Api-Key` | A key a user minted. It inherits its **owner's live role** — the owner's base-tier ceiling and per-tag grant map, re-applied each request — and its scopes are intersected with the owner's, isolated to its [own island](/concepts/owned-keys#data-isolation). It cannot mint keys. |
+| **Service principal's key** | Non-admin | `sk-…` bearer | A key an admin minted for a non-human **service principal**: an owned key under its principal's role, owner-capped and isolated like any other. |
 | **Deployment's own principal** | Non-admin | the stdio launch — no credential | The principal kind `deployment`, id and name `deployment`, that the platform creates when it starts with access control on, on the `editor` role. A server served over stdio runs as it; an administrator disables or re-enables it like any principal, and its removal is refused. |
-| **Unauthenticated** | Public | — none — | No credential. Reaches only public routes: the `/api/login` sign-in surface, anything declared or pinned public (a health or readiness probe), and the dataless Studio SPA shell. |
+| **Unauthenticated** | Public | — none — | No credential. Reaches only public routes: a route that declares itself public, or one an administrator pinned public. |
 
 ## The three composed layers
 
@@ -87,81 +73,32 @@ same route classes read and write uniformly.
 
 ## Permissions matrix
 
-Rows are feature areas; columns are the identity types. Every cell reads against
-the current seeded roles. The cell words mean:
+Rows are the kinds of route; columns are the identity types. A feature area has no row of
+its own: each of its routes falls in one of these rows, by what the route declares.
 
 | Cell | Meaning |
 |---|---|
-| `Full` | read + write, including admin-only ops |
-| `Write` | the tag at level `write` — its reads and its non-fenced writes |
-| `Read` | the tag at level `read` — GET / HEAD / OPTIONS only |
-| `own only` | confined to the caller's own isolated slice |
-| `by role` | owned key: reaches a feature exactly where its **owner's live role** allows, intersected with the owner's scopes |
+| `yes` | admitted |
+| `by level` | admitted where the role's level on the route's tag covers the action |
+| `by role` | owned key: reaches a route exactly where its **owner's live role** allows, intersected with the owner's scopes |
 | `by scope` | scoped key: reaches a route only where the route→scope table maps it to a scope it holds |
-| `admin-only` | admin only, never grantable to a non-admin role — a `fenced` mutation, a `secret` read, or a `/api/auth` control-plane route held admin-only by the base-tier ceiling |
-| `self` | the self-service surface only (own keys, own identity, own password, logout) |
+| `admin-only` | admin only, never grantable to a non-admin role |
 | `—` | denied |
 
-| Feature area | Admin | Editor | Viewer | Owned key | Scoped key | Unauth |
+| Kind of route | Admin | Editor | Viewer | Owned key | Scoped key | Unauth |
 |---|---|---|---|---|---|---|
-| **Agents** | Full | Write | Read | by role | by scope | — |
-| **Presets / Templates / Tool extensions** | Full | Write | Read | by role | by scope | — |
-| **Connections** | Full | Write | Read | by role | by scope | — |
-| **Storage & resources** | Full | Write | Read | by role | by scope | — |
-| **Scheduling** | Full | Write | Read | by role | by scope | — |
-| **Tool runs** (async execution) | Full | Write | Read | own only | by scope | — |
-| **Interactions / Notifications** | Full | Write | Read | own only | by scope | — |
-| **MCP config & status** (set config, reload a server, list a server's advertised tools, set its tool selection) | Full | Write | Read | by role | by scope | — |
-| **Sub-MCP mounts** | Full | Write | Read | by role | by scope | — |
-| **Hooks** (register) | Full | Write | Read | by role | by scope | — |
-| **Tools** (inspect — list, tags, schema) | Full | Read | Read | by role | by scope | — |
-| **Config mode** (`GET /api/config/mode`) | Full | Read | Read | by role | by scope | — |
-| **Observability / Metrics / Health** | Full | Read | Read | by role | by scope | if public |
-| **Manifest** (read) | Full | Read | Read | by role | by scope | — |
-| **Fleet & workers** (read) | Full | Read | Read | by role | by scope | — |
-| **Channels** (read) | Full | Read | Read | by role | by scope | — |
-| **Marketplace** (browse) | Full | Read | Read | by role | by scope | — |
-| **Backup** (list / read) | Full | Read | Read | by role | by scope | — |
-| **Studio plugins · System kinds** | Full | Read | Read | by role | by scope | — |
-| **Admin-only fence — never grantable** | | | | | | |
-| **Run a tool directly** (`POST /api/run-tool`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Reload / remove a tool** (`/api/tools/reload`, `/remove`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Config env write + reload** (`POST /api/config/env`, `/api/config/reload`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Replace the manifest** (`POST /api/manifest/replace`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Reload-failed / deregister an MCP** (`/api/mcp-status/reload-failed`, `/{title}/deregister`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Fleet reload** (`POST /api/fleet/reload-config`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Marketplace install / uninstall / update** | Full | admin-only | admin-only | by role | admin-only | — |
-| **Backup import / export** (`/api/backup/import`, `/export`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Role & policy administration** (create / edit / delete / roll back roles, roll back a user's policy) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Members and principals** (`/api/auth/members`, `/api/auth/principals`, member actions) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Settings profiles** (`/api/config/profiles/{name}` write, apply, roll back) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Per-person limits** (`/api/limits/{person}`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Connection share and token re-encrypt** (`/api/connections/{connection_id}/share`, `/api/connections/{connection_id}/unshare`, `/api/connections/tokens/reencrypt`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Team things** (`/api/ownership/team-things`: list, transfer, disable, enable) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Hook topic verifiers** (`/api/hooks/topics/{topic}/verifier`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Admin-only secret reads — never grantable** | | | | | | |
-| **Bulk role / policy reads** (`GET /api/auth/roles`, role version histories, a user's policy version history) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Deployment config reads** (`GET /api/config/env`, `GET /api/config/settings-schema`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Control-plane routes (`/api/auth`) — admin-only via the base-tier ceiling, not the fence** | | | | | | |
-| **Scopes, route table, public-route pins** (`/api/auth/scopes*`, `GET /api/auth/routes`, `/api/auth/public-routes`) | Full | admin-only | admin-only | by role | admin-only | — |
-| **Self-service — always allowed** | | | | | | |
-| **Own API keys + claim links** (`/api/auth/api-keys`, own) | Full | self | self | no mint | by scope | — |
-| **Own identity + password + logout** (`/api/auth/me`, `capabilities`, `users/me/password`, `logout`, `GET scopes`) | Full | self | self | self | by scope | — |
-| **Login / claim exchange** (`/api/login`, public) | public | public | public | public | public | public |
-
-Listing a server's advertised tools is a read: it answers from the listing the
-answering worker bound the server from, and never starts the server or connects to
-it, so a viewer reads the full list. Setting the tool selection is a write. Both
-routes carry the server's title in the path
-(`GET /api/mcp-status/{title}/advertised-tools`,
-`PUT /api/mcp-config/entries/{title}/tool-filter`), so, as with the reload, the request
-path a policy and the route table judge names the one server.
+| **Grantable, a read** | yes | by level | by level | by role | by scope | — |
+| **Grantable, a write** | yes | by level | — | by role | by scope | — |
+| **`fenced`** and **`secret`** | yes | admin-only | admin-only | by role | admin-only | — |
+| **`/api/auth` control plane** (below) | yes | admin-only | admin-only | by role | admin-only | — |
+| **Self-service** | yes | yes | yes | by role, except minting a key | by scope | — |
+| **Public** | yes | yes | yes | yes | yes | yes |
 
 **`by role`** — an owned key reaches a feature exactly where its **owner's live
 role** allows, intersected with the owner's scopes and re-evaluated on every
 request. There is no per-key grant map: a key follows its owner's role up and
-down as an admin edits it. Isolation to the caller's **own** runs, interactions,
-and notifications is the only hard resource confinement.
+down as an admin edits it. Isolation to the key's
+[own island](/concepts/owned-keys#data-isolation) is the only hard resource confinement.
 
 ### The grantable per-tag surface
 
@@ -173,11 +110,9 @@ fine-grained permissions. A role's level on a tag decides its reach:
 - `read` admits the tag's reads only (GET / HEAD / OPTIONS);
 - `none` (the default for any tag not in the map) admits nothing.
 
-A route declared **self-service** (own keys, the tokens payload, claim links, the
-capability and identity projections, the read-only scopes listing, logout, a
-provider's own-credential routes) is not level-governed: every non-admin role keeps
-it, whatever its map says. A `/api/auth` control-plane route the base-tier ceiling
-reserves is not level-governed either. The grant map therefore lists only the feature
+A route declared **self-service** is not level-governed: every non-admin role keeps it,
+whatever its map says. A `/api/auth` control-plane route the base-tier ceiling reserves is
+not level-governed either. The grant map therefore lists only the feature
 groups a level opens; a tag whose routes are all admin-only, self-service or public is
 never in it, and a grant on it is refused.
 
@@ -191,30 +126,14 @@ explicitly.
 
 ### The admin-only fence
 
-Two route action-classes are **never grantable** — no per-tag level opens them
-for any non-admin role. They cover the infrastructure mutations, the
-role and policy control plane, and the deployment's env/settings store — not the
-everyday feature-configuration surface an editor drives through each feature's own
-routes:
+The `fenced` and `secret` action-classes are **never grantable** — no per-tag level opens
+them for any non-admin role:
 
-- **`fenced`** — the admin-only mutations. Running a tool **directly**
-  (`POST /api/run-tool`); reloading or removing a tool; writing and reloading
-  config (`POST /api/config/env`, `/api/config/reload`); replacing the manifest;
-  reloading failed MCPs and deregistering an MCP; reloading the fleet; marketplace
-  install / uninstall / update; backup import / export; and the role and policy
-  control plane — creating, editing, deleting, and rolling back roles, and rolling
-  back a user's policy. Editing scopes, the route table, and the public-route pins
-  is **not** `fenced` — those routes are ordinary `read`/`write` class, held
-  admin-only by the base-tier `/api/auth` control-plane ceiling described below.
-- **`secret`** — the admin-only reads, over two admin-owned stores. The **bulk
-  role / policy reads**: the roles listing (`GET /api/auth/roles`), the role
-  version histories, and a user's policy version history — their payload carries
-  raw jq policy bodies, so a bulk read is admin-equivalent. And the **deployment
-  config store**: the stored environment (`GET /api/config/env`) and the
-  per-settings-class values (`GET /api/config/settings-schema`). Environment and
-  settings are one store — the stored environment plus each settings class's
-  values, including deployment secrets such as the connector encryption key — so
-  only an admin reads or writes it.
+- **`fenced`** — an admin-only action, such as running a tool **directly** or replacing the
+  manifest.
+- **`secret`** — an admin-only read, whose payload is itself admin-equivalent: a role's raw
+  jq policy body, or the deployment's stored environment, which holds deployment secrets
+  such as the connector encryption key.
 
 Because the class is **declared on the route**, the fence is not a
 hand-maintained list an author can forget to extend: a new mutating route that
@@ -223,29 +142,18 @@ boot rather than defaulting open.
 
 <Note>
 **An editor configures every feature; it does not own the deployment store.** An
-editor keeps **full feature functionality** — it configures connectors, MCP and
-sub-MCP config, presets, hooks, schedules, and tool extensions through each
-feature's **own** grantable routes and stores, never through the env/settings
-store. Running a tool through the **async** run surface (`POST /api/tool-runs`),
-scheduling a tool, setting the MCP config, reloading a single MCP server, mounting
-a sub-MCP, setting tool extensions, registering hooks, and reading the hooks
-listing are ordinary grantable `read`/`write` routes an editor reaches. What stays
-admin-only is the deployment config store — reading the env and settings
-(`GET /api/config/env`, `GET /api/config/settings-schema`) and the env write —
-alongside the pre-existing infrastructure mutations (a **direct** tool run, tool
-reload / remove, fleet reload, manifest replace, MCP reload-failed / deregister,
-marketplace, backup) and access-control administration.
+editor configures each feature through that feature's **own** grantable routes and
+stores, never through the env/settings store. A tool run is the example of the line between
+them: submitting one through the **async** run surface (`POST /api/tool-runs`) is an ordinary
+grantable `write` route, while the **direct** run (`POST /api/run-tool`) is fenced.
 </Note>
 
 ### The control-plane (`/api/auth`) gate
 
 The `editor` and `viewer` base tiers **default-deny the whole `/api/auth` area**
-and carve back in only a fixed **self-service** list: managing one's own API keys
-and claim links, the identity projection (`me`, `capabilities`, `tokens-payload`,
-the read-only `GET /api/auth/scopes`), changing one's own password, and logout.
-Everything else under `/api/auth` — editing scopes, the route table,
-public-route pins, policy history and rollback, and role and account management —
-falls to the default-deny, so only an admin reaches it. This ceiling is separate
+and carve back in only the routes that declare themselves **self-service**: a caller's own
+keys, identity and session. Everything else under `/api/auth` falls to the default-deny, so
+only an admin reaches it. This ceiling is separate
 from the action-class fence, and it holds even for a viewer: the self-service
 surface stays reachable regardless of the read-only ceiling.
 
@@ -309,18 +217,13 @@ An **admin** is every enabled principal whose own policy is admin-shaped — an
 account on the `admin` role, the owner the setup door creates, a service principal
 on the `admin` role — whichever provider or door created it. The platform refuses
 any change that would leave none (`409`, nothing written), on every door that can
-change a principal's standing:
-
-- a member action that changes a role, disables, or removes an account;
-- changing a principal's role, disabling it or deleting it through the principals routes;
-- editing a principal's own policy through the API-key routes — its scopes or its
-  condition — or rolling that policy back to an earlier version.
+change a principal's standing.
 
 A principal's `disabled` state lives on its principal record and is mirrored into
-its policy data (`"disabled": true`) for enforcement. Only the principals routes, the
-member actions, and an [`access_control` restore](/operate/backup-and-restore) change it — a
-restore gives a principal the deployment does not hold yet its archived state, and leaves an
-existing principal as it stands. A policy edit or rollback never does. An edit whose
+its policy data (`"disabled": true`) for enforcement. An
+[`access_control` restore](/operate/backup-and-restore) gives a principal the deployment
+does not hold yet its archived state, and leaves an existing principal as it stands. A policy
+edit or rollback never does. An edit whose
 policy data carries a `disabled` value other than the principal's current state
 (`true` while disabled, `false` while enabled) is refused (`400`, nothing written);
 any other edit, and every rollback, keeps the principal's current state. Minting an
@@ -374,8 +277,8 @@ An **API key** is a credential **any** user mints to delegate a slice of its
 **own** access to a teammate, a device, or a script. A key minted by a non-admin
 is an [owned key](/concepts/owned-keys): **attenuated** to a subset of its
 creator's authority, **capped live** (the cap is re-applied every request, so it
-follows the owner up and down), and **isolated** to its own slice of the runs,
-interactions, and notifications surfaces. A key can never exceed the user who
+follows the owner up and down), and **isolated** to its own slice of the data.
+A key can never exceed the user who
 created it, and an owned key can never itself mint further keys. Editing an
 account's role therefore also re-attenuates every key that account owns, without
 touching the keys themselves.

@@ -35,8 +35,8 @@ tai obs metrics --from 7d --granularity day
   </Step>
 </Steps>
 
-Narrow the list with `--preset`, `--version`, `--principal`, `--session`, `--interaction`,
-`--outcome` and a `--from`/`--to` start-time range:
+Narrow the list with the filters on [`tai runs list`](/reference/cli/runs), a start-time range
+among them:
 
 ```bash
 tai runs list --principal person_7f3a --from 2026-01-01T00:00:00Z
@@ -44,15 +44,9 @@ tai runs list --principal person_7f3a --from 2026-01-01T00:00:00Z
 
 ## Reading traces
 
-A trace is a tree of spans. Every span carries a neutral **kind** the monitoring
-backend maps its own observation types onto:
-
-| Kind | What it is | Studio body |
-| --- | --- | --- |
-| `LLM` | a model call | the messages, one bubble per message |
-| `TOOL` | a tool call | Arguments / Result |
-| `CHAIN` | a step that runs other work: a graph node, a run's root | Input / Output |
-| `EVENT` | a point-in-time marker | Input / Output |
+A trace is a tree of spans. Every span carries a neutral **kind** — `SpanKind` in
+`tai42_contract/monitoring/models.py` — that the monitoring backend maps its own observation
+types onto.
 
 A span reports its token counts as `inputTokens`, `outputTokens` and `totalTokens`,
 each `null` when the producer reported none. A model call's input and output are
@@ -139,21 +133,19 @@ measures: a backend that lacks one is refused with `400` and the code
 `byModelAvailable: false` and no per-model rows.
 
 The run list and its export read the platform's own runs index, not the backend: the list
-caps `page_size` to `TAI_RUNS_INDEX_MAX_PAGE_SIZE` (200 by default; a larger one is never
-refused), and an export matching more runs than `TAI_RUNS_EXPORT_MAX_ROWS` (10,000 by
-default) is refused with `413`, never cut.
+caps `page_size` to `TAI_RUNS_INDEX_MAX_PAGE_SIZE` (a larger one is never
+refused), and an export matching more runs than `TAI_RUNS_EXPORT_MAX_ROWS` is refused with
+`413`, never cut. Both defaults are in the [settings reference](/reference/settings).
 
 ## List runs without the vendor
 
 The platform keeps its own **runs index** in the platform's own Postgres, so a
 deployment enumerates its runs without reaching for the monitoring backend at all.
 It writes one row per run: the outermost dispatch of a tool — of kind `tool` or
-`model-call` — and each session turn (`turn`). Each row carries the run id, its kind,
-the [door](/concepts/doors) it entered through, the principal and the key it acted as,
-the tool it dispatched, the preset name and version where the dispatch was a registered
-preset's, a turn's session and turn number, its outcome, its start/end window, the cost
-and tokens it reported, its attempts, the connections it used, and the monitoring
-`traceId` as a deep link into the full trace.
+`model-call` — and each session turn (`turn`). A row says who ran what, through which
+[door](/concepts/doors), with what outcome and at what cost, and carries the monitoring
+`traceId` as a deep link into the full trace. Its fields are in the
+[API reference](/reference/api).
 
 The Studio's Dashboard **Runs** tab lists the same rows you read. A run of your own opens its
 trace where it has one; another principal's run shows its facts only and opens none.
@@ -170,8 +162,7 @@ tai runs list --preset assistant --outcome error
 You read your own runs whole, and a run of a preset you read that is another
 principal's as its facts only (kind, door, preset, outcome, cost, times); a
 restricted key reads the runs it acted as, and nothing else. The same filters ride
-`GET /api/runs` as query params. Outcomes are `running`, `success`, `error`,
-`parked`, and `aborted` — a cancelled run records `aborted`, never `error`, and a
+`GET /api/runs` as query params. A cancelled run records `aborted`, never `error`, and a
 crash-interrupted run stays honestly `running` with no end time. A row you read whole
 carries `error`, the text of the error a failed run's caller got, `null` on every other
 outcome; each character Postgres cannot hold (a NUL, a lone surrogate) is replaced by
@@ -270,8 +261,8 @@ collapsed. On a single send, `retryable` is the error's own classification
 same keys on each `tool-attempt:{tool}` span. These keys are ordinary span
 metadata.
 
-Acceptance is not delivery. On channels with a delivery-status webhook (WhatsApp,
-Twilio), the provider's later status closes the loop: the status is resolved back
+Acceptance is not delivery. On a channel with a delivery-status webhook,
+the provider's later status closes the loop: the status is resolved back
 to the originating send and posted as a `delivery_receipt` event on that run's
 trace, nested under its send span — a failed delivery as an `ERROR` event
 carrying the provider's error detail. A receipt never re-sends a message.
@@ -368,20 +359,16 @@ listing and the trace event remain the signal either way.
 </Note>
 
 <Note>
-The webhook wiring and per-channel status semantics live on the channel plugin
-pages: [channel-whatsapp](/plugins/tai42/channel-whatsapp) and
-[channel-twilio](/plugins/tai42/channel-twilio). A send outside any trace emits
+The webhook wiring and per-channel status semantics live on each channel's
+[plugin page](/plugins). A send outside any trace emits
 no span — a rootless span would attach to no run.
 </Note>
 
 ## What the platform records of its own time
 
 Inside a run's trace, the platform records the time it spends on its own work around
-the steps. Every checkpoint read, write and delete — loading a thread's latest
-checkpoint, saving one, storing pending writes, listing, copying, pruning or deleting a
-thread — records a `checkpoint:<operation>` span (`checkpoint:get_tuple`,
-`checkpoint:put`, `checkpoint:put_writes`, `checkpoint:list`, `checkpoint:delete_thread`,
-…) under the span that made the call. The span carries the store in
+the steps. Every checkpoint read, write and delete records a `checkpoint:<operation>` span
+(`checkpoint:put`, for example) under the span that made the call. The span carries the store in
 `checkpoint.provider` and, when the call names one thread, that thread in
 `checkpoint.thread_id`; it records no input and no output, so no checkpoint value
 reaches the trace. A failed call marks it `ERROR` with
@@ -468,11 +455,7 @@ backend-side duties.
 A [session](/concepts/sessions)'s engine makes its model calls inside its sandbox
 session, past the platform LLM seam, so its kind reports each turn's usage — input
 tokens, output tokens and cost — as the turn's `usage` event, and the turn's row in the
-runs index carries those figures; a session's spend rolls up with everything else. The
-`claude_code` kind emits no span of its own for those calls. The
-boundary:
-the toolbox `prometheus_metrics` extension records latency and count only; it is
-not the cost seam.
+runs index carries those figures; a session's spend rolls up with everything else.
 </Note>
 
 ## The monitoring pipeline
@@ -490,20 +473,11 @@ mapping.
 ### Writer settings
 
 The writer reads the OpenTelemetry SDK's own standard environment — no
-platform-specific names.
-
-| Variable | Required | Read by |
-| --- | --- | --- |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) | yes — boot refuses without it | the OTLP exporter |
-| `OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED=true` | yes — boot refuses without it | the batch processor's drop counter |
-| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | no | the record resource |
-| `OTEL_BSP_MAX_QUEUE_SIZE` / `_SCHEDULE_DELAY` / `_MAX_EXPORT_BATCH_SIZE` | no (2048 / 5000 / 512) | the batch processor |
-| `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT`, `…_COMPRESSION`, `…_HEADERS` | no | the OTLP exporter |
-| `OTEL_METRIC_EXPORT_INTERVAL` | no (60000) | the drop-count collection; every flush collects too |
-
-The value-length limits (`OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT`,
-`OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`) have no effect: a recorded value is never
-truncated.
+platform-specific names. Boot refuses without a collector endpoint and without the SDK's
+internal metrics, through which dropped records are counted. The variables, which of them are
+required and what each does are on the
+[monitoring-langfuse page](/plugins/tai42/monitoring-langfuse#the-writer-the-standard-opentelemetry-environment).
+A recorded value is never truncated.
 
 ### Each value recorded once
 
@@ -524,9 +498,7 @@ GET /api/observability/runs/{trace_id}/trace/export?resolve=true
 The first returns one field of one span (`pointer` is an RFC 6901 JSON pointer, empty
 for the whole value) with every reference on the way and inside it resolved; the
 second exports the whole trace resolved. The export's `resolve` is a boolean, `false`
-when absent. `true`, `t`, `yes`, `y`, `on` and `1` read as true, and `false`, `f`, `no`,
-`n`, `off` and `0` as false, each word in any case; any other value, the empty one and
-one with surrounding spaces included, answers `400` with its text and, under `fields`, the
+when absent; a value that is not one answers `400` with its text and, under `fields`, the
 field and the error type,
 `{"error": "invalid query parameters", "fields": [{"loc": ["resolve"], "type": "bool_parsing"}]}`.
 A reference the backend does not yet hold
@@ -537,23 +509,12 @@ recorded value is written as `[secret]`.
 ### Dropped and failed records are counted and alerted
 
 Nothing the writer cannot deliver is silent. Every process counts it, and `/metrics`
-serves the run family's totals:
+serves the run family's totals. The counters are the ones
+`tai42_skeleton/monitoring/metrics.py` declares.
 
-| Counter | Counts |
-| --- | --- |
-| `tai42_monitoring_spans_dropped_total{reason="queue_full"}` | spans evicted by a full export queue |
-| `tai42_monitoring_spans_failed_total` | spans in an export batch the collector did not accept |
-| `tai42_monitoring_export_failures_total` | export calls that failed |
-| `tai42_monitoring_attributes_dropped_total` | span attributes evicted over the span limit |
-| `tai42_monitoring_records_failed_total` | records, or one field of a record, the writer could not build (an unencodable value is recorded as `{"$tai42_unencodable": "<type>"}`) |
-
-Each growth of those totals raises one **`monitoring_export_failed`** platform event
-within 15 seconds, whichever process of the family notices it first. Its payload is
-the growth since the last alert:
-
-```json
-{"spans_dropped": 0, "spans_failed": 12, "export_failures": 1, "attributes_dropped": 0, "records_failed": 0}
-```
+Each growth of those totals raises one **`monitoring_export_failed`** platform event,
+whichever process of the family notices it first. Its payload is
+the growth of each counter since the last alert.
 
 Bind a [hook](/concepts/hooks) on the topic to decide what an operator sees. The
 hook's own run records nothing, so a dead collector never feeds itself. Readiness is
@@ -593,16 +554,9 @@ def my_monitoring():
 ```
 
 The reader implements `MonitoringReader`. Beside the reads, it declares what it
-serves and maps its own vocabulary onto the neutral one:
-
-- `get_observation(trace_id, observation_id)` returns one observation with its full
-  input and output — the call references resolve through.
-- Each `MonitoringObservation` carries a `kind` (`LLM`, `TOOL`, `CHAIN` or `EVENT`)
-  mapped from the backend's own observation type, and the `input_tokens`,
-  `output_tokens` and `total_tokens` the producer reported.
-- `list_spans_in_window` selects steps by the producers' marker, never by span
-  names: a record whose metadata `tai42.step_role` is `grouping`, `sub_step` or
-  `internal` is never an item, and neither is a model call nor an event.
+serves and maps its own vocabulary onto the neutral one, the span kinds among it. Its members,
+and which records `list_spans_in_window` leaves out, are in the
+[monitoring contract reference](/reference/python-sdk/contract-monitoring).
 
 The backend's attribute vocabulary lives in the collector config, never in the
 process. Registration refuses a backend whose writer or reader lacks a member of its
@@ -611,29 +565,10 @@ protocol, naming the members.
 ## Pending state saves
 
 The [state store's pending saves](/concepts/states#pending-saves) publish Prometheus metrics on
-the server's `/metrics` (the multiprocess-aware registry). Counters:
-`tai42_state_outbox_enqueued_total`, `tai42_state_outbox_applied_total{phase}`,
-`tai42_state_outbox_attempt_failures_total{phase,kind}`, `tai42_state_outbox_failed_total{phase}`,
-`tai42_state_outbox_divergences_total` (an apply whose answer differed from the run's
-projection), `tai42_state_outbox_discarded_total`, `tai42_state_outbox_retried_total`,
-`tai42_state_outbox_lock_waits_total`, `tai42_state_outbox_notify_failures_total`,
-`tai42_state_outbox_sweep_errors_total` (a sweep pass, or a round of due deferred calls, that
-raised), `tai42_state_outbox_outcome_release_failures_total`
-(a failed release, park, move, re-arm or unmade finish of
-[writes held for a reply's outcome](/concepts/states#a-write-on-the-replys-outcome); a re-arm
-inside a unit's commit fails that commit instead and is not counted here),
-`tai42_state_outbox_outcome_unmade_total` (held write sets finished unmade because their turn
-landed without its reply), and `tai42_state_outbox_drain_waits_total{door}`
-(`door` is `read` or `run_entry`). Histograms: `tai42_state_outbox_drain_wait_seconds{door}` and
-`tai42_state_outbox_apply_latency_seconds` (from a save becoming applicable — enqueued, released
-by its turn's reply, or retried by an operator — to its records applied, so a reply's delivery wait is not in
-it). Gauges, set by each sweep pass: `tai42_state_outbox_rows{status}` (one series per status: `pending`, `calls`,
-`running`, `failed`, `awaiting_outcome`, `parked`) and `tai42_state_outbox_oldest_age_seconds`
-(time since the oldest outstanding row became applicable — enqueued, released by its turn's
-reply, or retried by an operator; rows still held for a turn's reply, `awaiting_outcome` and `parked`, have no age and are
-left out).
+the server's `/metrics` (the multiprocess-aware registry), under the `tai42_state_outbox_`
+prefix. `tai42_skeleton/states/outbox/metrics.py` declares each one, its labels and what it counts.
 
-Set alert rules on four of them: any increase of `tai42_state_outbox_failed_total` (a save
+Set alert rules on these: any increase of `tai42_state_outbox_failed_total` (a save
 failed and holds its subjects), any increase of
 `tai42_state_outbox_outcome_release_failures_total` (a held write set was not settled; it is
 listed under `tai states pending-saves list`), `tai42_state_outbox_rows{status="failed"}` above

@@ -128,8 +128,7 @@ the claim-link channels, and which scopes are safe to grant live on
 
 ## The login routes are public; `/api/auth` stays reserved
 
-Human [login](/studio/login) flows live under the `/api/login` namespace — the
-methods listing, the credential-submit routes, the setup door and invite flows.
+Human [login](/studio/login) flows live under the `/api/login` namespace.
 Each login route is **public by its own declaration**: a browser must reach it
 *before* it has any credential, so the route says so where it is registered, not in
 a route mapping an operator has to remember to add. The `/api/auth` provisioning and
@@ -146,8 +145,7 @@ flags on its registration (`custom_route`, or the plugin route module's own call
   credential presented on it is **never verified**, so a stale session or key the
   browser still sends cannot lock a caller out of the door that replaces it; the route
   is public and no policy layer runs, at the HTTP edge and when it is reached as a
-  tool alike. Only a public route may declare it. Every login route the platform and
-  its accounts plugins ship declares it. Any other public route still verifies a
+  tool alike. Only a public route may declare it. Any other public route still verifies a
   presented credential, so it keeps the caller's identity when one is sent.
 - **`any_authenticated`** — reachable by **any** authenticated identity, whatever
   its scopes and whatever the route table maps: `GET /api/auth/me` (the
@@ -158,8 +156,7 @@ flags on its registration (`custom_route`, or the plugin route module's own call
   scope test is skipped, and the jq conditions and the per-tag access-level pass still
   run. Only an authenticated route may declare it.
 - **`self_service`** — a caller self-service surface under the reserved `/api/auth`
-  area: own keys, the tokens payload, claim-link creation, the read-only scopes
-  listing, logout, and a provider's own-credential routes. The seeded `editor` and
+  area. The seeded `editor` and
   `viewer` role conditions are **built from these declarations** on the methods each
   route serves, so a plugin that ships such a route is carved in without the platform
   naming it. A `viewer` reaches only the state-changing ones among them; an
@@ -275,9 +272,8 @@ door's own surface, while every channel keeps a family of its own. A path
 parameterised from its first segment — the SPA catch-all `/{spa_path}` — has no stem
 and folds into `root`.
 
-A route may name its family instead (`DeclaredRouteMetadata.rate_limit_family`): the
-web chat's doors declare `channels_web` and its upload door `channels_web_uploads`, so
-their families hold whatever mount base the plugin is installed under.
+A route may name its family instead (`DeclaredRouteMetadata.rate_limit_family`), so the
+family holds whatever mount base a plugin is installed under.
 
 ### Budgets
 
@@ -285,15 +281,11 @@ A route declares its family's default budget
 (`DeclaredRouteMetadata.rate_limit_budget`, a `RateLimitBudget(limit=…, burst=…)`), and
 every public route of one family declares the same one: a family whose routes disagree —
 or where one route declares and another forgets — fails the boot, or the reload that
-installs it, before it serves. A family whose routes declare nothing is charged
-**600 requests a minute** with a **120-request burst in any 10 seconds**.
+installs it, before it serves. A family whose routes declare nothing is charged the
+default budget of [RateLimitSettings](/reference/settings#ratelimitsettings).
 
-The runtime's three single-request doors — `trigger`, `universal_webhook`, and
-`interactions_callback` — declare 60 a minute and 10 in 10 seconds, because one request
-there buys real work: a webhook fan-out, a ticket redemption, a tool run. The web chat
-declares `channels_web` at 120 a minute and 30 in 10 seconds, wide enough for one first
-page load (the chat page plus every bundle file it links in a single burst), and
-`channels_web_uploads` at 20 and 5.
+A door where one request buys real work — a webhook fan-out, a tool run — declares a
+tighter budget than the default. A door's own budget is in its route declaration.
 
 Over either window the door answers `429` with a `Retry-After` naming the seconds
 left in that window, and the refusal writes its own audit line as an unauthenticated
@@ -340,10 +332,6 @@ short for the declared hop count, an entry naming no address — and the fallbac
 reported in the log, never silent. An IPv6 client buckets by its `/64`, since one
 host routinely holds a whole `/64`.
 
-The same resolution keys the setup door's wrong-token throttle and an accounts
-provider's login throttles, so one trust statement holds for every door that counts
-per client.
-
 With neither setting, `X-Forwarded-For` is ignored and the socket peer is the client:
 correct for a directly exposed deployment, and behind a proxy it collapses every
 client into one bucket. Boot emits a `WARNING` when no trust is declared, and a
@@ -375,48 +363,18 @@ per-tag level opens them for any non-admin. The fence is **declared on the route
 not maintained as a hand-written list: every authed route declares an
 action-class, and two of the classes are the admin-only fence:
 
-- **`fenced`** — the admin-only mutations: the pre-existing infrastructure
-  changes and the role and policy control plane. Running a tool **directly**
-  (`POST /api/run-tool`); reloading or removing a tool; the `config` env write and
-  reload (`POST /api/config/env`, `/api/config/reload`); replacing the manifest;
-  reloading failed MCPs and deregistering an MCP; reloading the fleet; marketplace
-  install / uninstall / update; backup import / export; and the role and policy
-  control plane (creating, editing, deleting, and rolling back roles, and rolling
-  back a user's policy). Editing scopes, the route table, and the public-route
-  pins is **not** `fenced` — those routes are ordinary `read`/`write` class, made
-  admin-only by the base-tier `/api/auth` control-plane ceiling that default-denies
-  the area to every non-admin role.
-- **`secret`** — the admin-only reads, over two admin-owned stores. The bulk
-  role / policy reads: the roles listing (`GET /api/auth/roles`), the role version
-  histories, and a user's policy version history, whose payload carries raw jq
-  policy bodies. And the deployment config store: the stored environment
-  (`GET /api/config/env`) and the per-settings-class values
-  (`GET /api/config/settings-schema`). Environment and settings are one
-  admin-owned store — including deployment secrets such as the connector encryption
-  key — so only an admin reads or writes it.
+- **`fenced`** — the admin-only mutations.
+- **`secret`** — the admin-only reads: what they answer may carry deployment secrets or
+  raw policy.
 
 An `admin` reaches all of them; an `editor` or `viewer` is denied. Everyday
-**feature** configuration is **not** on this fence: starting an async tool-run
-(`POST /api/tool-runs`), scheduling a tool, setting the MCP config, reloading a
-single MCP server, mounting a sub-MCP, setting tool extensions, registering hooks,
-and reading the hooks listing are ordinary grantable `read`/`write` routes an
-editor reaches — an editor configures every feature through the feature's own
-routes. The deployment env/settings store is the admin-owned exception. A route
+**feature** configuration is **not** on this fence: an editor configures a feature
+through the feature's own grantable `read`/`write` routes. The deployment env/settings
+store is the admin-owned exception. A route
 that declares no action-class fails boot, so the fence can never be silently
 forgotten. See
 [user types and permissions](/concepts/permissions) for the full surface and the
 per-tag [role model](/concepts/accounts#roles).
-
-<Note>
-**Editors configure every feature; they do not own the deployment store.** An
-`editor` reaches the async tool-run surface, schedules, the MCP config, sub-MCP
-mounts, tool extensions, and hooks through each feature's own grantable routes —
-the platform trusts a granted role to operate the features it holds. The
-deployment env/settings store stays admin-only: reading the env and settings
-(`GET /api/config/env`, `GET /api/config/settings-schema`) and the env write are
-admin-only, alongside the infrastructure mutations and access-control
-administration above.
-</Note>
 
 ## The jq policy
 
@@ -463,13 +421,7 @@ key holding only named scopes can reach it too.
 
 The **MCP transports and the sub-MCP mount** are authenticated surfaces the same
 way: a role-holder reaches them out of the box, and a scoped key reaches them where
-the operator maps them. This is how the [interactions](/concepts/interactions)
-callback doors are declared public while the stream and answer doors stay
-protected.
-
-Every management mutation that touches more than one key commits through a single
-WATCH/MULTI/EXEC transaction, so a crash never leaves the store half-written and a
-concurrent edit aborts and retries against fresh state.
+the operator maps them.
 
 See the [access-control guide](/guides/access-control) for the provisioning
 workflow, the [CLI reference](/reference/cli/index) for `tai keys` and

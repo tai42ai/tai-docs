@@ -39,7 +39,7 @@ the server, so those events would run no hook. `tai serve`, `tai backend`, a con
 reload and a config write all refuse a `backend_module` over an in-memory hooks
 registry.
 
-## Three ways a tool runs off the request path
+## Ways a tool runs off the request path
 
 - **Background** — submit a tool run and poll its result, for a run that outlives
   one request. The background tool-runs HTTP surface loads as a router module.
@@ -60,60 +60,29 @@ tai schedules delete <name>
 
 ## The backend tools
 
-Every backend offers the same 25 `backend_*` tools, tagged `backend`. The kit builds
+Every backend offers the same `backend_*` tools, tagged `backend`. The kit builds
 them once over the backend's seams, so each tool takes one argument list on every
-backend; a backend supplies only what its engine reads and writes.
+backend; a backend supplies only what its engine reads and writes. The tools and their names
+are in [Backend tools](/reference/python-sdk/kit-backend-tools).
 
-The thirteen schedule tools read and write the backend's schedule store. A schedule is
+The schedule tools read and write the backend's schedule store. A schedule is
 an owned record: each tool a caller dispatches reads and writes only the schedules in the
 caller's reach. The export, the import and the input-schedule write are the platform's own
 halves: each runs only when a platform door entered it, and a direct call is refused
 before anything is read or written.
 
-| Tool | Reply |
-| --- | --- |
-| `backend_list_schedules` | One row per schedule in the caller's reach: `name`, the `target_kind` and `target_name` it fires, `cadence`, `paused`, its [ownership fields](/concepts/ownership#what-every-record-carries), `next_run_at_ts` / `next_run_at_iso` (for a paused schedule, the run it makes if resumed before then), and its last scheduling `error`. Never its arguments. |
-| `backend_get_schedule` | A `ScheduleDetail`: the listing row plus the `args` and `kwargs` the schedule fires its target with. |
-| `backend_update_schedule` | Changes the cadence, the next run, or both in one step: `{"status": "updated", "name", "previous_schedule", "new_schedule", "next_run_at_ts", "next_run_at_iso"}`. A new cadence without a next run first runs at its next time from now: one interval on, or the crontab's next match. A next run already past is due at once; one before 1970 or after the year 9999 is refused. |
-| `backend_pause_schedule` | `{"status": "paused", "name"}`: the schedule is kept and fires no more until it is resumed. |
-| `backend_resume_schedule` | `{"status": "resumed", "name"}`: the schedule fires on its cadence again. The runs it missed are not made up. |
-| `backend_run_schedule_now` | `{"status": "queued", "name"}`: the schedule runs once at once. Its cadence and its next run are kept, and a paused schedule stays paused. |
-| `backend_schedule_exists` | `true` or `false`. |
-| `backend_delete_schedule` | `{"status": "deleted", "name"}` |
-| `backend_share_schedule` | `{"status": "shared", "name", "shared_with"}` |
-| `backend_unshare_schedule` | `{"status": "private", "name", "shared_with": null}` |
-| `backend_export_schedules` | `ScheduleRecord` dumps of every schedule: each one's definition, never its runtime state. Run only by the platform's own export; a direct call is refused with `DirectScheduleExportError` before any schedule is read. |
-| `backend_import_schedules` | A `ScheduleImportReport` (`created`, `updated`, `skipped`, `skipped_existing`, `errors`). The write half of the platform's own restore; a call no platform door entered is refused with `ReservedScheduleKeyError` before any record is read, nothing written. |
-| `backend_write_input_schedule` | The write half of the platform's create of a schedule that hands an input to a session or an agent; a call no platform door made is refused before anything is written. |
-
-A schedule tool's status reply is `{"status": ..., "name": name}`, and a name with no
-schedule in the caller's reach replies `{"status": "not_found", "name": name}`. An update
-given no new cadence and no next run writes nothing and replies
-`{"status": "skipped", "name": name, "message": "No changes provided; nothing updated."}`.
-
 What a backend's store cannot represent is refused on every write: a schedule name it cannot
-hold, a cadence its scheduler cannot fire, a next run that is no date (before 1970 or after the
-year 9999), and a paused schedule on a backend that holds none. Creating a schedule under such
-a name or cadence answers `400` with the reason. On a backend that holds no paused schedule no
-stored schedule is paused, so `backend_resume_schedule` replies `resumed` and writes nothing,
-and `backend_pause_schedule` raises `UnsupportedBackendTool`, leaving the schedule as it is.
+hold, a cadence its scheduler cannot fire, a next run that is no date, and a paused schedule on a
+backend that holds none. Creating a schedule under such a name or cadence answers `400` with the
+reason.
 
-The twelve task and worker tools read the backend's own views of its tasks and workers:
-`backend_ping_worker`, `backend_list_active_workers`, `backend_task_status`,
-`backend_task_result`, `backend_cancel_task`, `backend_active_tasks`,
-`backend_reserved_tasks`, `backend_scheduled_tasks`, `backend_registered_tasks`,
-`backend_list_failed_tasks`, `backend_worker_stats` and `backend_worker_queues`. Each
+The task and worker tools read the backend's own views of its tasks and workers. Each
 replies what the backend reports, in the backend's own shape and words, except
-`backend_scheduled_tasks`, which has one shape on every backend: each task deferred by an
-`eta` or `countdown`, by its id, with the time it is due as `next_run_at_ts` (a Unix timestamp in seconds) and
-`next_run_at_iso` (the same time in UTC, ISO 8601).
-`backend_task_result` replies `Task <id> is not ready (status: <status>)` while the task
-is unfinished, and raises a failed task's failure.
+`backend_scheduled_tasks`, which has one shape on every backend: each task deferred to a later
+time, by its id, with the time it is due.
 
-- **`worker_name`.** `backend_ping_worker`, `backend_active_tasks`,
-  `backend_registered_tasks`, `backend_worker_stats` and `backend_worker_queues` take an
-  optional `worker_name` that narrows the call to one worker. A backend that cannot address
-  one worker refuses any `worker_name` but `None`.
+- **`worker_name`.** A tool that takes a `worker_name` narrows the call to one worker. A
+  backend that cannot address one worker refuses any `worker_name` but `None`.
 - **`backend_cancel_task(task_id, terminate=False)`.** Has one meaning on every backend.
   Without `terminate`, a task that has not started is kept from running, and a running task
   is left to finish. With `terminate=True`, a running task is stopped as well. A backend
@@ -148,7 +117,7 @@ the refusal in its report's `errors`.
 The `<tool>_sync_task` and `<tool>_async_task` branches take an optional `queue`
 argument: a label of letters, digits, `_` and `-` naming a worker pool. A task sent with
 `queue: gpu` goes to the queue `<QUEUE_NAME>.gpu`, where `<QUEUE_NAME>` is the backend's
-own queue setting (`ARQ_QUEUE_NAME`, `CELERY_QUEUE_NAME`, `RQ_QUEUE_NAME`). Any other
+own queue setting, on its [plugin page](/plugins). Any other
 value is refused before anything is queued, and a task sent with no `queue` stays on
 `<QUEUE_NAME>`. A preset can fix `queue` in its arguments like any other argument. A tool
 with a `queue` parameter of its own cannot take either branch.
@@ -177,16 +146,14 @@ a silent one. Inside a job, `sync_task` and `backend_task_result` given a `timeo
 ## The job budget
 
 Every backend bounds a dispatched job by one setting, the dispatch group's
-`task_timeout` (`<PREFIX>_TASK_TIMEOUT`, 300 seconds by default): it is the longest a
+`task_timeout` (`<PREFIX>_TASK_TIMEOUT`): it is the longest a
 job may run on the worker, and how long a synchronous dispatch waits for its result.
 It covers every job the worker runs — a dispatched task, a schedule fire, a callback.
 The platform cuts the job's run three seconds before the budget ends (at half of a budget
 under six seconds), so the run can handle its own failure and a synchronous dispatch still
 gets that failure as its answer. The engine's own limit, at the budget, ends only a job
 that did not stop by then.
-Celery applies it as `task_time_limit`, RQ's worker sets it as the timeout of every job
-it runs (whatever timeout the job was stored with), and arq as the worker's
-`--job-timeout` default. The worker binds it when it starts, so a change converges
+The worker binds the budget when it starts, so a change converges
 through a process recycle.
 
 A backend never retries a tool body. A tool that wants retries declares a
@@ -196,28 +163,26 @@ transport — publishing a message on connection loss, reconnecting to its broke
 
 ## Writing a backend
 
-A backend plugs its engine into three seams declared in `tai42_contract.backend`, and the
+A backend plugs its engine into seams declared in `tai42_contract.backend`, and the
 kit builds every tool over them. What the seams cannot express, the backend's engine does
 not offer, and the tools refuse it the same way on every backend.
 
-- **The task door.** A `TaskDoor` queues a dispatched call on the engine (`submit`),
-  names its job (`task_id`) and waits for its result (`wait`, raising
-  `TaskWaitTimeoutError` when the job is unfinished at its timeout). Its `task_opts`
-  declare the backend's own task options beside the ones every backend honours
-  (`countdown`, `expires`, `eta`, `callback_kwargs`, `queue`).
-- **The schedule store.** A `ScheduleStore` is the engine's durable home of schedules:
-  `read`, `read_all`, `exists`, `delete`, `set_paused`, `run_now`, `set_ownership`,
-  `set_fire_error` and `update`, read back as `StoredSchedule`. Its `ScheduleWriter` part
-  is the one writer every write door shares (`write`) and says which names the store can hold
-  (`check_name`) and which cadences its scheduler can fire (`check_cadence`);
-  `holds_paused` says whether it holds a paused schedule.
-- **The worker inspection.** A `WorkerInspection` answers the task and worker views. The
-  kit's `BackendInspection` base refuses each view with `UnsupportedBackendTool` until the
-  backend overrides it; `addresses_workers` and `terminates` say whether the backend can
-  narrow a view to one worker and stop a running task.
+- **The task door.** A [`TaskDoor`](/reference/python-sdk/contract-backend#taskdoor) queues a
+  dispatched call on the engine, names its job and waits for its result. It declares the
+  backend's own task options beside the ones every backend honours.
+- **The schedule store.** A
+  [`ScheduleStore`](/reference/python-sdk/contract-backend#schedulestore) is the engine's
+  durable home of schedules. Its
+  [`ScheduleWriter`](/reference/python-sdk/contract-backend#schedulewriter) part is the one
+  writer every write door shares, and says which names the store can hold and which cadences
+  its scheduler can fire.
+- **The worker inspection.** A
+  [`WorkerInspection`](/reference/python-sdk/contract-backend#workerinspection) answers the
+  task and worker views. The kit's
+  [`BackendInspection`](/reference/python-sdk/kit-backend-tools#backendinspection) base
+  refuses each view with `UnsupportedBackendTool` until the backend overrides it.
 
-The backend registers the tools at import with `register_task_branches` (the
-`sync_task`, `async_task` and `schedule_task` `BACKEND` extensions over its door and
+The backend registers the tools at import with `register_task_branches` (over its door and
 writer), `register_schedule_tools` (over its store) and `register_inspection_tools` (over
 its inspection). A schedule's target rides inside the stored job kwargs: its name under the backend's own
 tool-name key and its kind beside it; the kit splits them out into the record's
@@ -228,8 +193,7 @@ The kit's conformance checks certify a backend in its own tests:
 every `backend_*` tool is registered under the `backend` tag and no other one is.
 
 `tai42_kit.utils.runtime.normalize_schedule` parses the friendly specs a schedule tool
-accepts (seconds, a crontab string, `{"type": "interval", "every": 5, "period":
-"minutes"}`) into the contract's cadence.
+accepts into the contract's cadence.
 
 See [Backends](/reference/python-sdk/contract-backend) for the seams and
 [Backend dispatch](/reference/python-sdk/kit-backend-dispatch) for the branch tools,
@@ -251,11 +215,8 @@ engine, or run it inline on the request path.
 </Warning>
 
 <Note>
-A persist-across-jobs backend — a Celery **prefork** pool, whose forked children
-hold their own in-memory caches for the life of the child — turns its pool over
-**once** after any template-eviction or registry-mutating fleet op reaches it over
-the [worker bus](/concepts/worker-bus), so a child never keeps serving a stale
-compiled template or a stale registry from before the change.
+Where a backend's workers hold state of their own across jobs, its
+[plugin page](/plugins) says what reaches them and when they are replaced.
 </Note>
 
 <Note>

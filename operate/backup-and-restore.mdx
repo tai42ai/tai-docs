@@ -45,7 +45,7 @@ An import runs under one **mode**, applied per record: `skip` (the default) or `
 - Under `skip`, a record whose key already exists on the server is left exactly as it stands — its live value is never replaced — and only records with a new key are created.
 - Under `overwrite`, an existing record is upserted from the backup; new records are still created.
 
-The natural key is per section: a hook by its `name`, a topic verifier by its `topic`, a stored object by its path, a sub-MCP app by its slug, a stored connection by its id, an access-control route by its url. New records are created under both modes; the mode only decides what happens when a key collides with a live one.
+The natural key is per section: a hook by its `name`, for example, or a stored object by its path. New records are created under both modes; the mode only decides what happens when a key collides with a live one.
 
 Mode is a property of the HTTP import door, not the CLI: `POST /api/backup/import` takes a `"mode"` field in its body (an unrecognized value is a `400`). The `tai backup import` command sends no mode, so **the CLI always restores in the default `skip`** — the non-destructive choice. To overwrite, call the door with `"mode": "overwrite"`.
 
@@ -69,9 +69,9 @@ An `access_control` import invalidates every worker's cached policy decisions on
 
 The Postgres accounts provider registers its own `accounts` section: the account
 roster (email, password hash, disabled flag, creation time), never sessions or
-pending invites. Its archive format is **version 2**, which carries no role — a
+pending invites. The archive carries no role — a
 member's role lives in their access-control policy, restored by the
-`access_control` section. An archive of **version 1** is refused before anything is
+`access_control` section. An archive of another format version than the server's is refused before anything is
 written, and the section's report names the version: recreate the archive from a
 deployment on the current baseline, then import it.
 
@@ -90,7 +90,7 @@ Restore the two stores together: bring Redis and Postgres back from snapshots of
 
 ### The import report
 
-Each section returns a report: `created`, `updated`, and two distinct skip counts. `skipped_existing` counts records left untouched because their key already existed under `skip` — a clean, expected skip, not a failure. `errors` (with a matching `skipped`) counts records **rejected** — a malformed entry, an unsafe path, a token bound to a scope that never materialized, a token whose policy data carries `disabled` (a key has no disabled state; it is revoked), a token minted fresh with neither a scope nor a condition (it would grant nothing), a route mapping a URL that a route declared public serves — each named in the report so one bad record never silently drops or aborts the rest.
+Each section returns a report: `created`, `updated`, and two distinct skip counts. `skipped_existing` counts records left untouched because their key already existed under `skip` — a clean, expected skip, not a failure. `errors` (with a matching `skipped`) counts records **rejected** — a malformed entry or an unsafe path, for example — each named in the report so one bad record never silently drops or aborts the rest.
 
 Restoring the `manifest` or `env` section applies **live and fleet-wide**: the import runs the same [mutation pipeline](/concepts/live-operations#the-mutation-pipeline) a config change does — validate, persist, reload the calling process, then broadcast on the [worker bus](/concepts/worker-bus). The import report carries the per-origin fleet report of that reload, so a worker a restore did not reach is named rather than hidden.
 
@@ -100,17 +100,15 @@ The `storage` section carries one entry per stored file: each file a principal a
 
 A restore that writes the `storage` section clears the compiled-template cache **fleet-wide** over the same bus and cycles the prefork pool once, so no worker — and no forked pool child — keeps serving a template compiled from the pre-restore content.
 
-The `jq_library` section carries the [jq library](/concepts/jq-library) as one unit: `files`, the text of every file under the `jq-library/` place — the uploaded library files and every state template's jq file — each under its key relative to the place (`files/<key>.jq`, `state-templates/<name>.jq`). The files travel together because the library is checked only as the whole set of its files. A restore writes them as one [checked library write](/concepts/jq-library#one-write-at-a-time), each file rendered as the restoring administrator: the library of every file is built and checked, and every stored state template whose jq file the archive does not name is compiled against it, before anything is written. `overwrite` writes every archived file, replacing the stored one of the same key; `skip` writes only the files the server does not hold and leaves the stored ones as they are. Neither mode deletes a file the archive lacks. The unit lands whole or not at all: a refusal — a def that breaks a library rule, a stored template the restored library breaks (named, with its program) — is one error in the section's `errors`, every archived file is counted `skipped`, and nothing is written. Once the unit is written, every worker drops its held library. The report's `details` carries `files`, with its `created`, `updated` and `skipped_existing` counts. Its archive format is **version 3**; an archive of any other version is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
+The `jq_library` section carries the [jq library](/concepts/jq-library) as one unit: `files`, the text of every file under the `jq-library/` place — the uploaded library files and every state template's jq file — each under its key relative to the place (`files/<key>.jq`, `state-templates/<name>.jq`). The files travel together because the library is checked only as the whole set of its files. A restore writes them as one [checked library write](/concepts/jq-library#one-write-at-a-time), each file rendered as the restoring administrator: the library of every file is built and checked, and every stored state template whose jq file the archive does not name is compiled against it, before anything is written. `overwrite` writes every archived file, replacing the stored one of the same key; `skip` writes only the files the server does not hold and leaves the stored ones as they are. Neither mode deletes a file the archive lacks. The unit lands whole or not at all: a refusal — a def that breaks a library rule, a stored template the restored library breaks (named, with its program) — is one error in the section's `errors`, every archived file is counted `skipped`, and nothing is written. Once the unit is written, every worker drops its held library. The report's `details` carries `files`, with its `created`, `updated` and `skipped_existing` counts. An archive of any other format version than the server's is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
 
-The `states` section carries the state templates, the state declarations, their template attachments, subject aliases and records. A template's jq file travels in `jq_library`, which restores first, and each archived template document is proved against the library that section leaves. Every kind follows the import mode: under `skip` a declaration, attachment, alias or record the server already holds is left untouched and counted `skipped_existing` in the section's `details`; under `overwrite` it is replaced. Its archive format is **version 2**; an archive of any other version is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
+The `states` section carries the state templates, the state declarations, their template attachments, subject aliases and records. A template's jq file travels in `jq_library`, which restores first, and each archived template document is proved against the library that section leaves. Every kind follows the import mode: under `skip` a declaration, attachment, alias or record the server already holds is left untouched and counted `skipped_existing` in the section's `details`; under `overwrite` it is replaced. An archive of any other format version than the server's is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
 
 ### Restore order
 
 An import replays the selected sections in their **registration order**, never in the order
-you name them: `manifest`, `env`, `storage`, `jq_library`, `access_control`, `sub_mcp`, `states`,
-`webhooks`, `conversations`, `conversation_target_config`, `schedules`,
-`connector_categories`, `connector_connections`, `connector_oauth_clients`,
-`versioned_documents`, `tool_meta`, then the sections plugins register. A section that decides
+you name them, with the sections plugins register coming last
+([`tai backup sections`](/reference/cli/backup) lists what is registered). A section that decides
 its records against state another section restores replays after it: `storage` replays before
 every section whose records name a stored template by id, which the restore checks,
 `jq_library` replays after `storage` (a library file may include a stored text) and before
@@ -153,7 +151,7 @@ carries the failure's message with zero counts and makes `ok` false. A record th
 committed before the failure stays written although the report counts none, so once the store
 is reachable import the section again — under `skip` those records count as `skipped_existing`.
 
-Three kinds of check stay at the HTTP door and do not run on a restore, because their verdict
+Some checks stay at the HTTP door and do not run on a restore, because their verdict
 depends on what the running server has registered rather than on the backup itself:
 
 - **Target existence.** A restored conversation config or route may name a target the backup

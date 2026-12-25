@@ -10,11 +10,7 @@ The runtime mounts other MCP servers and re-presents their tools as its own. You
 
 ## Declare a server in the manifest
 
-Each `mcp` entry names one server. Set exactly one transport per entry — the runtime infers the transport from whichever field you set:
-
-- `url` for a remote HTTP or SSE server (with optional `headers`),
-- `uds` for a Unix domain socket,
-- `command` (plus `args` / `env`) for a stdio server the runtime launches.
+Each `mcp` entry names one server. Set exactly one transport per entry — the runtime infers the transport from whichever field you set, such as `url` for a remote server or `command` for a stdio server the runtime launches. The entry's fields are in the [manifest contract](/reference/python-sdk/contract-manifest).
 
 ```yaml manifest.yml
 mcp:
@@ -64,7 +60,7 @@ Use `include` / `exclude` on an entry to expose only a subset of the mounted ser
     tai mcp status
     ```
 
-    The payload carries three blocks: `bound` maps each attached server's title to the tool names it serves, `failed` lists the servers a viability probe skipped — each entry carrying the server `title`, a coarse `status`, a `category` (`auth`, `unreachable` for a transport error or a start that outran the start budget, `starting` for a start still in progress when the caller stopped waiting, which binds when the start completes, `preset_store` when the preset store could not be read while the server's tools were being bound, or `error`), a redacted `message`, and the `http_status` the failure carried (`null` for a pure transport failure) — and `health` reports each server's most recent tool-dispatch outcome, keyed by title (a skipped server carries the block at its empty values).
+    `bound` maps each attached server's title to the tool names it serves, `failed` lists the servers that were skipped, each with the reason, and `health` reports each server's most recent tool-dispatch outcome, keyed by title. The [HTTP API reference](/reference/api/index) has the payload's schema, under `GET /api/mcp-status`.
 
     ```json
     {
@@ -108,7 +104,7 @@ Use `include` / `exclude` on an entry to expose only a subset of the mounted ser
     }
     ```
 
-    Each `health` entry has four fields, detailed in [the `health` block reference](#the-health-block) below.
+    How to read a `health` entry is in [the `health` block](#the-health-block) below.
   </Step>
   <Step title="List a server's tools">
     List every tool a server advertised when it was bound, before the entry's selection, with whether the entry picks it and whether it is bound.
@@ -117,9 +113,9 @@ Use `include` / `exclude` on an entry to expose only a subset of the mounted ser
     tai mcp tools example-http
     ```
 
-    The command reads `GET /api/mcp-status/{title}/advertised-tools`, a read-tier route: the answering worker answers from the listing it bound the server from, and never starts the server or connects to it. Each row gives the tool's served `name`, whether the selection picks it (`selected`), whether the live binding carries it (`bound`), and, for a picked tool that is not bound, its `unbound_reason`: `preset_conflict` when a preset owns its name, `unusable_schema` when its input schema cannot be adapted, or `pending_bind` when no bind has applied the entry's current selection yet (a bind is in progress, or the next reload binds it). A name the entry's `include` (or else `exclude`) list carries that the server no longer advertises follows as a `not advertised` row (`unadvertised` in the JSON).
+    The command reads `GET /api/mcp-status/{title}/advertised-tools`, a read-tier route: the answering worker answers from the listing it bound the server from, and never starts the server or connects to it. Each row says whether the selection picks the tool and whether the live binding carries it, and a picked tool that is not bound says why. A name the entry's `include` (or else `exclude`) list carries that the server no longer advertises follows as a `not advertised` row (`unadvertised` in the JSON).
 
-    With no listing held, the read refuses: `503` with `code` `mcp-server-starting` while the server's start is in progress, `503` with `code` `mcp-server-not-loaded` when the answering worker has not loaded the server, and `502` with the recorded cause when its last start or bind failed. An unknown title is a `404`.
+    With no listing held, the read refuses with the reason, for example `503` with `code` `mcp-server-starting` while the server's start is in progress. An unknown title is a `404`.
   </Step>
   <Step title="Replace the set at runtime">
     Write the full replacement `mcp` list to a JSON file, then apply it. This hot-reloads the section without restarting the server. `set` remains the bootstrap and restore path — use it to lay down the whole section at once.
@@ -155,16 +151,9 @@ A server that fails its viability probe is skipped, not fatal — the rest of th
 
 ### The `health` block
 
-Each `health` entry has four fields:
+A `health` entry tells when the server last completed a dispatch, what the most recent failure was, and how long the current run of failures has lasted; a success ends the run. An error message has any URL-embedded credentials redacted.
 
-| Field | Meaning |
-| --- | --- |
-| `last_success` | ISO-8601 time of the last completed dispatch, or `null` if the server has never served a call. |
-| `last_error` | The most recent failed dispatch as `{ "type", "message", "at" }`, or `null` if none since the last success. `message` has any URL-embedded credentials redacted. |
-| `consecutive_failures` | Length of the current unbroken run of failed dispatches — `0` when the last dispatch succeeded or none has run. |
-| `failing_since` | ISO-8601 time of the first error in the current failure run, or `null` when the server is not currently failing. Cleared on the next success. |
-
-`health` covers every `bound` and `failed` title. A server that has never been called carries the block at its empty values — `last_success`, `last_error`, and `failing_since` `null`, `consecutive_failures` `0`. A server that has only ever succeeded carries `last_success` with `last_error` and `failing_since` `null`. An auth-blocked dispatch records nothing: it signals credential state, not connection health, so it leaves the health block untouched. The health is this worker's own passive view — per process, so a fleet report reads each worker's dispatches separately.
+`health` covers every `bound` and `failed` title. A server that has never been called carries the block at its empty values. An auth-blocked dispatch records nothing: it signals credential state, not connection health, so it leaves the health block untouched. The health is this worker's own passive view — per process, so a fleet report reads each worker's dispatches separately.
 
 ## How a call reaches the server
 
@@ -176,7 +165,7 @@ Under a trace, each call records one tool span named `mcp-call:<tool>`, where `<
 
 ## When a mounted server's tools fail
 
-A tool call against a mounted server whose connection has dropped gets one automatic reconnect attempt. If the reconnect succeeds the call runs on the fresh session. If the server is still unavailable, the call returns a structured error whose `code` is `upstream_mcp_unavailable`, with a message that names the entry by its configured title. The raw disconnect detail never reaches that message — it is logged at the dispatch seam, not surfaced to the caller. A dispatch that fails for another reason — a transport error, a timeout, or an output-schema mismatch — returns a structured error whose `code` is `mcp_dispatch_failed`, naming the tool and the server rather than a generic `500`; the raw detail is logged and recorded on that server's `health` entry. The structured error also carries `error_kind`: `unavailable` for `upstream_mcp_unavailable`, and for `mcp_dispatch_failed` one of `timed_out`, `bad_input` (the server refused the parameters as invalid), `not_found` (the server does not know the method), `unauthorized` (the server asks the user to open a URL first), or `upstream_error` (any other failure, or an answer that breaks the tool's output schema).
+A tool call against a mounted server whose connection has dropped gets one automatic reconnect attempt. If the reconnect succeeds the call runs on the fresh session. If the server is still unavailable, the call returns a structured error whose `code` is `upstream_mcp_unavailable`, with a message that names the entry by its configured title. The raw disconnect detail never reaches that message — it is logged at the dispatch seam, not surfaced to the caller. A dispatch that fails for another reason — a transport error, a timeout, or an output-schema mismatch — returns a structured error whose `code` is `mcp_dispatch_failed`, naming the tool and the server rather than a generic `500`; the raw detail is logged and recorded on that server's `health` entry. The structured error also carries an `error_kind`, such as `unavailable` for `upstream_mcp_unavailable`.
 
 A mounted entry that carries a connection's reference but whose `url` is not the server its provider defines for that sub-service is refused before any credential is sent: the call fails with a message that names the entry and both repairs. Reconnecting the account (or, for a provider without sign-in, saving the connection's services again) rewrites the entry the connector wrote for that connection. Any other entry that carries the reference is not the connector's own, so a reconnect leaves it as it is and it keeps being refused until the reference is removed from it.
 

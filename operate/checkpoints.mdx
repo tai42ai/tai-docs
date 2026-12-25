@@ -8,12 +8,12 @@ Every run, and every turn of a tool target's conversation, that remembers anythi
 it in the **checkpoint store**: LangGraph checkpoints, one thread per conversation or run. A
 [session](/concepts/sessions) holds its own memory, a route's agent or session target's
 conversation among it.
-The store is chosen once per deployment:
-
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `LLM_PROVIDER_CHECKPOINT` | `redis` | The store: `redis`, `postgres`, `sqlite` (development), `memory` (development), or the name of a store a plugin registers (see [Register a checkpoint store](#register-a-checkpoint-store)). |
-| `LLM_PROVIDER_CHECKPOINT_CONN_STRING` | unset | Its connection string; unset uses the store's default connection: the base `REDIS_URL`, else `TAI_DEFAULT_REDIS_URL` (`redis`), or the base Postgres DSN (`postgres`). `sqlite` needs a path. With a conn string set, its retry and timeouts come from `LLM_PROVIDER_CHECKPOINT_*` (see [Connection timeouts and retries](/concepts/config-and-secrets#connection-timeouts-and-retries)). |
+The store is chosen once per deployment, by `LLM_PROVIDER_CHECKPOINT`: the name of a built-in
+store or of one a plugin registers (see [Register a checkpoint store](#register-a-checkpoint-store)).
+`LLM_PROVIDER_CHECKPOINT_CONN_STRING` points it at another connection than the store's default.
+Every value and default is in the [settings reference](/reference/settings#llmprovidersettings);
+with a conn string set, see also
+[Connection timeouts and retries](/concepts/config-and-secrets#connection-timeouts-and-retries).
 
 A run may name another provider for itself (a model call's `checkpoint_provider`); see
 [What a per-run provider means](#what-a-per-run-provider-means).
@@ -38,19 +38,17 @@ base `REDIS_URL`, and when that is unset too the shared `TAI_DEFAULT_REDIS_URL`,
 is the one that must provide the modules. See
 [Infrastructure by feature](/operate/infrastructure) for what every store needs.
 
-Only a store that survives a restart (`redis`, `postgres`, or a registered store that declares it)
+Only a store that survives a restart (a registered store declares whether it does)
 can hold a **parked** run (one waiting on an async `ask`): a paused run must be readable by
 whichever worker later resumes it.
 
 ## Retention: two horizons
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES` | `10080` (7 days) | How long a thread its owner may still continue lives after its last write. |
-| `LLM_PROVIDER_CHECKPOINT_RETENTION_FINISHED_MINUTES` | `1440` (1 day) | How long a thread its owner marked finished lives after the mark. Must not exceed the waiting value. |
-| `LLM_PROVIDER_CHECKPOINT_INLINE_COMPRESS_BYTES` | `65536` | A checkpoint value whose encoding is larger is stored compressed; `null` turns compression off. |
-| `LLM_PROVIDER_CHECKPOINT_SHARED_VALUES` | unset | Whether large values are stored once per thread. Unset: on for a store that copies channel values into every checkpoint, off for one that stores a channel once per version; `true` or `false` sets it for every store this deployment opens. |
-| `LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES` | `65536` | Where large values are stored once, a sub-value whose encoding is larger is stored once per thread and referenced. See [Large values are stored once](#large-values-are-stored-once). |
+`LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES` is how long a thread its owner may still
+continue lives after its last write; `LLM_PROVIDER_CHECKPOINT_RETENTION_FINISHED_MINUTES` is how
+long a thread its owner marked finished lives after the mark, and must not exceed the waiting
+value. Their defaults, and the settings that compress and share large values, are in the
+[settings reference](/reference/settings#llmprovidersettings).
 
 <Note>
 `LLM_PROVIDER_` is an [owned settings prefix](/concepts/config-and-secrets#owned-settings-prefixes).
@@ -138,14 +136,8 @@ Before any delete, every **live-thread filter** a consumer registered is asked w
 thread is still live; a thread one claims is **spared**: logged at WARNING, counted on
 `tai42_checkpoint_sweep_spared_total{horizon,owner}` (served on `GET /metrics`), listed in the
 result, and — for a finished thread — kept in the finished set so the next sweep checks it
-again. The filters the platform's packages and the [Babelfish](/babelfish) flows engine
-register claim:
-
-| Owner | Claims a thread that |
-| --- | --- |
-| `interactions` | backs a live async park in the interactions store. |
-| `model-call` | has a live pause of a model call in the model call's pause index. |
-| `flows-engine` | the [Babelfish](/babelfish#checkpoint-retention-and-durability) plugin's: has a pending interrupt on its latest checkpoint (a parked run of that engine). |
+again. A filter claims, for example, a thread that backs a parked run. Each names itself as the
+`owner` in the log line and the counter.
 
 A filter that fails fails the sweep. Deleting a thread removes every checkpoint and pending
 write it holds, however many. A checkpoint a run writes while the thread is being deleted is
@@ -154,17 +146,8 @@ delete already repeats until the thread is empty, and fails the sweep sooner: at
 round, counting from its second, that leaves the thread holding no fewer checkpoints and writes
 than the round before (`CheckpointDeleteError`, naming the thread and what it still holds).
 
-The result:
-
-| Field | Meaning |
-| --- | --- |
-| `provider` | The deployment's checkpoint store. |
-| `waiting_minutes`, `finished_minutes` | The platform's two retention values: the default and the ceiling of every thread's retention. |
-| `swept_count` | Threads deleted in this sweep. |
-| `finished_swept` | Threads deleted past the finished horizon. |
-| `waiting_swept` | Threads deleted past the waiting horizon. |
-| `spared` | Threads past a horizon a live-thread filter reported live. |
-| `skipped` | Why the waiting horizon was not swept (a store kept by key TTL or by its process), else `null`. |
+The result (its fields are in the [API reference](/reference/api)) lists the threads deleted past
+each horizon and the spared ones, and says in `skipped` why a waiting horizon was not swept.
 
 ### Scope: the deployment's store
 
@@ -187,7 +170,8 @@ format — or with no recorded generation — is refused at that first use with
 `CheckpointStoreFormatError` ("reset the checkpoint store before starting this version"): every
 run, query or sweep that needs it fails loudly until the store is reset. A deployment that
 uses no checkpoint store never builds a saver and never runs the check. The current generation
-is 4: a store written by an earlier version is reset before this one starts on it. Drain in-flight
+is `CHECKPOINT_STORE_FORMAT_GENERATION` in `tai42_kit/llm/checkpoint/store_format.py`: a store
+written in another one is reset before this version starts on it. Drain in-flight
 runs before the upgrade: the reset removes every open conversation's memory, every parked run and
 every other run thread the store held.
 
@@ -238,38 +222,19 @@ turns it on or off for every store it opens with `LLM_PROVIDER_CHECKPOINT_SHARED
 ## Register a checkpoint store
 
 A checkpoint store is a **registration**: a subclass of `CheckpointProvider`
-(`tai42_kit.llm.checkpoint`) that names the store, states three facts about it, and provides the
-hooks the platform applies its features through. The four built-in stores are registrations of
+(`tai42_kit.llm.checkpoint`) that names the store, states its facts, and provides the
+hooks the platform applies its features through. The built-in stores are registrations of
 the same kind; any saver written to LangGraph's `BaseCheckpointSaver` contract can be one.
 
 The name is the value of `LLM_PROVIDER_CHECKPOINT` (and of a run's own `checkpoint_provider`):
 lowercase letters, digits, `_` and `-`, starting with a letter. The facts
-(`CheckpointProviderFacts`) and what each makes the platform do:
+(`CheckpointProviderFacts`) tell the platform whether the store can hold a parked run, how its
+expired threads leave, and whether its saver copies a channel into every checkpoint, which decides
+whether large values are stored once by default.
 
-| Fact | Values | What the platform does with it |
-| --- | --- | --- |
-| `durable` | `true`, `false` | A durable store can hold a parked run. A store whose threads end with its process cannot be durable. |
-| `retention` | `native_ttl`, `sweep`, `process` | How expired threads leave: the TTL the store's own keys carry (a thread's declared waiting gets a saver of its own), the checkpoint sweep through the store's ledger, or the end of the process. |
-| `channel_storage` | `per_checkpoint`, `per_version` | How the saver stores a channel value: copied into every checkpoint, or once per version. A `per_checkpoint` store stores large values once by default; a `per_version` store does not. |
-
-What a registration provides:
-
-- `open(conn_string)`: opens the store and returns its resource — the handle the saver is built
-  on, the store's finished-thread ledger and its per-thread value store — and the function that
-  closes it. A store with no default connection raises naming the setting when `conn_string` is unset.
-- `saver(resource)`: the store's saver, as its library builds it.
-- `value_encoding(saver, compress_threshold)`: how the store encodes a value for its value store
-  and the resolver (`MsgpackValueEncoding` fits any saver that encodes values with its
-  serializer's msgpack form).
-- `recorded_generation`, `record_generation`, `holds_checkpoints`: the store-format marker and
-  whether the store holds checkpoints, for the [format check](#the-store-format).
-- `saver_with_waiting(resource, waiting_minutes)`, required when `retention` is `native_ttl`: a
-  saver and a value store whose writes carry that waiting as their key TTL.
-- Optionally `serializer(saver, compress_threshold)`, the serializer and codec the platform
-  installs on the saver, and `prepare_checkpoint` / `prepare_writes`, a write preparation that
-  knows the store's own saver (the default follows `channel_storage`). The codec writes every
-  value the saver stores, a value the platform encodes ahead of the saver included, and reads
-  each one back.
+The hooks open the store, build its saver, encode its values and keep its format marker. Each
+hook, its signature and when it is required is in the
+[checkpoint stores reference](/reference/python-sdk/kit-checkpoint).
 
 What the platform does for every store alike: the serialization guard on the saver, large values
 stored once per thread with every read resolving them, the format check at first use, the
@@ -292,9 +257,6 @@ class AcmeCheckpointStore(CheckpointProvider):
     ...  # the hooks above
 ```
 
-The seam's names, their signatures and their docstrings are in the
-[checkpoint stores reference](/reference/python-sdk/kit-checkpoint).
-
 Every mistake is refused loudly: a store name no module registered fails the store's first use,
 naming the registered stores; registering another class under a name already held, a malformed
 name, facts outside their values, a durable store whose threads end with its process, a
@@ -303,13 +265,10 @@ naming it. Registering the same class again (a module re-imported by a reload) c
 
 ## What the Redis store keeps
 
-JSON has no form for most Python values a run's state holds, so the Redis codec stores each
-such value in a typed envelope and reads it back as the same type: `datetime`, `date`, `time`,
-`timedelta`, `timezone` (a `datetime.timezone`, or the fixed offset pydantic attaches to a value it
-parses from text, bare or on a value), `zoneinfo.ZoneInfo`, `Decimal`, `UUID`, tuples, sets and frozensets,
-dictionaries with non-string keys, bytes nested inside a value, enum members, pydantic models
-and dataclasses (their classes importable by module path), the LangChain objects LangChain's
-own loader revives (its messages, documents and prompts) and LangGraph's own types. A value of
+JSON has no form for most Python values a run's state holds, so the Redis codec
+(`tai42_kit/llm/checkpoint/codec.py`) stores each such value it knows — a `datetime`, a tuple, a
+pydantic model, a LangChain message — in a typed envelope and reads it back as the same type. A
+class it revives must be importable by module path. A value of
 any other type is refused at write, naming its path: so is a `NaN` or infinite float, which
 JSON cannot hold, and a LangChain object its loader will not revive, such as a subclass of a
 message class. A stored envelope that cannot be read back fails the read.

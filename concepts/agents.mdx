@@ -20,35 +20,21 @@ engine may call a model call as it calls any platform tool.
 The model call is one operation of the platform, reachable two ways that are one call path:
 
 - its route, `POST /api/model-call`;
-- its tool, `model_call`, which any run may call as it calls every platform tool — a flow, a
-  schedule, a hook, a conversation route, a session's engine, or a person on the Tools page.
+- its tool, `model_call`, which any run may call as it calls every platform tool.
 
-Its one-line description, the text every listing of it shows: "Call a model with a prompt,
-optional tools, an optional answer schema and an optional thread it remembers; returns the
-answer." From the command line it is [`tai model call`](/reference/cli/model); the walk is
+From the command line it is [`tai model call`](/reference/cli/model); the walk is
 [Call a model](/guides/call-a-model).
 
 ### What a call takes
 
-| Field | What it says |
-| --- | --- |
-| `input` | `{text, attachments, unseen}`: the words given to the model (inline, or a stored template with its render kwargs), the images and documents it reads, and the lines of the conversation it has not seen. At least one of `text` and `attachments`. |
-| `instructions` | The system prompt: inline, or a stored template with its render kwargs. |
-| `tools` | The model's reach: tool names or trailing-`*` patterns, or `"all-readable"`. Absent, the model has no tools. |
-| `presets` | Base tools bound to fixed kwargs, each offered to the model as a tool of its own name. |
-| `response_format` | A JSON Schema with a top-level `title`, or a stored schema. Absent, the answer is free text. |
-| `llm_provider`, `llm_kwargs` | The model's provider, and settings merged over the deployment's `LLM_*` settings. |
-| `max_steps` | This call's step bound. Absent, `TAI_MODEL_CALL_DEFAULT_MAX_STEPS`. |
-| `thread`, `checkpoint`, `checkpoint_provider` | The conversation the call continues, the point of it to continue from, and the store it lives on ([below](#the-thread)). |
-| `system_content_kwargs`, `user_content_kwargs` | Keys merged onto the system message's and the input's text block, a provider's cache mark among them ([below](#system-prompt-caching)). |
-| `subject` | The route's field, not the tool's: the [subject](/concepts/states#the-subject) the end of a paused run waits on as an outcome when nobody waits for it ([below](#a-pause)). |
+A call carries the input the model reads, and may name its instructions, its tools, an answer
+schema, a provider and its settings, a step bound, and a [thread](#the-thread) to continue. The
+fields are the body of `POST /api/model-call` in the
+[HTTP API reference](/reference/api/index); the command's options are
+[`tai model call`](/reference/cli/model)'s.
 
-An attachment takes one of four forms: a media id from `POST /api/media`, or the served
-reference of one; a stored file, `{file: <resource_id>}`; or an image by its URL,
-`{url: <an http or https URL, or an image's data: URI>}`, which the model's provider fetches.
-Every field is checked before anything is written or run, so the route and the tool refuse alike:
-an empty input, a media that is unknown, expired or not yours, an unknown tool, two tools of one
-name, a schema with no `title`, a field that needs a `thread` given without one.
+An image attached by its URL is fetched by the model's provider, not by the platform. Every
+field is checked before anything is written or run, so the route and the tool refuse alike.
 
 The model's reach is `tools` intersected with what the caller may call, computed once at the
 call's start; every tool call the model then makes runs under the caller's identity, checked
@@ -60,20 +46,13 @@ when the model answers with no tool call, at its step bound, on an error, or on 
 With a `response_format`, the call picks how the model answers in that shape once, before any
 request:
 
-- **the provider's native grammar**, where the model declares native structured output, its
-  provider is one the platform binds natively (Anthropic, OpenAI, xAI, Google), and the schema
-  fits that provider's grammar;
+- **the provider's native grammar**, where the model declares native structured output, the
+  platform binds its provider natively, and the schema fits that provider's grammar;
 - else **a forced tool call** over the schema, where the model allows forced tool choice;
-- else the call is refused before any request: `400 model '<model>' (provider '<provider>')
-  cannot produce the requested structured output: <why>`.
+- else the call is refused before any request, with the reason.
 
-For Anthropic a schema fits unless it holds one of: a recursive `$ref`; `allOf` beside a `$ref`
-in one node; a numeric constraint (`minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`,
-`multipleOf`); a string `minLength`, `maxLength` or `pattern`; an array constraint (`maxItems`,
-`uniqueItems`, `contains`, `minContains`, `maxContains`, or a `minItems` above 1); an object or
-an array as an `enum` member; an object whose `additionalProperties` is not `false`; more than 16
-parameters using `anyOf` or a type array; more than 24 optional parameters. A schema outside it
-takes the tool path.
+Which providers are bound natively, and what each one's grammar holds, is
+`tai42_kit/llm/models.py`.
 
 Every answer that ends the loop is checked against the schema. A structured answer that does not
 parse or does not validate, and a final answer with none, goes back to the model with the reason
@@ -90,11 +69,9 @@ variable in the host's environment goes to it. On Ollama, credentials in the add
 (`http://user:pass@host`) or an `authorization` header in its client options are the call's key,
 and no stand-in is sent; every other provider sends the stand-in beside the address's credentials. A call's
 channel is every setting that decides which server receives the request or by which path it
-travels: its address (`base_url`), a proxy (`openai_proxy`, `anthropic_proxy`), an HTTP client
-or transport of its own (`http_client` and `http_async_client` for OpenAI and xAI, `client` and
-`async_client` for Mistral), and the HTTP client's options (`client_args` for Google;
-`client_kwargs`, `sync_client_kwargs` and `async_client_kwargs` for Ollama), each under its own
-name or the provider's alias for it. A channel setting or the key given inside `model_kwargs` is
+travels: its address, a proxy, an HTTP client or transport of its own, and that client's options,
+each under its own name or the provider's alias for it. The names each provider takes are in
+`tai42_kit/llm/models.py`. A channel setting or the key given inside `model_kwargs` is
 refused. A google call that sets its own channel is refused in Vertex mode. Where the deployment's key
 belongs to a gateway, set `LLM_BASE_URL`.
 
@@ -116,26 +93,11 @@ cost. The tool returns `answer` alone. Each call is one row
 of the runs index, kind `model-call`, with the tools the model called, their results and the
 figures.
 
-Arguments the call does not take are a `400` that names every one refused, joined by `; `: a field
-it does not know by its place, as `unknown field input.text.colour`.
+Arguments the call does not take are a `400` that names every one refused.
 
 A call that ends with neither an answer nor a pause is refused, never handed back as a value to
-inspect:
-
-| Refusal | When |
-| --- | --- |
-| `422 the model call reached its step bound (<n>) without an answer` | the step bound is reached |
-| `422 the model produced no output matching response_format after <n> attempts` | the re-prompts for a structured answer are spent (`LLM_LOOP_STRUCTURED_OUTPUT_RETRIES`) |
-| `502 the model refused the request: <the provider's text>` | the provider's own error |
-| `502 the model's response carried no usage figures` | a model response without its usage figures |
-| `504`, the budget's text | a synchronous call still running when `TAI_TURN_TIMEOUT_SECONDS` cuts it, 3 seconds before the budget ends (at half of a budget under 6 seconds) |
-| `409 thread <thread> is still busy after <n> seconds: <state>` | a call on a [thread](#the-thread) whose running call, or whose [paused run](#a-pause) being resumed, did not end within the redelivery horizon |
-| `409 thread <thread> is the thread of the call this one runs inside: give it another thread, or none` | a tool of a call that calls the model on that call's own thread |
-| `409 thread <thread> holds a paused call of this run: give it another thread, or none` | a call on a thread where a call of the same run stands [paused](#a-pause) |
-| `409 thread <thread> is the thread of the call this delete runs inside: delete it once that call has ended` | a tool of a call that [deletes or erases](/concepts/client-conversations#conversation-lifetime) that call's own thread |
-| `501 thread <thread> needs the model call's Redis on a deployment with more than one worker: set TAI_MODEL_CALL_REDIS_URL or TAI_DEFAULT_REDIS_URL` | a `thread` where several workers, or an execution backend, have no shared Redis for it |
-| `503 the model call lost its hold on thread <thread> while running (its lease expired or another worker took it); what it wrote stands in the thread` | the worker could not keep its hold on the thread |
-| `422 tool <tool> answered audio, which the model call does not pass to the model` | a tool of the loop answered with audio |
+inspect. Each such end is a typed refusal with its status and its text, declared in
+`tai42_skeleton/operations/model_call/errors.py`.
 
 On the tool each is the tool error of the same words. A tool's own failure inside the loop is not
 the call's: the model reads it as the tool's error and goes on.
@@ -143,14 +105,10 @@ the call's: the model reads it as the tool's error and goes on.
 ### The stream
 
 With `Accept: text/event-stream` the same route streams the run's events as they happen, each
-frame `event: <name>` and `data: <json>`: `reasoning.delta {text}`, `message.delta {text}`,
-`tool.call {call_id, name, arguments}`, `tool.result {call_id, name, ok, result | error}`,
-`message.final {text, structured?}` and `usage {input_tokens, output_tokens, cost_usd}`, the
-answer's `usage` with its `null` cost. One
-frame ends the stream: `result`, the JSON form's object, or `error {code, message}`, its code one
-of `step_bound`, `structured_output_missing`, `provider_error`, `usage_missing`, `timeout`,
-`unsupported_tool_result` or `engine_error`. A refusal of the input is its HTTP status, before
-any frame.
+frame `event: <name>` and `data: <json>`: the text and the reasoning as they are written, each
+tool call and its result, and the figures. One frame ends the stream: `result`, the JSON form's
+object, or `error {code, message}`, its code the one the refusal declares. A refusal of the input
+is its HTTP status, before any frame.
 
 With a `response_format`, a model step reaches the stream whole when it ends, and the structured
 answer's own tool call is never a frame. A client that leaves the stream before its last frame
@@ -277,17 +235,12 @@ provider's per-request breakpoint cap.
 
 ### Settings
 
-| Setting (default) | What it sets |
-| --- | --- |
-| `TAI_MODEL_CALL_DEFAULT_MAX_STEPS` (`50`) | The step bound a call takes when it sets no `max_steps`. |
-| `TAI_MODEL_CALL_REDIS_URL`, `TAI_MODEL_CALL_REDIS_MAX_CONNECTIONS` (`10`) | The Redis of the pause index and of the hold on a thread; unset, `TAI_DEFAULT_REDIS_URL`. With neither URL a run cannot pause, and a thread on a deployment with more than one worker is refused. |
-| `TAI_MODEL_CALL_THREAD_LEASE_SECONDS` (`60`) | How long a worker's hold on a thread lasts without a refresh. |
-| `TAI_MODEL_CALL_THREAD_LEASE_REFRESH_SECONDS` (`20`) | How often a worker refreshes its hold on a thread. |
-| `TAI_MODEL_CALL_CHAINED_PARK_HORIZON_CAP_HOURS` (`168`) | The longest a model call waits paused on a nested run's answer. |
-| `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES` (`3`) | How many times a non-conforming answer is re-prompted. |
-| `LLM_LOOP_SYSTEM_PROMPT_CACHE_DEFAULT` (`true`) | Whether a system prompt with no mark of the caller's gets the provider's default cache mark. |
-
-A thread's store and its life are the `LLM_PROVIDER_CHECKPOINT*` settings. Every setting is on the [settings reference](/reference/settings).
+The call's own settings are [ModelCallSettings](/reference/settings#modelcallsettings), the loop's
+are [LLMLoopSettings](/reference/settings#llmloopsettings), and the Redis of the pause index and of
+the hold on a thread is [ModelCallRedisSettings](/reference/settings#modelcallredissettings). With
+no Redis a run cannot pause, and a thread on a deployment with more than one worker is refused.
+A thread's store and its life are the `LLM_PROVIDER_CHECKPOINT*` settings of
+[LLMProviderSettings](/reference/settings#llmprovidersettings).
 
 ## An agent in a session
 
@@ -345,17 +298,14 @@ Switching a kind on or off is an administrator's act, like the manifest.
 ### Listing the installed kinds
 
 `tai agents kinds` (`GET /api/agent-kinds`) lists every installed kind — the kinds that are on —
-with its description, its capabilities (whether its engine reads images, answers a structured
-value, or runs a template's own image), the schema a template's `kind_settings` validate
-against, its skills directory and its sign-in connector. A template of a kind that is off is
+with what its engine can do and what a template of it may set. A template of a kind that is off is
 refused.
 
 ### The shipped kind
 
-The [agents plugin](/plugins/tai42/agents) ships one kind,
-[`claude_code`](/plugins/tai42/agents#claude-code): "Run Claude Code inside a session: the
-real claude binary over the Agent SDK, with the platform's tools, your skills, commands and
-subagents." [Use the ready-made agents](/guides/use-the-ready-made-agents) is its walk, and
+The [agents plugin](/plugins/tai42/agents) ships
+[`claude_code`](/plugins/tai42/agents#claude-code): Claude Code run inside a session.
+[Use the ready-made agents](/guides/use-the-ready-made-agents) is its walk, and
 [Author an agent](/guides/author-an-agent#build-an-agent-kind) builds a kind of your own.
 
 ## See also

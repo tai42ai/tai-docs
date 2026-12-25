@@ -21,7 +21,7 @@ be ordered and answered inside a live conversation.
 A hook names the topic to listen on and the target to fire. Register it from a `HookRegister` JSON body: `target_kind` and `target_name` name what each fire reaches — a `tool` gets a run, a `session` or an `agent` gets an input (see [a session or an agent target](/concepts/hooks#a-session-or-an-agent-target)). Add a `condition` (a jq expression over the delivery) to fire the tool only on matching deliveries.
 
 ```bash
-tai hooks register --params '{"name":"deploy-notify","topic":"github","target_kind":"tool","target_name":"notify"}'
+tai hooks register --params '{"name":"deploy-notify","topic":"github","target_kind":"tool","target_name":"notify"}' --runs-as svc
 ```
 
 The `name` and `topic` must each be a single URL-safe path segment —
@@ -73,16 +73,16 @@ A **trigger link** is a minted, public URL — `GET /trigger/<token>` — that r
 
 Trigger links belong to the hooks surface: any role granted hooks `write` mints and revokes them; hooks `read` lists them.
 
-A fire runs the topic's hooks as the link's execution key. If that key is revoked, a
-fire is still answered `200`, and its hook run is held as failed with `unauthorized`
-(see [When a hook run fails](#when-a-hook-run-fails)).
+A link has an execution key of its own, bound at each fire. Once that key is revoked, a fire is
+refused with a `503`. A key revoked after the fire was accepted fails the hook run instead (see
+[When a hook run fails](#when-a-hook-run-fails)).
 
 ### Mint a link and fire it
 
 Mint a timed link for a topic. Exactly one of `--ttl SECONDS` or `--permanent` is required — expiry is an explicit choice, with no default:
 
 ```bash
-tai hooks create-trigger-link events --ttl 3600
+tai hooks create-trigger-link events --runs-as svc --ttl 3600
 ```
 
 The command prints the absolute URL and the expiry. Present that URL as a QR; a scan is a bare `GET`, so a scan fires the topic:
@@ -96,13 +96,13 @@ Every miss answers the *same* `404` — an unknown, expired, or revoked token, o
 Mint a link that never expires with `--permanent`, and name it so you can revoke it later:
 
 ```bash
-tai hooks create-trigger-link events --permanent --name daily-digest
+tai hooks create-trigger-link events --runs-as svc --permanent --name daily-digest
 ```
 
-Carry per-link tool arguments with `--params` (a JSON object). They are merged into every hook the link fires, so one hook can back many QRs, each with different inputs:
+Carry per-link tool arguments with `--params` (a JSON object). They are merged into the arguments of each tool-targeted hook the link fires, so one hook can back many QRs, each with different inputs:
 
 ```bash
-tai hooks create-trigger-link events --ttl 3600 --params '{"flow_graph_kwargs": {"region": "eu"}}'
+tai hooks create-trigger-link events --runs-as svc --ttl 3600 --params '{"flow_graph_kwargs": {"region": "eu"}}'
 ```
 
 A value nested about 200 levels deep or more cannot be stored and is refused with a `400` that says so.
@@ -128,7 +128,7 @@ target](/concepts/hooks#a-session-or-an-agent-target)'s is.
 A scan's query string reaches the tool **only** when the hook opts in with a `start_expr` that maps it. Register a hook whose `start_expr` lifts `?name=` into the tool input:
 
 ```bash
-tai hooks register --params '{"name":"greet","topic":"events","target_kind":"tool","target_name":"notify","start_expr":{"content":"{who: .name}"}}'
+tai hooks register --params '{"name":"greet","topic":"events","target_kind":"tool","target_name":"notify","start_expr":{"content":"{who: .name}"}}' --runs-as svc
 ```
 
 Now `GET /trigger/<token>?name=Ada` fires `notify` with `{"who":"Ada"}` — unless the link's `--params` or the hook's static `tool_kwargs` also set `who`, which win over the scanned value.
@@ -150,26 +150,26 @@ Now `GET /trigger/<token>?name=Ada` fires `notify` with `{"who":"Ada"}` — unle
 </Warning>
 
 <Warning>
-**Link params reach every hook on the topic.** The `--params` fan out per event to *all* hooks bound to the topic, including hooks registered later by anyone holding hooks `write`. If a link carries sensitive params, mind who holds hooks `write` on that topic.
+**Link params reach every tool-targeted hook on the topic.** The `--params` fan out per event to *all* such hooks bound to the topic, including hooks registered later by anyone holding hooks `write`. If a link carries sensitive params, mind who holds hooks `write` on that topic.
 </Warning>
 
 ### Rate limits and merge behavior
 
-The public `/trigger/<token>` door is **rate-limited** from the start — a public door must not ship without flood control. It is the `trigger` family, held at 60 requests a minute and 10 in any 10 seconds; over the limit answers `429`. [Flood control on public doors](/concepts/access-control#flood-control-on-public-doors) covers the budgets and how to tune them.
+The public `/trigger/<token>` door is **rate-limited** from the start — a public door must not ship without flood control. It is the `trigger` family; over its budget the door answers `429`. [Flood control on public doors](/concepts/access-control#flood-control-on-public-doors) covers the budgets and how to tune them.
 
-The bucket is **per client address**. Two facts follow for a shared wall QR:
+The bucket is **per client address**. For a shared wall QR this means:
 
-- A crowd behind one NAT shares a single budget — the 11th scan in 10 seconds from behind that NAT gets a `429`.
+- A crowd behind one NAT shares a single budget.
 - Behind a reverse proxy with no proxy trust declared (the default), *every* scanner collapses into the proxy's single peer-address bucket. For crowd-scale deployments declare the proxy — `TAI_RATE_LIMIT_TRUSTED_PROXIES` (addresses or CIDR blocks) or `TAI_RATE_LIMIT_TRUSTED_HOPS` (a hop count) — and raise the `trigger` family's budget.
 
-Two more behaviors to know:
+Also know:
 
-- **Params merge as a shallow, whole-value replace.** A link's `flow_graph_kwargs` replaces the hook's *entire* `flow_graph_kwargs` value — there is no deep merge of nested keys.
+- **Params merge as a shallow, whole-value replace.** There is no deep merge of nested keys.
 - **Revocation survives a backup restore.** A revoked link stays dead even after its record is restored from a backup, so restoring an old backup cannot re-arm a link you already revoked.
 
 ### Manage links in the Studio
 
-The Studio's hooks page carries a trigger-links section: a table of live links (name, topic, expiry, a params indicator, and the token's hash prefix) each with a revoke-confirm, plus a **Create trigger link** button. The create flow takes a topic, an optional name, an expiry (permanent, 1 hour, 1 day, 7 days, or custom seconds), and an optional params JSON. On success a dialog renders the **QR code** with a copy field for the URL and a shown-once caption — revoke and re-create to get a new code.
+The Studio's hooks page lists the live links, each with a revoke, and mints one with **Create trigger link**; see [Hooks and trigger links](/studio/hooks). On success a dialog renders the **QR code** with a copy field for the URL, shown once — revoke and re-create to get a new code.
 
 <Frame caption="Creating a trigger link on the Studio hooks page — the QR is shown once.">
   <img className="block dark:hidden" src="/images/studio/hooks-trigger-link-light.png" alt="The Studio hooks page create-trigger-link dialog showing the generated QR code." />
@@ -193,13 +193,9 @@ tai hooks runs retry <id>
 tai hooks runs discard <id> --yes
 ```
 
-The `acted` column says whether and how the hook had already acted:
-
-| `acted` | What a retry does |
-|---|---|
-| `start` | replays the tool's start, with the same input and the same idempotency key |
-| `""` or `cancel` | runs the hook again |
-| `resume` or `take` | nothing: the run can only be discarded |
+The `acted` column says whether and how the hook had already acted, which decides what a retry
+does: a run that had started its tool replays that start, and one that had committed a resume
+or a take can only be discarded.
 
 A failed run that still shows a `claim_intent` was stopped in the middle of a claim on
 an entry that was resolved by then. Its `last_error` says the platform cannot tell who

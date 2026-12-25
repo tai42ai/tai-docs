@@ -16,7 +16,7 @@ Pause a run to ask a person a question and block until they answer.
 An interaction suspends the caller mid-run, records the question, and wakes the
 caller with the answer. The `ask` tool is the core capability; `ask_external`
 extends it to human actions that happen on an outside surface. This guide enables
-the feature, asks in each answer format, answers from the CLI, and wires an
+the feature, asks a question, answers from the CLI, and wires an
 external callback end to end. For the model behind it, see
 [Interactions](/concepts/interactions).
 
@@ -34,19 +34,10 @@ An agent or tool that has `ask` in scope can now pause and ask.
 `ask(question, answer_format=...)` is called from inside a tool run, a model call's tool calls and an
 agent session's through the MCP edge included.
 It records the question, blocks the caller, and returns an `AskAnswer` once a
-person responds (or raises on timeout): `answer` is the typed answer below, beside
+person responds (or raises on timeout): `answer` is the typed answer, beside
 `reply_to` and `params` (see [Block or park](#block-or-park-sync-and-async)). One question declares one **answer
-format**:
-
-| `answer_format` | The human provides | Answer type | Extra fields |
-|---|---|---|---|
-| `text` | free text | `str` | — |
-| `confirm` | a yes/no acknowledgement | `bool` | — |
-| `select` | one of a fixed list | `str` | `options` (required) |
-| `form` | a typed object | `dict` | `schema` (required) |
-| `external` | an action on an outside surface | callback payload | `link` (required) |
-
-The first four are answered on the authenticated **in-client** surface. Example
+format**, a member of `AnswerFormat` in `tai42_contract/interactions/models/formats.py`;
+[Answer formats](/concepts/interactions#answer-formats) explains them. Example
 `ask` calls (the tool input a caller passes):
 
 ```json
@@ -142,10 +133,10 @@ execution identity bound in scope; raised without one it fails loudly rather tha
 silently blocking.
 
 An async park also requires the run to sit on a **durable, cross-worker
-checkpointer** — `redis` or `postgres`. The parked run's continuation may resume on
+checkpointer** ([the built-in stores](/operate/checkpoints#the-built-in-stores) says which
+qualify). The parked run's continuation may resume on
 a different worker than the one that parked it, so its checkpoint must live in
-shared storage; an in-memory, sqlite, or checkpointing-disabled configuration
-cannot survive that hop, and a park attempted on one raises loudly rather than
+shared storage; a park attempted on any other configuration raises loudly rather than
 leaving a run nothing could resume.
 
 ### Park several at once
@@ -167,7 +158,7 @@ pauses whole and goes on from where it stood when the answer or expiry comes, on
 worker. A `mode="sync"` ask waits inside the call instead.
 
 A model call can pause only where its thread's checkpoint store survives a restart
-(`redis` or `postgres`) and its **pause index** has a Redis: configure it with
+and its **pause index** has a Redis: configure it with
 `TAI_MODEL_CALL_REDIS_URL` (or fall back to the shared `TAI_DEFAULT_REDIS_URL`). With
 neither, an async ask is refused with
 `async ask requires a resuming driver (no resume_continuation_tool is bound)` — an error
@@ -206,16 +197,14 @@ caller](/concepts/asking-the-caller) for the door contract that resolves it.
 `expiry_at` is the ask's own deadline. It is independent of the **checkpoint
 retention** — the horizon the paused run's checkpointer keeps a thread before
 reclaiming it: `LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES` after the thread's
-last write (7 days by default) on both durable providers, `redis` and `postgres`
-(see [Checkpoints and retention](/operate/checkpoints)).
+last write (see [Checkpoints and retention](/operate/checkpoints)).
 Choose an `expiry_at` inside that window: a park
 whose deadline lies beyond the retention horizon could lose its checkpoint
 before the answer or expiry arrives, and the run refuses it loudly when it suspends
 rather than parking a run its own storage would later strand. A
 [model call](/concepts/agents) asks for one more margin: the platform may still deliver an
-answer or expiry up to `INTERACTIONS_IDLE_TTL_SECONDS` (1 day by default) after the deadline,
-so an ask that pauses a model call must leave that much of the retention free (with the
-defaults, within 6 days); past it, the call ends failed. An ask with no
+answer or expiry up to `INTERACTIONS_IDLE_TTL_SECONDS` after the deadline,
+so an ask that pauses a model call must leave that much of the retention free; past it, the call ends failed. An ask with no
 `expiry_at` at all is rejected too — a deadline that cannot be proven durable is
 never parked.
 
@@ -251,10 +240,9 @@ answer = await ask(
 )
 ```
 
-Each item is a `{kind, url, caption?}` object — an `image` (an absolute `https`
-URL or a `data:image/*` URI), a `document`, `video` or `audio` file, or a `link` (an
-absolute `http(s)` URL) — validated against the contract before the question is
-stored:
+Each item is a `MediaItem`, validated against the contract before the question is
+stored; [Media on a question](/concepts/interactions#media-on-a-question) sets out its kinds
+and fields:
 
 <AskWithMedia />
 
@@ -340,9 +328,8 @@ authenticates the signed callback:
 
 The `verifier` is **author-bound extension config** — it is closed over at build
 time and is never an LLM-facing parameter, so a calling agent can neither drop nor
-forge the callback authentication. The wrapped tool keeps its own inputs; the
-extension injects `question` / `answer_schema` / `timeout` and hides
-`callback_url` (the platform supplies it).
+forge the callback authentication. The wrapped tool keeps its own inputs,
+except `callback_url`, which the platform supplies.
 
 At run time, calling the composed tool:
 
@@ -486,13 +473,6 @@ Beyond the manifest, the deployment needs:
   one.
 - **A configured versioned-document store.** Without it no preset can be created
   at all — the binding itself cannot exist.
-- **A PUBLIC route row** for `/universal_webhook/*` on an access-control-enabled
-  deployment. That door is unauthenticated by nature (the external system carries
-  no API key) and is a non-`/api` path the gate's declared-public tier does not
-  reach, so it needs the row. An unconfigured route 403s, and a 403 is on the
-  bridge's fail-fast list — i.e. confirmed-but-unanswered. The
-  `/api/interactions/callback/*` door needs no row: it registers `authed=False`, so
-  the gate publics it straight from its declaration.
 
 ### Bind, register, bake — in this order
 
@@ -552,8 +532,8 @@ on the wrong type and floods the only failure surface this design has.
 The hook fires under the identity of its `runs_as` key. That key is identity
 and liveness only — for a capability tool the authorization layer never runs a
 per-tool check — so bind a key the operator owns and control the surface by
-restricting who may WRITE hooks. Binding a key is mandatory: a hook with none is
-refused before it fires.
+restricting who may WRITE hooks. With access control on, binding a key is
+mandatory: a hook with none is refused.
 
 ### The channel constraint
 
@@ -641,29 +621,23 @@ is in reach of whatever lets its holder **choose a tool or an agent to run, or c
 tools another run may call**. That one test decides which features to restrict (rule 1) and
 which tools to keep from an agent (rule 3).
 
-Judge `write` on every feature by it, a plugin's included. The platform's own features that
-pass it:
-
-- **Choose what runs**: `tool-runs`, `schedules`, `hooks`, `sessions`, `conversations`.
-- **Choose what another run may call**: `presets`, `agents`, `sub-mcp`, and `manifest` and
-  `extensions`, which add to the registered tools the MCP transport serves.
+Judge `write` on every feature by it, a plugin's included. `schedules`, for example, chooses
+what runs, and `presets` chooses what another run may call.
+[Doors](/concepts/doors) lists what a request at each door may start.
 
 A definition that names a stored file for one of its programs — a hook, a schedule, a route or
 a preset — hands the choice to that file's owner, who changes it with `write` on `storage` or
 `templates` alone. Keep the whole program inline, or name only files you own.
 
-Two things sit outside the role levels:
-
-- **The MCP transports and the sub-MCP mounts** run the tools they serve. No role level opens
-  or closes them: a key's scopes and its policy condition do.
-- **An administrator alone** runs a tool synchronously (`POST /api/run-tool`), sets the
-  environment, imports a backup (which restores presets, agent templates, hooks, schedules,
-  routes and sub-MCP mounts) and replaces the whole manifest.
+The MCP transports and the sub-MCP mounts sit outside the role levels. They run the tools they
+serve, and no role level opens or closes them: a key's scopes and its policy condition do. Some
+routes no role level opens at all, the synchronous tool run (`POST /api/run-tool`) among them;
+see [admin-only mutations](/concepts/access-control#admin-only-mutations).
 
 The hard requirements, stated to what actually enforces them:
 
 1. **Restrict `write`** on any deployment carrying a confirmations topic — on every
-   feature named above (`hooks` is rule 2). Restrict the MCP transports and the sub-MCP
+   feature that passes the test above (`hooks` is rule 2). Restrict the MCP transports and the sub-MCP
    mounts by the key's scopes and its policy condition.
    ANY holder of `write` can `POST /api/tool-runs` with a crafted `event` and forge
    an answer for any ticket they know — no external access, no signing secret, no
@@ -672,7 +646,7 @@ The hard requirements, stated to what actually enforces them:
 2. **Restrict `hooks` write** — a separate, equally hard requirement. Hook register
    is an UPSERT by name and `POST /api/hooks` is plain `write`, so a `hooks`-write
    holder can register a hook on a topic they name themselves — which has no
-   verifier bound and so an unauthenticated ingress — set `tool="confirm_action"`,
+   verifier bound and so an unauthenticated ingress — set `target_name="confirm_action"`,
    bake the forged event into the hook's own `tool_kwargs` (author kwargs merge
    strongest), bind their OWN execution key, and fire it with one anonymous POST.
    The same upsert-by-name also lets them rewrite the real bridge hook's `start_expr` in
@@ -688,7 +662,7 @@ The hard requirements, stated to what actually enforces them:
      selects. List them by name, in `TAI_AGENTS_DEFAULT_TOOLS` as well: a pattern
      (`confirm*`) or `all-readable` selects these names too. The list does not bound what a
      listed tool does, so leave out every tool that passes the test above. Two kinds do:
-     the platform's own tools that write to a feature named above (`create_agent`,
+     the platform's own tools that write to such a feature (`create_agent`,
      `open_session`, `session_input` and the like), and a tool with a parameter that takes a
      tool's name (`next_tool_name` on a `<tool>_chain` branch, `tools` on
      `model_call`, `reaction_tool` on `ask`; `tai tools schema <name>` shows the parameters).
@@ -718,8 +692,7 @@ jittered); a `Retry-After` on a 429 is honoured in full up to a 90-second ceilin
 because the callback door's [flood
 limiter](/concepts/access-control#flood-control-on-public-doors) is a fixed-window
 counter whose `Retry-After` is the seconds left in that window. **400, 401, 403 and
-404 fail fast** — a schema mismatch, a wrong secret, a refused caller (an unpinned
-access-control route answers exactly this) and an expired ticket are verdicts no
+404 fail fast** — a schema mismatch, a wrong secret, a refused caller and an expired ticket are verdicts no
 retry changes. Exhaustion raises.
 
 **Read the reconcile run summary as five disjoint outcomes:**
@@ -736,8 +709,7 @@ retry changes. Exhaustion raises.
   confirmation's reference) is the usual cause.
 - **`failed`** is everything that is not a verdict on one confirmation — transport
   failures, 5xx exhaustion, and the two refusals that read per-confirmation but are
-  really deployment-wide breakage arriving one at a time: a **403** (no PUBLIC route
-  row) and an **SSRF-pin refusal** (`TAI_PUBLIC_BASE_URL` disagreeing with
+  really deployment-wide breakage arriving one at a time: a **403** and an **SSRF-pin refusal** (`TAI_PUBLIC_BASE_URL` disagreeing with
   every callback URL). All of `failed` is collected and raised at the END of the
   run.
 
@@ -817,8 +789,7 @@ it is installed.
 ## Deliver to a channel instead
 
 Passing `channel="<name>"` to `ask` hands delivery to a registered
-channel plugin — Telegram, Slack, SMS/WhatsApp — instead
-of the default inbox: the question mints a public callback ticket exactly like an
+[channel plugin](/plugins) instead of the default inbox: the question mints a public callback ticket exactly like an
 `external` ask, the plugin pushes it to the person, and the reply returns through
 the same callback door. An optional `recipient` names the per-call address; an
 unknown channel name or a delivery failure raises loudly before the run would wait
@@ -826,23 +797,15 @@ on an answer that can never arrive.
 
 A `form` ask rides a channel only when that channel advertises
 `supports_form_delivery`; a form sent to a channel without the flag raises loudly,
-naming the channel, before anything leaves the run. Among the bundled channels:
-
-- **web** renders a schema-driven form widget inline in the chat;
-- **Slack** posts a message whose button opens a Block Kit modal;
-- **WhatsApp** sends the form as an in-chat WhatsApp Flow;
-- **Telegram** offers a button that opens the schema-rendered callback form page as
-  an in-chat webview;
-- **Twilio** (SMS and WhatsApp-via-Twilio) advertises no form support, so a form ask to it is refused.
+naming the channel, before anything leaves the run.
+[Form capabilities per channel](/concepts/interactions#form-capabilities-per-channel) sets out
+what each channel draws.
 
 The callback form page the GET callback door renders from the question's schema is
-the generic surface behind those native renderings.
+the generic form surface.
 
 A channel form's `schema` must fall in the renderable
-[channel-deliverable subset](/concepts/interactions#delivering-to-a-channel) —
-scalar properties or an array of strings, optionally carrying
-[date constraints](/concepts/interactions#date-constraints) and
-[`visibleWhen`](/concepts/interactions#conditional-fields) — validated when the
+[channel-deliverable subset](/concepts/interactions#delivering-to-a-channel), validated when the
 question is asked, before anything is stored; a `ValueError` names the offending
 property. A form on the default inbox surface keeps full schema freedom.
 

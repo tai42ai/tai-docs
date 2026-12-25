@@ -113,7 +113,7 @@ Run `tai serve` and every `tai backend` runtime under a supervisor that starts a
 
 A supervisor restarts a process that exits, not one that stays up and stops working. On Kubernetes, give each `tai backend` process the liveness probe its kind declares, so a stalled process is restarted too: see [Backend processes](#backend-processes).
 
-The graceful-shutdown timeout each worker gets is set on the `tai serve` process's environment (`APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN`, default 10 seconds) or passed as the uvicorn option `--timeout-graceful-shutdown SECONDS` after the `tai serve` options, and takes effect on a `tai serve` restart. On SIGTERM or SIGINT a worker stops taking new connections, writes the replies of the calls still in flight, MCP replies included, and then closes its open event streams; the timeout caps that stop phase of the server. The app's shutdown follows it, within the bounds the app's modules declare: twice `HOOKS_RUN_SHUTDOWN_GRACE_SECONDS` for the hook-run attempts, 30 seconds for the credential refreshes to finish a write-back, `STATES_OUTBOX_SHUTDOWN_GRACE_SECONDS` for the states outbox, and `TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS` for the tool-run supervisors (100 seconds at the defaults). A leaving worker announces the sum, the timeout plus those bounds (110 seconds at the defaults), on its census row, which reads `recycling` from the start of its stop until the stop ends, and a fleet restart waits that long for it to go; a `tai backend` worker announces its backend's drain bound plus the same bounds (430 seconds at the defaults for the shipped backends). Give the deployment's termination grace room for the sum. A Celery worker run with `-B` also waits up to 10 seconds, after its drain, for its embedded beat to end, a wait outside the sum it announces: give it that much more grace.
+The graceful-shutdown timeout each worker gets is set on the `tai serve` process's environment (`APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN`, default 10 seconds) or passed as the uvicorn option `--timeout-graceful-shutdown SECONDS` after the `tai serve` options, and takes effect on a `tai serve` restart. On SIGTERM or SIGINT a worker stops taking new connections, writes the replies of the calls still in flight, MCP replies included, and then closes its open event streams; the timeout caps that stop phase of the server. The app's shutdown follows it, within the bounds the app's modules declare. A leaving worker announces the sum, the timeout plus those bounds, on its census row, which reads `recycling` from the start of its stop until the stop ends, and a fleet restart waits that long for it to go; a `tai backend` worker announces its backend's drain bound plus the same bounds. Give the deployment's termination grace room for the sum. A Celery worker run with `-B` also waits, after its drain, for its embedded beat to end, a wait outside the sum it announces: give it more grace (see [backend-celery](/plugins/tai42/backend-celery#liveness)).
 
 ## Point at a manifest and environment
 
@@ -134,9 +134,9 @@ Out of the box the server serves the **full Studio surface** — every built-in 
 
 - **`all`** (the default) — serve the whole Studio UI plus its API. A bare manifest gives you the full surface; you never enumerate the core routers, and no page is left dark for want of a listing.
 - **`api`** — a **headless** deployment: mount the core JSON API (`/api/*`) but do not serve the browser SPA. Use it for an API-only backend with no UI.
-- **`none`** — mount nothing by default and list every router in `routers_modules` yourself. For a fully manual or MCP-only surface. A management operation projects as a tool only when `routers_modules` lists its router.
+- **`none`** — leave the default routers out and list every router in `routers_modules` yourself; only the always-on core tier (`CORE_API_ROUTERS` in `tai42_skeleton/app/route_defaults.py`) is still mounted. For a fully manual or MCP-only surface. A management operation projects as a tool only when `routers_modules` lists its router.
 
-Feature lifecycles do not follow the router selection: the conversations completion tools, re-drive and delivery sweep run under every value, and the marketplace advisory poll starts only where `GET /api/marketplace/advisories` is served (under `none`, list `tai42_skeleton.routers.marketplace` to serve it).
+Feature lifecycles do not follow the router selection: they run under every value. The marketplace advisory poll starts only where `GET /api/marketplace/advisories` is served (under `none`, list `tai42_skeleton.routers.marketplace` to serve it).
 
 `routers_modules` adds extras — your own routers, a plugin's — on top of the selected set; the loader keeps the Studio SPA catch-all last. See [the manifest](/concepts/manifest#http-routers) for the field reference.
 
@@ -192,7 +192,7 @@ export TAI_DATABASE_DEFAULT_PG_PASSWORD="$PGPASSWORD"
 
 **Serving the Studio needs no SPA public prefixes.** With access control on, you do **not** pin `/`, `/assets`, `/vendor`, or any SPA path public — the [dataless Studio SPA shell](/concepts/access-control#the-studio-spa-shell-is-public-its-data-is-not) is served on any unmatched non-`/api` GET by default (`spa_shell_public`), and it leaks nothing because all data sits behind authenticated `/api/*` calls. The login routes under `/api/login` are public by their own route declaration, and everything else under `/api/*` stays authed. A headless (no-Studio) deployment can set `spa_shell_public` to `false` to turn the fallback off.
 
-**No route-to-scope step is needed to make the deployment usable.** The seeded roles (admin/editor/viewer) carry the universal scope, so on a fresh deployment every role-holder reaches every registered `/api` route — including the MCP transports — out of the box, with the route table empty. `tai scopes add` is only for **scoped keys**: map a route to a named scope to let a key minted with that scope (rather than `*`) reach it.
+**No route-to-scope step is needed to make the deployment usable.** The seeded roles carry the universal scope, so on a fresh deployment every role-holder reaches every registered `/api` route — including the MCP transports — out of the box, with the route table empty. `tai scopes add` is only for **scoped keys**: map a route to a named scope to let a key minted with that scope (rather than `*`) reach it.
 
 See the [access-control guide](/guides/access-control) for the end-to-end walkthrough.
 
@@ -211,27 +211,11 @@ The server exposes two operational routes for orchestrators and load balancers. 
 
 `/health` stays green as long as the process is up. `/ready` lets an orchestrator hold traffic off a worker whose Redis or Postgres is unreachable — such a worker would 500 every real request but stay live.
 
-Each subsystem declares the stores it uses, and `checks` carries one row per name its targets declare. A row appears only when its store is configured. The platform's own subsystems name their rows after themselves:
-
-| Row | Store pinged |
-| --- | --- |
-| `access_control` | the access-control gate's own Redis (`ACCESS_CONTROL_REDIS_URL`), whenever access control is enabled |
-| `tool_runs` | the background tool-runs Redis |
-| `interactions` | the interactions Redis |
-| `rate_limit` | the rate-limit counter Redis, while any door family is enabled |
-| `hooks` | the hooks Redis, unless hooks run in memory |
-| `sub_mcp` | the sub-MCP registration Redis, unless it runs in memory |
-| `connectors` | the skeleton database, plus the connector-store Redis cache when one is set |
-| `versioning`, `marketplace`, `tool_meta` | the skeleton database |
-| `states` | the state store's bound database (`TAI_DB_BINDING_STATES`; the skeleton database unless bound elsewhere) |
-| `conversations` | the conversation-bridge Redis (`CONVERSATIONS_REDIS_URL`) |
-| `bus` | the worker-bus Redis (`TAI_BUS_REDIS_URL`) |
-
-Each enabled identity provider adds the stores it declares for itself, under the row names it chooses: the [accounts provider](/plugins/tai42/accounts-postgres) reports its Postgres and its Redis as `accounts`, and the [Redis API-key provider](/plugins/tai42/identity-redis) reports its record store as `access_control`. Key a readiness gate or alert on the row names your deployment's `/ready` returns.
+Each subsystem declares the stores it uses, and `checks` carries one row per name its targets declare. A row appears only when its store is configured. Each enabled identity provider adds the stores it declares for itself, under the row names it chooses. Key a readiness gate or alert on the row names your deployment's `/ready` returns.
 
 Rows that share one connection are pinged once and report that one result. A dead conversation-bridge or worker-bus Redis fails readiness like any other wired store.
 
-**A stalled background task fails readiness.** Beyond the backing-store pings, `/ready` also reports the platform's own long-lived background tasks — the fleet-bus subscription, the failed-MCP re-probe, and the expiry reapers. If one of these stops unexpectedly, `/ready` returns `503` `not_ready` and names the stopped task under `checks` (as `perpetual_task:<name>`), and the process exits so a supervisor that restarts it (`restart: unless-stopped` in the bundled Compose, or an equivalent orchestrator policy) brings it back from a clean boot. `/health` keeps returning `200` until the process actually exits, so a liveness probe alone will not notice the stall — wire the restart policy, and probe `/ready` where your orchestrator supports a readiness gate.
+**A stalled background task fails readiness.** Beyond the backing-store pings, `/ready` also reports the platform's own long-lived background tasks. If one of these stops unexpectedly, `/ready` returns `503` `not_ready` and names the stopped task under `checks` (as `perpetual_task:<name>`), and the process exits so a supervisor that restarts it (`restart: unless-stopped` in the bundled Compose, or an equivalent orchestrator policy) brings it back from a clean boot. `/health` keeps returning `200` until the process actually exits, so a liveness probe alone will not notice the stall — wire the restart policy, and probe `/ready` where your orchestrator supports a readiness gate.
 
 **The probe routes are public by default — no manual step.** With access control enabled, unknown routes are denied, but `/health` and `/ready` are served public by the app's own route-level declaration: they ship in `ACCESS_CONTROL_ACKNOWLEDGED_PUBLIC_ROUTES`, so a probe carrying no key reaches them with nothing to configure. Do **not** also list them in `ACCESS_CONTROL_ALWAYS_PUBLIC_PATH_PREFIXES` — an acknowledged route that overlaps an always-public prefix is rejected at boot.
 
@@ -243,15 +227,7 @@ Rows that share one connection are pinged once and report that one result. A dea
 
 A `tai backend` process serves no `/health` or `/ready`. Each process an [execution backend](/operate/backends) runs declares how an orchestrator checks it: a process that runs a loop reports each pass of that loop into a liveness file, and a process that serves HTTP is probed over HTTP.
 
-| Backend | Process | Probe | Each report promises the next pass within |
-| --- | --- | --- | --- |
-| arq | `worker` | `tai42-backend-probe` | `--poll-delay` (0.5s) |
-| Celery | `worker` | `tai42-backend-probe` | 1s |
-| Celery | `beat` | `tai42-backend-probe` | the interval the beat sleeps, at most `--max-interval` (`CELERY_BEAT_MAX_LOOP_INTERVAL`, 60s) |
-| Celery | `flower` | HTTP `GET /healthcheck` | — |
-| RQ | `worker` | `tai42-backend-probe` | 5s between dequeue polls; 1s or less while a job runs or waits for a config reload's re-import to finish |
-| RQ | `beat` | `tai42-backend-probe` | `-i/--interval` (60s) |
-| RQ | `dashboard` | HTTP `GET /favicon.ico` | — |
+Each backend's plugin page says, under Liveness, which processes it runs, how each is probed and how soon each report promises the next: [arq](/plugins/tai42/backend-arq#liveness), [Celery](/plugins/tai42/backend-celery#liveness), [RQ](/plugins/tai42/backend-rq#liveness).
 
 **The liveness file.** Each report writes the process's pid and a horizon into the file at `TAI_BACKEND_LIVENESS_PATH`: the seconds within which the loop promised its next pass, plus `TAI_BACKEND_LIVENESS_INTERVAL`. The process removes the file when it exits.
 
@@ -265,15 +241,9 @@ not alive: last report 47.0s ago, next pass was promised within 5.5s (+25s grace
 not alive: no liveness file at /tmp/tai-backend-liveness (the process has not reached its loop yet, or it exited)
 ```
 
-A file that does not hold a pid and a horizon, or cannot be read, fails the probe with the error. An invalid `--grace` exits `2`. The probe reads its settings from the process environment only, never from an env file, so set them in the container's environment, where the process and the probe both read them:
+A file that does not hold a pid and a horizon, or cannot be read, fails the probe with the error. An invalid `--grace` exits `2`. The probe reads its settings from the process environment only, never from an env file, so set them in the container's environment, where the process and the probe both read them.
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `TAI_BACKEND_LIVENESS_PATH` | `/tmp/tai-backend-liveness` | Where the process writes its liveness file. An absolute path, one per process. |
-| `TAI_BACKEND_LIVENESS_INTERVAL` | `5` | The refresh margin in seconds: a steady loop writes the file at most once per interval, and the interval is added to every promise. |
-| `TAI_BACKEND_LIVENESS_GRACE` | `25` | Seconds the probe allows past the promised pass before it reports not alive. |
-
-These are [excluded-band](/concepts/config-and-secrets#settings-profiles) deployment values: a stored env or a profile that carries one is refused.
+Their defaults and meanings are in the [settings reference](/reference/settings#backendlivenesssettings). They are [excluded-band](/concepts/config-and-secrets#settings-profiles) deployment values: a stored env or a profile that carries one is refused.
 
 **One file per process.** A report into a file that holds the pid of another live process is refused with an error naming `TAI_BACKEND_LIVENESS_PATH`, because two writers on one file would hide either one's stall. A file left by a process that no longer exists is taken over. Each container has its own `/tmp`, so the default path suits one process per container; processes that share a filesystem, such as several on one host, each need their own path.
 
@@ -343,7 +313,7 @@ A backend pod has no Service endpoints for readiness to gate, but an exec `readi
 
 ## Preflight check
 
-Run read-only health diagnostics before serving — Python version, config mode, the `skeleton` database (reached with the migrator identity), whether its schema is applied, and the connector-store Redis (`CONNECTOR_STORE_REDIS_URL` or `TAI_DEFAULT_REDIS_URL`). An unconfigured database or Redis counts as a failed check. It exits non-zero when any check fails, and redacts credentials. It does not check the other Redis features; [Infrastructure by feature](/operate/infrastructure) lists them.
+Run read-only health diagnostics before serving; [`tai doctor`](/reference/cli/doctor) says what it checks. An unconfigured database or Redis counts as a failed check. It exits non-zero when any check fails. It does not check every Redis feature; [Infrastructure by feature](/operate/infrastructure) lists them.
 
 ```bash
 tai doctor
@@ -357,8 +327,8 @@ Requires Python 3.13+. `tai` ships with the runtime — `pip install tai42-skele
 
 Running the platform as containers — the minimal-core image, Postgres and
 Redis, and the Compose bundle — is covered in
-[Operate](/operate). Datastores are never host-published there; only serve's
-port is, and access control gates it exactly as above.
+[Operate](/operate). Postgres and Redis are not host-published there, and access control gates
+serve's port exactly as above.
 
 ## See also
 

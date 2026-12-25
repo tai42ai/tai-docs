@@ -24,28 +24,19 @@ With no provider installed the kind row reads `off`, and any consumer that calls
 `TAI_MCP_SANDBOX` and the `sandbox_module` — surfaced through that consumer's own
 error path, never a silent no-op.
 
-## Two providers, one execution mode
+## One provider, one execution mode
 
 The `sandbox` slot is a scalar single holder: a deployment installs exactly one
 provider, and which one is installed **is** the execution mode. The consuming
-agents keep one code path either way.
+code keeps one path either way.
 
-- `sandbox-docker` runs each session as an **isolated container**.
-- `sandbox-local` runs each session **on the host**, with no container, in
-  namespaces of its own: its disks are host directories, its network tier is
-  enforced, and its isolation is `none`.
-
-Isolation is a contract Literal, `SandboxIsolation = "none" | "container" | "vm"`,
-with floor semantics (`none < container < vm`). The operator's
-`sandbox_isolation` sets the floor (default `container`); a session spec's
+The isolation levels are the contract's `SandboxIsolation`, ordered with floor semantics
+(`none < container < vm`). The operator's
+`sandbox_isolation` sets the floor; a session spec's
 `isolation` field requests at least a level (`None` inherits the floor); and a
-provider must give **at least** the effective level or reject the spec.
-`sandbox-docker` satisfies `none` and `container` and rejects `vm`;
-`sandbox-local` satisfies `none` only and rejects `container` and `vm`. Put
-plainly: `sandbox-local` is the no-container provider. Its namespaces confine a
-session's network, its view of the host's processes and the provider's
-directories; the session's code still runs as the server's own user and reaches
-the rest of the host's filesystem.
+provider must give **at least** the effective level or reject the spec. Which levels a
+provider gives, and what its isolation does and does not confine, is on the provider's page
+under [Plugins](/plugins).
 
 See [operate/sandbox](/operate/sandbox) for installing and wiring a provider.
 
@@ -60,8 +51,8 @@ provider gives the handle the same lifetime:
 - **Stdin.** A one-shot exec's stdin is fed while its output is read, so a command
   that echoes its input (`cat`, a filter) takes a stdin larger than any pipe buffer.
   A command that exits, or closes its stdin, before reading all of it still returns
-  its result, and the input it did not read is dropped (on `sandbox-local`, unless
-  a process the command started still holds its stdin; see below). Any other failed stdin
+  its result, and the input it did not read is dropped. A provider's page says where it
+  ends such a command with an error instead. Any other failed stdin
   write raises one `SandboxError`; on a one-shot exec it also stops the command. An
   interactive write after the stdin is closed or the command has exited raises
   `SandboxError` as well.
@@ -102,58 +93,9 @@ provider gives the handle the same lifetime:
   provider's own behaviour, stated on its page. The contract promises the command's
   own end only.
 
-Both providers stop a running command's whole process group on a kill, a timeout,
-a one-shot call that fails or is cancelled, or an interactive start that is
-cancelled: the command and every process it started that is still in its group.
-Each keeps a small shell process in the command's group, so the group keeps its id
-after the command has exited and a stop never signals a group id since given to
-other processes. A process that left the group (a `setsid` daemon, for example) is
-not stopped by either. After the command's exit they differ:
-
-- [`sandbox-local`](/plugins/tai42/sandbox-local) keeps each interactive command's
-  process group until `kill()` or the session's teardown, so a kill after the exit
-  still stops what the command left in its group. A completed one-shot call lets
-  its group go, and what it left running keeps running until the session ends. A
-  session's teardown, by any worker, ends every process of the session, a process
-  that left its command's group among them; a one-shot call the tearing-down worker
-  still runs is cancelled, its caller getting a `SandboxError`. A command that exits while
-  a process it started still holds its stdin, with input not yet written, fails: a
-  one-shot call raises a `SandboxError`, and an interactive command's output ends
-  with one in place of its exit.
-- [`sandbox-docker`](/plugins/tai42/sandbox-docker) runs each command under a small
-  shell wrapper that holds its group while the command runs or a process it started
-  still holds the command's output. Until the wrapper ends, a kill stops every
-  process still in the group, even after the command's own exit; once it has ended,
-  a kill finds nothing to stop and what the command left running keeps running. A
-  kill has a fixed limit of 5 seconds: one that does not finish in time raises
-  `SandboxError`, noted with what the stop had reported by then: its own error
-  line, the part of it that arrived, or the engine's refusal of the stop. A command that ended within its deadline is read to its end within the
-  Docker engine's own limit: the engine closes a command's output stream about
-  2 seconds after the command exits, so when more than roughly 1 MiB of output is
-  still pending in the engine, a reader that pauses for longer loses it, and the
-  provider cannot see that loss. Its session image must provide `sh`, the `setsid`, `mkfifo`, `mv`,
-  `rm`, `cat`, `kill`, `readlink`, `ls` and `sleep` commands (`sleep` taking a
-  fractional time), `/proc`, and a writable `/tmp`; an image without a shell cannot
-  run any command. The session container runs the engine's init as its main
-  process, which reaps what a command leaves behind.
-
-Each provider's page covers its details.
-
 A provider proves this behaviour with the conformance suite in `tai42_kit.sandbox`:
 its tests hand a live provider to `run_sandbox_conformance`, and an empty return
-certifies it. The suite checks the session lifecycle, the `spec.env` credential
-channel, a one-shot stdin far larger than any buffer echoed back whole by `cat`, a
-one-shot `head -c 1` of that stdin returning within its timeout, the interactive
-seam (a repeated kill after the exit that never raises, a write after the exit
-that raises a typed `SandboxError`, and the output received before a `kill()`
-still read after it), late and slow reads of a command that ended within its
-deadline, its output larger than the provider's transport buffers included, a kill
-past the deadline, the deadline's kill of a command nothing reads and of one that
-closed its output, the byte counts its timeout carries, the timeout of a command
-whose output a process it started still holds, the stop of what a command left in
-its process group past its own exit, at its deadline and by `kill()`, file
-transfer, workspace-path resolution, the consumer-label round trip, the TTL reap,
-and the loud rejection of a spec the provider cannot honor.
+certifies it. `SANDBOX_CONFORMANCE_ITEMS` lists what the suite checks.
 
 ## Disks and sleep
 
@@ -235,55 +177,26 @@ names once it has gone unused for `TAI_SANDBOX_PREPARED_ENVIRONMENT_RETENTION_SE
 
 ## Bounds
 
-Every provider holds the same bounds at the exec seam:
-
-| Setting | Default | Bound |
-| --- | --- | --- |
-| `TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES` | `1048576` | the most output one exec may produce; past it the exec ends and its result is marked `output_truncated`, with the bytes dropped |
-| `TAI_SANDBOX_PUT_FILE_MAX_BYTES` | `268435456` | the largest file transfer into a session; a larger one is refused before it starts |
-| `TAI_SANDBOX_FILE_TRANSFER_TIMEOUT_SECONDS` | `120` | one file transfer or directory listing |
+Every provider holds the same bounds at the exec seam: how much output one exec may produce,
+how large a file transfer into a session may be, and how long a transfer may take. An exec
+past its output bound ends, its result marked `output_truncated`; a transfer past its size is
+refused before it starts. The settings and their defaults are in the
+[settings reference](/reference/settings#sandboxsettings).
 
 ## Security is configuration
 
 A session is trusted with exactly the credentials and the reach the operator
-grants it. Security is the per-consumer credentials list plus four platform
-settings, all enforced once at the session-create chokepoint every consumer
-flows through — sessions and `sandbox_exec` alike — so no door bypasses the policy;
-the isolation floor is enforced when an environment is prepared too:
-
-| Setting | Env | What it sets |
-| --- | --- | --- |
-| `sandbox_egress` | `TAI_MCP_SANDBOX_EGRESS` | the egress ceiling (default open) |
-| `sandbox_isolation` | `TAI_MCP_SANDBOX_ISOLATION` | the isolation floor (default `container`) |
-| `sandbox_scrub_transcript` | `TAI_MCP_SANDBOX_SCRUB_TRANSCRIPT` | transcript scrub (off by default) |
-| `sandbox_durable` | `TAI_MCP_SANDBOX_DURABLE` | durable persistent workspaces on or off |
+grants it. Security is the per-consumer credentials list plus the platform's `sandbox_*`
+settings, enforced once at the session-create chokepoint every consumer
+flows through, so no door bypasses the policy;
+the isolation floor is enforced when an environment is prepared too. The
+[settings reference](/reference/settings#coresettings) holds each one with its default.
 
 <Warning>
 Under the default open egress, any data a session can read is exfiltratable — so
 a session is trusted with exactly the credentials and reach the operator grants
-it. Under `sandbox-local` there is no container: the code runs on the host as the
-server's own user, and its namespaces confine its network tier, not the host's
-filesystem.
-Tighten `sandbox_egress` and choose the provider deliberately.
+it. Tighten `sandbox_egress` and choose the provider deliberately.
 </Warning>
-
-## Consumers
-
-The sandbox's consumers in this release are the platform's sessions, the base tool and the
-agents package's `claude_code` kind:
-
-- every [session](/concepts/sessions) runs its engine in a persistent sandbox session of
-  its own, which sleeps with its disks kept while the session has nothing to run;
-- the [`sandbox_exec` code tool](/concepts/sandbox#running-code-as-a-named-tool)
-  (below), a generic base tool that runs a command in a session;
-- the agents package's `claude_code` [agent kind](/concepts/agents), which writes a
-  session's instructions, skills and plugin files into that session's sandbox and runs the
-  claude binary there. See [the agents plugin](/plugins/tai42/agents) and
-  [the guide](/guides/use-the-ready-made-agents).
-
-The generic seam enables wider consumers not shipped here: any agent execution
-backend, a generic code-execution tool beyond `sandbox_exec`, isolation for
-stdio MCP servers, and skills that bundle executable scripts.
 
 ## Running code as a named tool (`sandbox_exec`) {#running-code-as-a-named-tool}
 
@@ -324,11 +237,9 @@ sandbox seam.
 ### Preset network portability across providers
 
 A `sandbox_exec` preset's `network` (`"none"`, `"internal"` or `"egress"`, the
-base tool's schema default) runs under both providers: `sandbox-local` enforces
-each tier in the session's own network namespace. Under `sandbox-local` an
-`internal` session is refused at create while `TAI_SANDBOX_INTERNAL_CIDRS`, the
-deployment's private network, is empty: a loud rejection, never a silent
-failure.
+base tool's schema default) means the same on every provider, and a provider that cannot
+honour it refuses the session at its create: a loud rejection, never a silent failure. See
+[Network reach](#network-reach).
 
 ## See also
 

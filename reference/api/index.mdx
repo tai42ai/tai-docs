@@ -78,13 +78,9 @@ expression and learns its input and output without guessing from the field name.
 ```
 
 `language` is always present and is `jq`. The rest describe the expression's
-context and are emitted only when the declaring surface supplies them: `label` is a
-short name for what `.` is, `blurb` says what the input document is, `keys` glosses
-the input's known top-level keys as `name`/`gloss` pairs, `variables` lists the named
-jq variables the expression may read as `$name` beside its `.`, as
-`name`/`blurb`/`sample` entries, `returns` says what the
-result is consumed as, `caveats` lists evaluation edge cases, and `sample` carries a
-representative input document.
+context — what `.` is, the variables it may read beside it, what its result is consumed
+as — and are emitted only when the declaring surface supplies them. The keys are the ones
+`expression_annotation` writes, in `tai42_contract/template/__init__.py`.
 
 The annotation is metadata only. An `x-`-prefixed keyword is ignored by JSON Schema
 validation, so it can never change which values a schema accepts, and a field
@@ -99,13 +95,11 @@ does — see [From the schema, with no code](/studio/jq-editor#from-the-schema-w
 
 ## Error model
 
-| Status | Meaning |
-| --- | --- |
-| `400` | The request body or parameters failed validation. |
-| `401` | The `x-api-key` header is missing or invalid. |
-| `404` | The addressed resource does not exist. |
-| `500` | A server error — the body carries an `error` text; an unexpected failure is masked and carries a correlation `error_id` (see [Unexpected errors and validation](#unexpected-errors-and-validation)). |
-| `503` | The server is applying a config reload, or the worker that took the call is leaving — retry shortly. Marked `completion_owed`, it is no refusal: see [The completion-owed 503](#the-completion-owed-503). |
+Each endpoint's page lists its statuses. A `500` whose cause is unexpected is
+masked: see [Unexpected errors and validation](#unexpected-errors-and-validation). A `503`
+usually means the server is applying a config reload, or the worker that took the call is
+leaving — retry shortly. Marked `completion_owed`, it is no refusal: see
+[The completion-owed 503](#the-completion-owed-503).
 
 ## The reload-gated 503
 
@@ -194,12 +188,8 @@ variable to set. The usual answer is `501`:
 }
 ```
 
-The same text comes with another status where the failure belongs to a larger step:
-
-- a plugin install, a plugin update or a config reload answers `500` when a plugin refuses
-  to start without the setting, and the body also carries the `report` of the reload;
-- a notification whose channel lacks a setting it needs to deliver answers `502`;
-- a tool run answers `500` when the tool itself needs the setting.
+The same text comes with another status where the failure belongs to a larger step, such as
+a plugin install or a tool run.
 
 On the generic operation body-validation path (the adapter's `422`) and the
 connectors mutation doors, a validation failure names **which** fields failed and
@@ -207,48 +197,15 @@ connectors mutation doors, a validation failure names **which** fields failed an
 its error type only, with the rejected input values stripped, so a secret
 submitted in a rejected field there does not ride back out.
 
-Thirty-eight doors take their operation's plain request model and are parsed by the shared operation
-adapter. The agent doors: `POST /api/agents`, `POST /api/agents/validate`,
-`POST /api/agents/{name}/rename`, `POST /api/agents/{name}/rollback`,
-`POST /api/agents/{name}/versions` and `PUT /api/agents/{name}/versions/{version}/tags`. The access
-doors: `POST /api/auth/principals`, `PUT /api/auth/principals/{user_id}`, `POST /api/auth/roles`,
-`PUT /api/auth/roles/{name}`, `POST /api/auth/roles/{name}/rollback`,
-`POST /api/auth/roles/{name}/grants`, `POST /api/auth/member-actions/invoke` and
-`POST /api/login/claim`. The session doors: `POST /api/sessions`,
-`POST /api/sessions/{session_id}/agent-version`, `POST /api/sessions/{session_id}/close`,
-`POST /api/sessions/{session_id}/fork`, `POST /api/sessions/{session_id}/input` and
-`POST /api/sessions/{session_id}/rewind`. The marketplace doors: `POST /api/marketplace/install`,
-`POST /api/marketplace/install/preview`, `POST /api/marketplace/uninstall` and
-`POST /api/marketplace/update`. The sharing doors: `POST /api/agents/{name}/share`,
-`POST /api/conversations/{route_name}/share`, `POST /api/hooks/{name}/share`,
-`POST /api/hooks/trigger-links/{name}/share`, `POST /api/presets/{name}/share`,
-`POST /api/schedules/{schedule_name}/share`, `POST /api/storage/resources/{resource_id:path}/share`
-and `POST /api/ownership/team-things/{kind}/{name:path}/transfer`. And `POST /api/config/reload`,
-`PUT /api/mcp-config/entries/{title}/tool-filter`, `POST /api/notifications`,
-`POST /api/resources/get`, `POST /api/tools/reload` and `POST /api/tools/remove`. On these a body that
-does not parse answers `400 malformed request body`, and a non-object body or a model break answers
-`422` with the field list above. Every other door of the platform's own that takes a JSON body
-reads it itself — the interaction answer, reaction and callback doors included — and answers one set of `400` texts:
-`invalid JSON body` for a body that does not parse (a deeply nested one included), `body must be a
-JSON object` for one that is not an object, and `invalid <what>: <field>: <rule>; …` for a body that
-breaks its model — each declared field path beside the message pydantic gives for the bound it
-violates (`invalid hook params: topic: String should have at least 1 character`). A door then names
-a missing required field in its own words (`body must contain 'answer'`). The states doors answer
-the same `invalid <what>: …` text with `422` for a declaration, an attach body, a state-template
-document or a fold target that breaks its model. Seven of them answer a model break with a fixed
-text instead: the four connector mutation doors (connect, reconnect, sub-services, share) and the two
-marketplace doors `POST /api/marketplace/discover` and
-`PUT /api/marketplace/items/{item}/connectors/{connector}/vendor-app` answer `400 invalid request
-body` with the failing fields' paths and types under `fields`, and the setup door answers `422
-invalid request body`. The member-action door (`POST /api/auth/member-actions/invoke`) reads its
-`input` against the action's own model and answers a break there with `422 invalid action input`,
-the failing fields' paths and types under `error`. The public webhook ingress
-doors (`/universal_webhook/{topic}`, `/trigger/{token}`) are not among them: they accept any JSON
-value and refuse a malformed one in their own ingest envelope, `{"status": "rejected", "error": "malformed JSON body: …"}` (the
-topic door's envelope also carries its `topic`). A plugin's doors (a channel's, an accounts
-provider's) answer the texts the plugin documents. A model's own named rule (a hook topic or a sub-MCP slug that is not one lowercase path
-segment) quotes the value it refuses, so do not rely on every error response to withhold
-rejected input.
+The doors differ in how they read a JSON body. Some hand their operation's plain request model
+to the shared operation adapter (`tai42_skeleton/operations/adapter.py`): a body that does not
+parse answers `400 malformed request body`, and a non-object body or a model break answers `422`
+with the field list above. The others read the body themselves and answer in their own words,
+some with the message pydantic gives for the bound a field violates
+(`invalid hook params: topic: String should have at least 1 character`). Each endpoint's page
+gives its statuses, and a plugin's doors answer the texts the plugin documents. A model's own
+named rule (a hook topic or a sub-MCP slug that is not one lowercase path segment) quotes the
+value it refuses, so do not rely on every error response to withhold rejected input.
 
 ## The published specification
 
@@ -277,8 +234,7 @@ Two details a client generator reads:
 The contract package publishes the companion JSON-schema bundle,
 `tai42_contract/schemas/contract-schema.json` (regenerated with
 `tai42-contract-schemas --out`): the served documents, the conformance vectors, and
-the served `constants` a client reads instead of re-spelling (`PERSON_KIND`,
-`MEDIA_ROUTE_PREFIX`, `MEDIA_ID_PATTERN`).
+the served `constants` a client reads instead of re-spelling.
 
 <Tip>
   Regenerate this reference from the running code with `tai openapi --out

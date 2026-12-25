@@ -20,29 +20,17 @@ A notification lands in either or both of two places:
 - **The in-app feed** — read per principal by the Studio and the API (below).
   Every notification is recorded here.
 - **An external channel** — when `channel` names a registered
-  [channel plugin](/plugins) (Telegram, Slack, WhatsApp, Twilio, web), the message
-  is also pushed to a person on that medium.
+  [channel plugin](/plugins), the message is also pushed to a person on that medium.
 
 Omitting `channel` records the notification to the inbox only. Naming a channel
 that is not registered is a loud error, never a silent drop.
 
 ## What a notification carries
 
-| Field | Effect |
-| --- | --- |
-| `message` | The text shown to the person. Required; it may be blank only when `media` or `location` carries the content (a content-only send). |
-| `channel` | A registered channel to deliver on. Omit to record to the inbox only. |
-| `recipient` | The per-call **delivery address** on that channel — a chat id, a phone number. Omit to use the channel's operator-default recipient. |
-| `audience` | The **identity** whose in-app inbox shows the record (see below). |
-| `media` | Display media sent with the message — `image`, `document`, `video`, and `audio` file items plus labelled `link` anchors (see [media kinds](#media-kinds-and-typed-options)). Requires a channel that advertises media support. |
-| `location` | A shared geographic point — latitude/longitude with an optional place `name` and `address`. Requires a channel that advertises location support. |
-| `template` | A pre-approved out-of-window [template](#out-of-window-templates) send, addressed by its `name` + `language`, with optional channel-defined `parameters`. Requires a channel that advertises template support. |
-| `options` | A flat list of tappable [typed options](#media-kinds-and-typed-options) (at most 10) — a `reply` (its text becomes the person's next message) or a `link` (opens a URL). Requires a channel that advertises interactive support. |
-| `sections` | The sectioned alternative to `options` — titled groups of reply rows (rows summed across sections stay within 10). Requires interactive support. |
-| `header` / `footer` | A single media `header` above, and a short text `footer` below, an interactive message. Each requires `options` or `sections`. |
-| `schema` | An [ask-less form](#ask-less-forms)'s answer schema. The channel renders `message` as the form's prompt and `schema` as the fillable form; the submission enters the conversation as an ordinary message from the person. Requires a named channel that advertises form support. |
-| `data` / `pages` | Per-send [prefill, choice lists, and step layout](/concepts/interactions#prefilling-per-send-options-and-pages) over `schema` for this one send — `data.values` opens the form filled in, `data.options` replaces a string property's choices for this send, and `pages` lays the form out in titled steps. Both ride ONLY a form send (a `schema` present) and are cross-checked against it. |
-| `form_tag` | An optional opaque **correlation tag** for this one form send: the channel carries it with the form and hands it back beside the submission (see [correlating a send](#correlating-a-send-with-its-submission)). Rides ONLY a form send (a `schema` present). |
+The fields of a send are those of the `NotifyUser` body of `POST /api/notifications`, in the
+[HTTP API reference](/reference/api/index). `message` is the text shown to the person; the
+richer fields are described below, and `data` and `pages` ride only a form send (see
+[prefill, per-send choices and pages](/concepts/interactions#prefilling-per-send-options-and-pages)).
 
 A send on a channel with a [bridge route](/concepts/client-conversations) for the sending
 identity is also recorded in the recipient's conversation thread, as a [send
@@ -84,17 +72,14 @@ caller-supplied sender is refused with a `400`.
 
 ## Media kinds and typed options
 
-**Media** is a list of `MediaItem`s, each a `kind` + `url` + optional `caption`. The
-file kinds — `image`, `document`, `video`, `audio` — carry a fetchable body (an
-absolute `https` URL, a same-origin `/api/interactions/media/<id>` served reference,
-or, for `image` only, an inline `data:image/*` URI); a `link` is a labelled `http(s)`
-anchor the person clicks through. A served reference may name the acting principal's own
+**Media** is a list of `MediaItem`s; the kinds, and the `url` each one accepts, are the
+`MediaItem` schema's, in the [HTTP API reference](/reference/api/index). A file kind carries
+a fetchable body, such as a same-origin `/api/interactions/media/<id>` served reference; a
+`link` is a labelled anchor the person clicks through. A served reference may name the acting
+principal's own
 `POST /api/media` upload that no record holds yet only where the send is
 [recorded in a conversation thread](#what-a-notification-carries): that record takes the
-upload. A send that writes no record names only a file the platform already holds. A
-`document` item may also carry a **`filename`** — the suggested display name the medium
-shows for the download; it is meaningful only on a `document` and is refused on any other
-kind.
+upload. A send that writes no record names only a file the platform already holds.
 
 **Options** are a **typed, discriminated** list. Each entry is one of two shapes, tagged
 by `kind`:
@@ -106,8 +91,8 @@ by `kind`:
 
 - A **`reply`** is a quick-reply / list-row: tapping it **submits `text`** as the
   person's next inbound message, exactly as if they had typed it. `description` is an
-  OPTIONAL secondary line a sectioned-list row renders under its `text` (a channel
-  that renders flat buttons ignores it — see the [matrix](#channel-capability-matrix)).
+  OPTIONAL secondary line a sectioned-list row renders under its `text`, where the
+  channel shows one.
   `id` is an OPTIONAL author-set stable identifier: when set, the channel sends it
   verbatim on the wire and the person's tap **echoes it back** to the inbound turn as
   `params.reply_id` (opaque enrichment a [conversation](/concepts/client-conversations)
@@ -120,11 +105,11 @@ by `kind`:
 `sections` is the sectioned alternative to a flat `options` list: titled
 `OptionSection` groups, each holding reply rows only (a link is a button, never a list
 row). Use it to group a longer choice under headings; the rows summed across every
-section still obey the 10-option cap. A message carries `options` **or** `sections`,
+section still obey the option cap. A message carries `options` **or** `sections`,
 never both.
 
 An interactive message may also carry a **`header`** — a single display-media item
-(image/document/video/audio, never a link) shown above it — and a **`footer`**, a
+(a file kind, never a link) shown above it — and a **`footer`**, a
 short trailing line beneath it. Each composes a choice surface, so both require
 `options` or `sections` to be present.
 
@@ -132,78 +117,37 @@ short trailing line beneath it. Each composes a choice surface, so both require
 
 `location` shares a geographic point — `latitude`/`longitude` in WGS84 decimal
 degrees, with an optional place `name` and street `address`. A channel that renders
-maps drops a native pin; one that cannot renders the coordinates (and any
-name/address) as text. It combines with a choice surface or a form, and a
+maps drops a native pin; one that cannot renders the coordinates as text. It combines with a
+choice surface or a form, and a
 location-only send may leave `message` blank.
 
 ### Out-of-window templates
 
 `template` is a pre-approved `ChannelTemplate` for delivery **outside** a medium's
-freeform window (e.g. WhatsApp's 24-hour customer-service window). It carries exactly
-three fields: a `name` and a `language`, both required and non-blank, and an optional
+freeform window (e.g. WhatsApp's 24-hour customer-service window). It carries
+a `name` and a `language`, both required and non-blank, and an optional
 `parameters` object holding the template's runtime arguments — absent for a template
 with none, and never empty when present. The platform passes `parameters` through
 unopened: the channel that advertises template support owns its shape, may check it
 before the send (a shape it could never render is refused up front), and maps it onto
-its provider's API. [WhatsApp's template parameters](/plugins/tai42/channel-whatsapp#the-24-hour-window-and-templates)
-are one such shape.
+its provider's API.
 
 ## Channel capability matrix
 
-Every shipped channel renders the shared vocabulary as far as its medium allows and
-**declines** — never silently downgrades — a shape it cannot render: a send of an
-unadvertised capability is refused loudly (`501 not supported`) so content is never
-dropped. Where a medium lacks a native construct but can approximate one, the channel
-**degrades honestly** rather than declining. The support each channel advertises:
+A channel renders the shared vocabulary as far as its medium allows and **declines** a
+shape it cannot render: a send of an unadvertised capability is refused loudly (`501 not
+supported`), so content is never dropped. Where a medium lacks a native construct but can
+approximate one, the channel **degrades honestly** rather than declining. What a channel
+advertises is the `supports_*` flags its channel class declares, and how it draws a shape is
+its own: see the channel's page under [Plugins](/plugins).
 
-| Shape | [WhatsApp](/plugins/tai42/channel-whatsapp) | [Web chat](/plugins/tai42/channel-web) | [Telegram](/plugins/tai42/channel-telegram) | [Slack](/plugins/tai42/channel-slack) | [Twilio](/plugins/tai42/channel-twilio) |
-| --- | :---: | :---: | :---: | :---: | :---: |
-| `media` — image | native | inline | `sendPhoto` | image block | MMS `MediaUrl` |
-| `media` — document/video/audio | native, per item | download card / native players | `sendDocument`/`Video`/`Audio` | labelled link line¹ | `MediaUrl`; document → `filename: url` line |
-| `media` — link | appended to body | outbound anchor | inline with body | labelled link line | body line |
-| `options` (reply / link) | reply buttons or list; link → CTA URL button | tappable chips; link → button | inline keyboard | Block Kit buttons | **declined** |
-| `reply.description` | list-row secondary line | secondary line | `params.reply_description`² | folded into a context block | — |
-| `reply.id` → `params.reply_id` | yes | yes | yes | yes | — |
-| `sections` | multi-section list | titled groups | grouped buttons, title as text header³ | section header + reply buttons | **declined** |
-| `header` / `footer` | media header / text footer | media header / muted footer | header as caption or a separate message; footer as a trailing italic line | image block / muted context block | **declined** |
-| `location` | native pin | map-pin + OpenStreetMap link | `sendLocation` / `sendVenue` | section + OpenStreetMap link | **declined** |
-| `template` | native | **declined**⁴ | **declined** | **declined**⁵ | **declined**⁶ |
-| `schema` (ask-less form) | native Flow (in-window)⁷ | form card | **declined**⁸ | **declined**⁸ | **declined**⁸ |
-| `form` **question** delivery (`ask`)⁹ | Flow | web widget | webview of the callback form page | Block Kit modal | **declined** |
-| a form field's `format`¹⁰ | `date` → native date picker; `time`/`date-time` → text | `date` → `<input type="date">`; `time`/`date-time` → text | `date` → `<input type="date">`; `time`/`date-time` → text | `date` → `datepicker`; `time` → `timepicker`; `date-time` → text | **declined** |
-
-¹ Slack has no `files.upload` seam here, so a `document`/`video`/`audio` item degrades
-to a labelled link line rather than an uploaded file.
-² Telegram carries a bridged tap's author-set `id` back as `params.reply_id` and a
-sectioned row's `description` as `params.reply_description`.
-³ Telegram has no native sectioned list, so `sections` degrade to grouped buttons with
-each section title rendered as a text header.
-⁴ ⁵ ⁶ A `template` is a **vendor** construct (a pre-approved WhatsApp template
-referenced by name/language). Web chat, Slack, and Twilio have no such registry to
-render one into, so they decline the capability outright.
-⁷ On WhatsApp a form notification is a native Flow, and — like every freeform send —
-only inside the provider's 24-hour customer-service window; an out-of-window form
-notification fails loudly, never downgraded.
-⁸ Telegram and Slack deliver a form **question** (`ask` with
-`answer_format="form"`) but not an ask-less form **notification**: an ask-less form is
-ticketless and their form vehicle (a callback page / a Block Kit modal) needs an ask's
-ticket machinery to open. SMS has no form vehicle at all.
-⁹ A form's [`pages`](/concepts/interactions#prefilling-per-send-options-and-pages)
-render per medium: WhatsApp gives each page its own Flow screen; the web widget and
-Telegram's callback-page webview show them as steps with a progress line; Slack, having
-no native multi-step modal, lays the pages out as titled sections within the one Block
-Kit modal. A form's per-send `values` and `options` ride the same vehicles — prefilled,
-and offered in place of the schema's `enum` — and a channel that cannot honor them
-refuses the send, naming the field.
-¹⁰ A `string` form property may carry a `format` of `date`, `time`, or `date-time`; each
-medium renders its native control where one exists and a plain text input where none does,
-and the ask door validates the submitted shape either way (`date` `YYYY-MM-DD`, `time`
-`HH:MM` or `HH:MM:SS`, `date-time` an RFC 3339 timestamp with a `Z` or `±HH:MM` offset).
-The full per-surface mapping is the [rendering table](/concepts/interactions#delivering-to-a-channel).
-
-`reply.description` support is **channel-dependent**: WhatsApp list rows render it and Slack folds it into a muted context line; Telegram never displays it and instead echoes it back as `params.reply_description` on a bridged tap, and a channel that renders only flat buttons ignores it.
-
-A form's **richer field capabilities** — [multiple choice and radio](/concepts/interactions#multiple-choice-and-radio), [date constraints](/concepts/interactions#date-constraints), [conditional fields](/concepts/interactions#conditional-fields), and [display blocks and a review page](/concepts/interactions#display-elements-and-a-review-page) — render on an ask-less form exactly as on a form question, each by the surface that can draw it and by the documented degrade where it cannot: the [form capabilities per channel](/concepts/interactions#form-capabilities-per-channel) table holds the full matrix and the degrade rules. [Reacting while open](/concepts/interactions#forms-that-react-while-open) is the one form capability an ask-less form never has — a reaction rides the interaction's ticket machinery, which a ticketless notification does not mint.
+A form's **richer field capabilities** render on an ask-less form exactly as on a form
+question, each by the surface that can draw it and by the documented degrade where it
+cannot: see [form capabilities per
+channel](/concepts/interactions#form-capabilities-per-channel). [Reacting while
+open](/concepts/interactions#forms-that-react-while-open) is the one form capability an ask-less
+form never has — a reaction rides the interaction's ticket machinery, which a ticketless
+notification does not mint.
 
 ## `audience` versus `recipient`
 
@@ -272,20 +216,13 @@ proceed without the answer. An ask-less form sends the form and moves on — rea
 it when the submission is welcome whenever (and however often) it arrives, as each
 submission is simply the person's next message.
 
-On the **web chat** the form renders as a card in the transcript. Like the option
-chips it has no deadline and no answered state: submitting shows a local "Sent"
-badge, the card stays fillable (each submission is its own participant message), and an
-expired form shows an inline "no longer available" line:
+On the [web chat](/plugins/tai42/channel-web#ask-less-forms) the form renders as a card in
+the transcript:
 
 <Frame caption="The web chat's ask-less form card — the prompt, the schema-rendered fields, and the send control.">
   <img className="block dark:hidden" src="/images/channel-web/form-card-light.png" alt="The web chat form card rendering a prompt and a schema-driven form with text, choice, and number fields above a send button." />
   <img className="hidden dark:block" src="/images/channel-web/form-card-dark.png" alt="The web chat form card rendering a prompt and a schema-driven form with text, choice, and number fields above a send button, in the dark theme." />
 </Frame>
-
-On **WhatsApp** the form delivers as a native Flow — and, like every freeform send,
-only inside the provider's 24-hour customer-service window. An out-of-window form
-notification **fails loudly** (synchronously or as a `failed` delivery status),
-never silently downgraded to a template or to text.
 
 The in-app record of every form notification stores the `schema` alongside the
 message, on the channel path too, so the feed shows what was asked for — but the inbox record itself is never
@@ -314,24 +251,13 @@ inbox.
 
 ### Entries the platform writes
 
-Besides the notifications tools and doors send, the platform writes entries of its own to the
-deployment-wide feed (no `audience`, so every administrator reads them) when an administrator must act:
-
-- `A pending state save failed; its subjects are held until it is retried or discarded. Save
-  {id}, run {run}, phase {phase}: {error}` — see [pending saves](/concepts/states#pending-saves).
-- `Pending state save {id} was discarded: what it had not applied is dropped, records already
-  applied stay.` — an operator discarded a failed save, or one held for its turn's reply.
-
-When the feed cannot take such an entry (its store is unconfigured, or the write fails), the
-platform logs an ERROR naming the save and counts it in
-`tai42_state_outbox_notify_failures_total`.
+Besides the notifications tools and doors send, the platform writes entries of its own when
+something needs a person: a [pending state save](/concepts/states#pending-saves) that failed
+and is held until it is retried or discarded, for example.
 
 <Note>
-The CLI `tai notifications notify` exposes `--channel`, `--recipient`, `--media`,
-`--template`, `--options`, `--sections`, `--location`, `--header`, `--footer`, and
-`--schema` (each rich form a JSON string validated into its contract model), but **no
-`--audience`** — addressing a specific identity is available on the tool and the API
-only.
+The CLI [`tai notifications notify`](/reference/cli/notifications) has **no `--audience`** —
+addressing a specific identity is available on the tool and the API only.
 </Note>
 
 ## See also

@@ -16,14 +16,10 @@ Please read that page before opening a documentation pull request.
 - **Follow the style guide.** [STYLE.md](STYLE.md) fixes the voice, tense, and
   vocabulary every page on the site follows; it is a mandatory input to any
   narrative page.
-- **Never hand-edit generated reference.** `reference/cli/`,
-  `reference/python-sdk/`, `reference/studio-sdk/`, `reference/capability-map.mdx`,
-  `reference/settings.mdx`, `openapi.json`, the `plugins/` section, and the
-  standard-toolbox table in
-  `guides/standard-toolbox.mdx` are written by the generators in `scripts/`.
-  Change the source repository or the generator and regenerate;
-  `scripts/check_drift.py` fails the build when a committed page differs from a
-  fresh regeneration.
+- **Never hand-edit generated reference.** [Generated reference](#generated-reference)
+  says where the generated files are named. Change the source repository or the generator
+  and regenerate; `scripts/check_drift.py` fails the build when a committed page differs
+  from a fresh regeneration.
 - **Examples are single-sourced and executed.** Every worked example lives once
   under `examples/`. `scripts/sync_examples.py` renders it into
   `snippets/examples/` for the guides to import, and `scripts/run_examples.py`
@@ -31,42 +27,23 @@ Please read that page before opening a documentation pull request.
   declares in its `#|` metadata block. Edit the file under `examples/`, never
   the generated snippet.
 - **The site must still build.** `scripts/check_docs.py` is the offline stand-in
-  for the hosted Mintlify build: it validates that `docs.json` parses, that
-  every navigation entry and redirect resolves to a real page, and that every
-  internal link points at an existing page or asset.
+  for the hosted Mintlify build; its docstring lists what it validates.
 
 ## Layout
 
-Narrative content:
+Each section of the site is a directory of `.mdx` pages, and `docs.json` holds the
+navigation, theme, and redirects. `examples` is the single source of every worked
+example, and `scripts` holds the reference generators, the freshness and integrity
+checks, and their own pytest suite.
 
-- `index.mdx` — the site landing page; `contributing.mdx` — the site's own
-  contributing page
-- `getting-started` — installation, quickstart, and the mental model
-- `concepts` — what each part of the platform is
-- `guides` — task-shaped how-tos
-- `studio` — the Studio UI: screens, login, API keys, plugins, deploy
-- `integrations` — connecting MCP clients (Claude Desktop, Cursor, and others)
-- `marketplace` — browsing, installing, and advisories
+### Generated reference
 
-Generated reference:
-
-- `reference/cli`, `reference/python-sdk`, `reference/studio-sdk`,
-  `reference/capability-map.mdx`, `reference/settings.mdx` — generated from source
-- `plugins/` — the Plugins section, generated from the marketplace registry
-- `reference/api` — the HTTP API section, rendered from the generated
-  `openapi.json`
-- `snippets/examples` — generated MDX wrappers of the `examples` tree, imported
-  by the guides
-
-Tooling and assets:
-
-- `examples` — the single source of every worked example
-- `scripts` — the reference generators, the freshness/integrity checks, and
-  their own pytest suite
-- `ci` — `source-repo-docs-hook.yml`, the workflow template the tai42 monorepo
-  and tai-studio copy in to trigger a reference rebuild
-- `docs.json` — the Mintlify configuration: navigation, theme, and redirects
-- `images`, `logo` — static assets
+- `GENERATED_PATHS` in `scripts/check_drift.py` names the files the offline generators
+  write. Where it names a hand-written page, only the marked table in it is generated.
+- `plugins/` is written by `scripts/gen_plugins.py` from the marketplace registry, except
+  the pages its `HAND_AUTHORED_PAGES` names.
+- `reference/api` is the HTTP API section, rendered from the generated `openapi.json`.
+- `snippets/examples` is written by `scripts/sync_examples.py` from the `examples` tree.
 
 ## Naming
 
@@ -110,7 +87,8 @@ uv run --no-sync pytest
 
 With the `tai-distribution` sibling checked out, `check_docs_refs.py` and `pytest` need the bundled plugins installed, so run them from the monorepo skeleton environment (`cd ../tai42/core/skeleton && uv sync --all-packages --all-extras && uv run --no-sync pytest ../../../tai-docs/scripts -q`); a docs-only clone runs the plain flow above and the distribution-dependent checks report a note and pass.
 
-`make dev` installs the `tai42` monorepo members `core/contract`, `core/kit`, `core/skeleton`, and `plugins/identity-redis` as editable installs for local cross-repo development.
+`make dev` installs the `tai42` monorepo members the `Makefile` names as editable installs
+for local cross-repo development.
 
 Before any commit, run a secret scan over `scripts/` and `examples/` (e.g.
 `detect-secrets scan`).

@@ -48,8 +48,7 @@ mandatory input to anyone authoring narrative content.
 - **the runtime** / **a server** — a running skeleton. Say "the platform" for
   the whole system, "a server" for one running instance.
 - **plugin** — any separately-shipped package that registers through the
-  contract handle (connectors, storage, config, backends, monitoring,
-  verifiers). Reserve the word for these; a tool or extension you write in
+  contract handle. Reserve the word for these; a tool or extension you write in
   your own app is not a "plugin".
 
 Write "MCP client", "the MCP endpoint", "OAuth provider" — lowercase common
@@ -73,10 +72,9 @@ nouns, capitalised product names.
 
 ## The impl-docs boundary
 
-The site documents the **platform** — concepts and contracts. It does not
-document a third-party plugin's specifics; those live in that plugin's own
-repository README, and it appears here only as a catalog row. Plain hyperlinks
-out to a repository are always fine — a link is not documentation.
+The site documents the **platform** — concepts and contracts. It does not document a
+third-party plugin's specifics; those live in that plugin's own README. Plain hyperlinks out
+to a repository are always fine — a link is not documentation.
 
 The one carve-out is **operator setup for a first-party shipped
 implementation**: the channel guides under Guides and the setup pages under

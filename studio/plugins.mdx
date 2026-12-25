@@ -4,7 +4,7 @@ description: "Extend the Studio shell with pages, panels, tabs, nav entries, and
 icon: "puzzle-piece"
 ---
 
-A Studio plugin extends the browser shell itself — it contributes full pages, rich tool-run panels, settings tabs, sidebar nav entries, and conversation route panels to a running Studio. It is distinct from a server code plugin, which runs in the Python process and adds HTTP surface, while a Studio plugin is a browser ESM bundle that the shell loads at runtime.
+A Studio plugin extends the browser shell itself — it contributes pages, panels and links to a running Studio. It is distinct from a server code plugin, which runs in the Python process and adds HTTP surface, while a Studio plugin is a browser ESM bundle that the shell loads at runtime.
 
 A deployment turns a Studio plugin on by naming its **package** in the server [manifest](/concepts/manifest)'s `studio_plugins` list. Each named package ships its plugin dist alongside a `studio-manifest.json`; the skeleton serves the assets under `/api/plugins/{name}/studio/` and injects them into the shell.
 
@@ -23,14 +23,7 @@ export const register: PluginEntry = (context) => {
 };
 ```
 
-The six methods are:
-
-- **`registerPage`** — a full page mounted under `/plugins/{pluginId}/{path}`.
-- **`registerToolPanel`** — a rich run panel for a tool by name, replacing the auto-generated form.
-- **`registerSettingsTab`** — a tab in the settings area.
-- **`registerNavEntry`** — a sidebar link to one of *this plugin's* pages.
-- **`registerRoutePanel`** — a panel on the drill-in of every conversation route on one channel.
-- **`registerHolderLink`** — the page that shows the holders of one kind the plugin declares (see [Holder links](#holder-links)).
+[`PluginContext`](/reference/studio-sdk/plugin-api#plugincontext) declares every registration method and what each contributes. A tool panel replaces the auto-generated run form of the tool it names.
 
 The host gives one plugin two minutes to load, `register` included; a plugin that takes longer is shown as failed and contributes nothing, and the next plugin loads. The context is **sealed** once `register` settles or that time is over: a registration made afterward (from a deferred timer or a post-resolve microtask) throws instead of silently dropping, and a `register` that throws commits nothing. The host stamps each contribution with the plugin's identity, so a plugin never supplies its own id and two plugins may register the same `path` without colliding.
 
@@ -60,7 +53,7 @@ Navigate between a plugin's own pages with the `usePluginNavigation` hook, whose
 
 `registerNavEntry` adds a sidebar link, and its `path` must match a page the same plugin also registers — a nav entry with no backing page is a dead link and is **rejected loudly**. The optional `icon` is a component rendering a square inline SVG that fills its box and draws with `currentColor`; the host constrains it to a fixed 1em box, `aria-hidden` (the title is the accessible name). The icon's bytes live inside the bundle, so there is no external fetch and no CSP change. Omit it for a text-only entry, exactly like the core nav.
 
-The optional `section` names the sidebar group the entry renders in — one of the built-in sections (`Capabilities`, `Connections`, `Doors`, `Activity`, `Administration`). A named built-in section places the entry inside that group, after its core rows; omit it (or name an unrecognised section) and the entry renders in a single shared **Plugins** section placed after the core sections. Every such entry — from every contributing plugin — lands in that one group, each keeping its own title and its own host-applied provenance badge.
+The optional `section` names the sidebar group the entry renders in — one of the built-in sections [`NavEntrySection`](/reference/studio-sdk/plugin-api#naventrysection) names. A named built-in section places the entry inside that group, after its core rows; omit it (or name an unrecognised section) and the entry renders in a single shared **Plugins** section placed after the core sections. Every such entry — from every contributing plugin — lands in that one group, each keeping its own title and its own host-applied provenance badge.
 
 The same set is declared statically in the plugin's `studio-manifest.json` under `contributions.nav_entries`, so the server-side catalog and read surfaces can report a nav-contributing plugin without executing its bundle. That manifest field is the declarative parity of the runtime `registerNavEntry` for the page path only — its schema is a `list[str]` of page paths and cannot carry `section`, which is a runtime-API field alone. It carries the same backing rule: every `nav_entries` entry must appear in the plugin's `pages`, or manifest load fails loudly.
 
@@ -70,8 +63,9 @@ When a rename, a delete or a detach is refused because something still uses the 
 the Studio lists each holder the server returns, and links each one to the screen that
 fixes it. A holder of a core kind links to its core screen. A plugin that declares its own
 holder kind registers the page that shows it with `registerHolderLink({ kind, resolve })`:
-`resolve` receives the holder entry (`kind`, `tag`, `name`, `locator`, `summary`) and returns a
-`{ pagePath, params?, search? }` target on one of the plugin's own pages. A count holder —
+`resolve` receives the holder entry and returns a
+[`HolderLinkTarget`](/reference/studio-sdk/plugin-api#holderlinktarget) on one of the plugin's
+own pages. A count holder —
 the holders of one kind and tag the caller's role cannot read, sent as one entry whose `name`
 is the tag and whose `locator` is only `{ count }` (see [Holders a role cannot
 read](/concepts/presets#holders-a-role-cannot-read)) — names no holder, so the list shows its
@@ -101,7 +95,7 @@ export const register: PluginEntry = (context) => {
 };
 ```
 
-- The panel receives `{ pluginId, route }`, where `route` is the `channel`-door row as `GET /api/conversations` lists it.
+- The panel receives [`RoutePanelProps`](/reference/studio-sdk/plugin-api#routepanelprops), where `route` is the `channel`-door row as `GET /api/conversations` lists it.
 - One panel per channel deployment-wide: a second registration for the same channel, by this or another plugin, throws and that plugin loads nothing.
 - The panel renders inside a region named by its `title`; a panel that throws is contained in an error card labelled with that title, and the rest of the drill-in keeps working.
 - `requiredCapabilities` gates it like every other contribution — absent means a full projection only.
@@ -139,10 +133,11 @@ for every property carrying the
 
 ## Building the bundle
 
-A plugin's build leaves `react`, `react-dom`, `react/jsx-runtime`, `react-dom/client`, and
-`@tai42/studio-sdk` unbundled: the Studio's import map serves the one shared copy of each,
+A plugin's build leaves the modules the Studio shares unbundled, React and
+`@tai42/studio-sdk` among them: the Studio's import map serves the one shared copy of each,
 so the plugin binds the host's React and design system. A bundled copy of React breaks the
-React singleton.
+React singleton. `SHARED_EXTERNALS` in tai-studio's `apps/studio/vite.config.ts` names the
+modules the shell itself leaves to that map.
 
 Vite's `rollupOptions.external` keeps an `import` of these modules external. When a
 bundled CommonJS dependency calls `require('react')`, that call is left to Rolldown's
@@ -152,17 +147,13 @@ the map resolves.
 
 ## The plugin manifest
 
-Every plugin ships a `studio-manifest.json` next to its dist. It is parsed strictly — an unknown field is a loud rejection — and carries:
+Every plugin ships a `studio-manifest.json` next to its dist. It is parsed strictly — an unknown field is a loud rejection — against the `StudioPluginManifest` model in the skeleton's `plugins/registry.py`, which holds its fields.
 
-- **`name`**, **`version`** — the plugin's package identity.
-- **`api_version`** — the Studio-plugin API version the bundle targets (see below).
-- **`entry`** — the ESM bundle filename the host imports.
-- **`integrity`** — a map of every emitted asset filename (the entry bundle and every lazy chunk, plus any stylesheet) to its `sha384-<base64>` subresource-integrity hash. The host serves only integrity-listed files and injects each with its SRI hash.
-- **`contributions`** — the declared `tool_panels`, `pages`, `settings_tabs`, `nav_entries`, and `route_panels` (channel names; defaults to none).
+The `integrity` map covers every emitted asset, lazy chunks and any stylesheet included: the host serves only integrity-listed files and injects each with its subresource-integrity hash.
 
 ## The api_version gate
 
-The plugin API carries a single monotonic integer, `STUDIO_PLUGIN_API_VERSION` (currently `6`), bumped only on a **breaking** change to the plugin API, to the public prop surface of a design-system component the SDK exports, or to the design-token names (`TOKEN_NAMES`), the only names a plugin styles through (a rename or a removal is a break; a new name is not). The host accepts a plugin **iff** the plugin's targeted `api_version` exactly equals the host's; anything else is rejected with a "must be rebuilt" error card, and the plugin commits nothing.
+The plugin API carries a single monotonic integer, [`STUDIO_PLUGIN_API_VERSION`](/reference/studio-sdk/plugin-api#studio_plugin_api_version), bumped only on a **breaking** change to the plugin API, to the public prop surface of a design-system component the SDK exports, or to the design-token names (`TOKEN_NAMES`), the only names a plugin styles through (a rename or a removal is a break; a new name is not). The host accepts a plugin **iff** the plugin's targeted `api_version` exactly equals the host's; anything else is rejected with a "must be rebuilt" error card, and the plugin commits nothing.
 
 Equality is the correct gate because additive changes never bump the version — a host that gains a new optional capability keeps the same version, so every existing plugin keeps loading. The one asymmetry the equality gate leaves is a plugin that *uses* a newer capability on an *older* host that lacks it; that fails loudly by construction (calling a context method the host does not define throws during `register`, caught as that plugin's error card), never through silent negotiation.
 
@@ -173,7 +164,7 @@ A plugin styles itself in exactly one of two sanctioned ways, and no other:
 1. **SDK components plus inline styles** that read the design-system tokens (`var(--tai-*)`). Raw Tailwind utilities are host-internal and are not part of this contract.
 2. **A plugin-shipped scoped stylesheet**, listed as a `.css` asset in the manifest `integrity` map and host-injected as an SRI'd `<link rel="stylesheet">` before the bundle's JS is imported.
 
-A scoped stylesheet is bound by three hard rules:
+A scoped stylesheet is bound by hard rules:
 
 - **No global resets or preflight** — never style `html`, `body`, `:root`, `*`, or bare element selectors at the top level.
 - **Scope every selector** under a plugin root class the plugin renders itself, prefixed with the plugin's own package name.

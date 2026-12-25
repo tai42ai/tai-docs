@@ -5,9 +5,7 @@ icon: "tower-broadcast"
 ---
 
 The worker bus is how a live change reaches every process in a deployment. When
-one worker persists a config change — a reloaded tool, a replaced manifest, a
-soft restart, a [settings-profile](/concepts/config-and-secrets#settings-profiles)
-apply, a compiled-template-cache eviction — the bus carries that change to every
+one worker persists a config change, such as a replaced manifest, the bus carries that change to every
 other worker on the same bus and collects a per-worker outcome, so the whole fleet
 converges instead of one process drifting ahead of its siblings. Each skeleton major
 has a bus of its own, so workers of another major are
@@ -23,8 +21,8 @@ there is exactly one bus. You do not author a bus or name one in a manifest — 
 configure the single built-in with environment variables, and that is the whole
 surface.
 
-This is a deliberate line. A [backend](/concepts/backends) is a plugin — you pick
-celery, rq, or arq. The bus is not: fan-out is the app's own concern, so a
+This is a deliberate line. A [backend](/concepts/backends) is a plugin you
+pick. The bus is not: fan-out is the app's own concern, so a
 backend-runtime process receives fleet changes through the bus exactly like a
 serving HTTP worker, and carries no fan-out surface of its own.
 
@@ -39,7 +37,7 @@ export TAI_BUS_REDIS_URL="redis://localhost:6379/0"
 
 With `TAI_BUS_REDIS_URL` unset the bus is **off**, and the process runs on a no-op
 local variant: a mutation applies in that one process and reaches no sibling. That
-is the correct, supported shape for exactly one deployment shape — a single
+is the correct, supported variant for one deployment shape — a single
 worker, in `file` config mode, with no backend — and the wrong shape for every
 other (see [Boot rules](#boot-rules) below).
 
@@ -48,8 +46,8 @@ Redis modules are required.
 
 ## Boot rules
 
-Three deployment shapes cannot converge without the bus, so `tai serve` and
-`tai backend` **refuse to start** without `TAI_BUS_REDIS_URL` when any holds:
+Some deployment shapes cannot converge without the bus, so `tai serve` and
+`tai backend` **refuse to start** without `TAI_BUS_REDIS_URL` when any of these holds:
 
 - **More than one server worker.** Sibling workers would serve stale config after
   a reload with no channel to converge on. Under `tai serve --workers N` (`N > 1`),
@@ -63,7 +61,7 @@ Three deployment shapes cannot converge without the bus, so `tai serve` and
   config, and a pod cannot see its own replica count, so `kubernetes` mode always requires
   the bus.
 
-A fourth shape is refused whatever the deployment: a process that reaches the bus only
+One more shape is refused whatever the deployment: a process that reaches the bus only
 through a stored copy of the bus URL (`TAI_BUS_REDIS_URL`, `TAI_BUS_REDIS` or `TAI_DEFAULT_REDIS_URL`) or
 of `TAI_BUS_NAMESPACE` while another worker on that same bus has its deployment set that
 key. The stored copy counts nowhere once a worker's deployment sets the key, and a process
@@ -125,9 +123,8 @@ reloads and manifest replaces to the wrong fleet.
 
 Workers of two skeleton majors on one Redis and namespace are two separate fleets:
 each major has a bus of its own under its own root. Neither reads the other's
-presence rows or receives the other's ops, so every bus op — a reload (the soft
-restart), a recycle, an MCP or tool reload or removal, a template-cache eviction, a
-deployment-keys change — reaches only the workers of the major that sent it. Each major numbers its own slots, so both
+presence rows or receives the other's ops, so every bus op reaches only the workers of the major
+that sent it. Each major numbers its own slots, so both
 can hold a `serve-1`.
 
 Every census read sees its own major alone: `tai fleet workers` and the fleet report
@@ -177,53 +174,36 @@ the current one.
 A worker advertises itself in a presence key whose value is the single source
 every fleet surface reads:
 
-| Field | What it carries |
-| --- | --- |
-| `kind` | `serve` or `backend`. |
-| `pid` | The OS process id. |
-| `generation` | The life counter for this slot. |
-| `joined_at` | When this life claimed the slot — the fleet's join time. |
-| `beat_at` | The last heartbeat — the "seen-since" a surface renders. |
-| `state` | `ready`, `resyncing`, or `recycling` (below). |
-| `drain_seconds` | The bound the worker announces for its stop, written with `state: recycling` as it starts to leave: its runtime's stop phase plus the app's shutdown bounds (see [What a leaving worker announces](#what-a-leaving-worker-announces)). Unset while the worker is not leaving. |
-| `deployment_keys` | The names this worker's own environment sets, never their values — what [the deployment owns](/concepts/config-and-secrets#deployment-values-and-stored-values) is judged from every worker's names. |
-| `env_readers` | The digest of a description of every settings name this worker reads (names and how they nest, never values), kept on the bus under that digest. Workers that read the same names share one description, and each beat leaves it at least twice that worker's heartbeat TTL to live without ever shortening it, so it outlives every live row that names it, whatever each worker's heartbeat TTL. |
-| `last_op` | The last op this worker applied and its outcome — absent until it has applied one. |
+It carries the worker's life (its kind, generation, join time and last heartbeat), its state,
+the last op it applied, and the names its own environment sets, never their values: what
+[the deployment owns](/concepts/config-and-secrets#deployment-values-and-stored-values) is
+judged from every worker's names. A leaving worker adds the drain it announces
+([below](#what-a-leaving-worker-announces)). The fields are the `_PresenceValue` model's, in
+`tai42_skeleton/app/bus/models.py`.
 
-The `state` is written live by the worker itself:
+The `state` is written live by the worker itself; its values are the `WorkerState` schema's, in
+the [HTTP API reference](/reference/api/index).
 
-- **ready** — booted, resynced, and serving.
-- **resyncing** — running its boot or reconnect resync; it converges to `ready`
-  when the resync finishes.
-- **recycling** — leaving gracefully: a departure it decided (a recycle among
-  them), or the start of a graceful stop decided outside it (a rolling restart, a
-  scale-down). It is on its way out, not coming back under this life. The row reads
-  `recycling`, with its `drain_seconds`, from that moment through the stop's
-  shutdown handlers; the stop then deletes it, before tearing down the worker's
-  resources. A stop decided outside starts at its first stop signal, `SIGTERM` or
-  `SIGINT`, on either worker kind. A recycle decision and an outside stop are the
-  same leaving: a roll that reaches a worker already stopping finds it leaving,
-  waits out its announced drain, and asks for no second stop, and a roll handed to
-  that worker is refused as already leaving.
+A `recycling` worker is leaving gracefully, by a departure it decided or by the start of a
+graceful stop decided outside it. It is on its way out, not coming back under this life. The row reads
+`recycling`, with its `drain_seconds`, from that moment through the stop's
+shutdown handlers; the stop then deletes it, before tearing down the worker's
+resources. A stop decided outside starts at its first stop signal, `SIGTERM` or
+`SIGINT`, on either worker kind. A recycle decision and an outside stop are the
+same leaving: a roll that reaches a worker already stopping finds it leaving,
+waits out its announced drain, and asks for no second stop, and a roll handed to
+that worker is refused as already leaving.
 
 ### What a leaving worker announces
 
 The `drain_seconds` a leaving worker writes is the bound of its stop, read when the
 stop begins: its runtime's stop phase, then the app's lifespan shutdown,
-whose steps run one after another within the bounds the app's modules declare — the
-hook-run attempts twice `HOOKS_RUN_SHUTDOWN_GRACE_SECONDS`, the credential
-refreshes' close wait (30 s, for a refresh to finish its write-back), the states
-outbox `STATES_OUTBOX_SHUTDOWN_GRACE_SECONDS`, and the tool-run supervisors
-`TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS`: 100 s at the defaults. A `tai serve`
-worker's stop phase is its graceful-shutdown cap (`APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN`,
-10 s by default), so it announces 110 s at the defaults. A `tai backend` worker's stop
-phase is its backend's drain bound — for the shipped backends, the job budget plus a
-30 s grace (arq: its job-completion wait plus the grace) — so a shipped backend
-announces 430 s at the defaults. A fleet restart waits each worker's announced drain,
-plus the start-and-rejoin step, for it to go and its replacement to join. One wait
-falls outside the announced drain: a Celery worker run with `-B` waits up to 10 s
-more, after its drain, for its embedded beat to end (see
-[the Celery backend](/plugins/tai42/backend-celery#worker-lifecycle)).
+whose steps run one after another within the bounds the app's modules declare. A `tai serve`
+worker's stop phase is its graceful-shutdown cap (`APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN`), and a
+`tai backend` worker's is its backend's drain bound. The bounds a deployment
+sets are in the [settings reference](/reference/settings). A fleet restart waits each worker's
+announced drain,
+plus the start-and-rejoin step, for it to go and its replacement to join.
 
 ### A blip does not drop a worker
 
@@ -269,30 +249,11 @@ live worker keeps renewing its slot claim while it applies, so a slow apply is
 waited on to the end of the window. A presence row that lapsed while the slot claim
 still holds ends nothing: that worker is still waited on. Beyond a plain
 applied/failed, the report names, honestly, every worker the change did not
-cleanly reach:
-
-- **missing** — the worker never acknowledged the op by the end of the apply
-  window while its slot claim stayed held: it is alive but silent. A silent worker
-  whose slot claim could not be re-read at the end of the window, because the bus
-  read failed, is reported `missing` too: its life is unknown, and the row's detail
-  says its life could not be re-read.
-- **departed** — the life the op was sent to ended before it answered: its slot
-  claim is gone, or a newer life holds its slot (a rolling restart, a
-  worker recycling itself, or a `SIGKILL` mid-reload).
-- **timed_out** — the worker acknowledged the op but did not finish applying it
-  inside the apply window, which covers its full drain budget: its reload is stuck
-  past it. Read that worker's log (the retire names the step that overran) and
-  verify with the fleet census or a fleet reload.
-- **resyncing** — the worker is mid-resync (a boot or a reconnect) and was not in
-  a ready state to take the op; it converges on its own resync.
-- **recycling** — the worker is leaving gracefully (a recycle, or any graceful
-  stop); it converges by ending its old life, not by applying this op, and under a
-  supervisor a fresh life then takes its slot. A worker whose stop began after the
-  op went out, and that sent no answer by the end of the apply window, is reported
-  `recycling` too: its row reads `recycling` and its slot claim is still held.
-- **stale** — the worker's row is past the freshness gate, so its state can no
-  longer be trusted: reconnecting or dead, unknown until it returns or its row
-  expires. A `stale` row carries no promise it will converge.
+cleanly reach, with the outcome that says why: alive but silent, gone before it answered, or
+still applying at the end of the window, for example. The outcomes are the `OpOutcome`
+schema's, in the [HTTP API reference](/reference/api/index); [Manage a
+fleet](/operate/manage-a-fleet) covers reading the report. For a worker still applying at the end of the
+window, read that worker's log: the retire names the step that overran.
 
 A worker that was not in a ready, freshly-beating state is reported as its actual
 condition rather than silently skipped, so a broadcast stays honest about who it
@@ -301,8 +262,7 @@ broadcast could not converge is reported, logged, and surfaced in the UI — a
 failed propagation is never a fake success.
 
 A recycle-class env change — a [settings-profile](/concepts/config-and-secrets#settings-profiles)
-apply or an env write (`tai config env set`, the Studio editor, a backup restore, a
-plugin install), and every reload that names a recycle-class key — drives one more
+apply or an env write, and every reload that names a recycle-class key — drives one more
 thing over the bus: after the reload fans out, the writer censuses the fleet on the bus
 and orchestrates a process recycle across the serve/backend workers it names; a change
 made under a bound hands that roll to the worker it runs for, which orchestrates it after
@@ -335,8 +295,7 @@ deployment's environment and restart the deployment.
 ## Template-cache eviction over the bus
 
 A change to stored template content evicts the compiled-template cache fleet-wide,
-not just on the worker that made the change. A template write, a template delete,
-a directory delete, and the manual `tai templates clear-cache` each broadcast a
+not just on the worker that made the change. Each such change broadcasts a
 cache eviction over the bus, and every worker drops the affected compiled
 templates so none serves a stale compilation. The op response carries the same
 per-worker `fanout` report the mutation pipeline returns — one row per worker — and
@@ -350,7 +309,7 @@ The eviction rides the bus, so it reaches only the sender's skeleton major; the
 [note on two majors](#two-skeleton-majors-on-one-namespace) covers how long the other
 major can serve its cached copy.
 
-On a persist-across-jobs backend — a **celery prefork** pool, whose forked
+On a persist-across-jobs backend — one whose forked
 children hold their own in-memory caches for the life of the child — a
 template-eviction or any registry-mutating fleet op turns the pool over **once**
 after it applies, so a forked child can never take new work with a stale
@@ -396,15 +355,9 @@ bus-enabled process refuses to boot or reload, and a config change is refused, w
 the window is below that floor; raise the window with the drain budget, adding the
 reload's own time.
 
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `TAI_BUS_REDIS_URL` | unset | Redis URL that enables the bus. Unset = bus off (single-worker, `file` mode, no backend only). |
-| `TAI_BUS_NAMESPACE` | `tai` | With the running skeleton's major, roots every bus key and channel under `{namespace}:v{major}`. Unique per stack on a shared Redis; workers of two majors on one namespace are two fleets. |
-| `TAI_BUS_APPLY_TIMEOUT` | `90.0` | Seconds a mutation waits for every live worker to finish applying — the report cut; a worker whose life ends is reported `departed` without waiting it out. Never below three drain budgets (refused at boot, on every reload and on every config change). The default covers three default drains, the fork quiesce, the MCP re-probes, the rebuild and the post-apply hooks; each post-apply handler receives the seconds left of it, measured from the worker's receipt of the op. |
-| `TAI_BUS_HEARTBEAT_TTL` | `15.0` | Presence-key TTL. A worker refreshes it at a third of this; a transport blip leaves the key to this TTL and the worker re-verifies its slot on reconnect (presence survives a brief wobble), while a frozen or killed worker's row goes stale and then leaves the census within one TTL rather than blocking every op. |
-| `TAI_BUS_LOCK_LEASE_SECONDS` | `30.0` | Seconds a fleet lock outlives its holder's last refresh, so a crashed holder's lock frees after this time. Fleet locks serialize changes that must run one at a time across every worker, such as a [jq library](/concepts/jq-library#one-write-at-a-time) write; the lock is a Redis key under `{namespace}:v{major}:bus:lock:`. |
-| `TAI_BUS_LOCK_REFRESH_SECONDS` | `10.0` | Seconds between refreshes of a held fleet lock. Must be below `TAI_BUS_LOCK_LEASE_SECONDS`; a process with a refresh at or above the lease refuses to start. |
-| `TAI_BUS_LOCK_WAIT_SECONDS` | `120.0` | Seconds a change waits for a fleet lock another holder has before it is refused with a `503` naming the lock. |
+The variables and their defaults are in the settings reference:
+[`BusRedisSettings`](/reference/settings#busredissettings) for the connection,
+[`BusSettings`](/reference/settings#bussettings) for the rest.
 
 ## See also
 
