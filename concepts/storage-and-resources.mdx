@@ -109,32 +109,10 @@ and starts `directory '<path>' cannot be deleted` for a directory delete. A hold
 be read fails the delete with a `500`, `<first line>: a holder could not be read (<error type>)`,
 and nothing is deleted.
 
-A stored text a [state template](/concepts/states#template-jq)'s program body reads is checked
-when it is written, too. A body reads the text it names by id and every text that one includes,
-extends or imports, at any depth. Every write of a stored object, each row of a
-[backup restore](/operate/backup-and-restore) included, first compiles, with the new content in place,
-every state template one of whose bodies reads the written id, exactly as the template's save
-compiles it, as the writer. When any of them fails, the write is refused (`409`) and nothing is written, so no
-write leaves a saved template with a program body its save would refuse:
-
-```text
-stored text 'jq/count' cannot be written — held by:
-- state template 'counted' uses 'jq/count' at template_jq.total.jq; the new text fails there: <the compile error>
-store a text they accept
-```
-
-Each holder line names the template and the sites whose bodies read the text, and the
-answer's `holders` list carries the same entries in the caller's view. Content that is not UTF-8
-text is refused by every template whose bodies read the id (`the new content is not UTF-8
-text`). A restore judges each row on the store as the restore leaves it — the state templates and
-texts it restores stand in for the stored ones — and names a refused row with its reason in
-the storage section's `errors`; the rest of the section still restores. With the states feature off, no state
-template judges a write.
-
-A body that meets a stored text the writer cannot read is not judged by the write: it is judged
-where it runs, as the user it runs for. The [jq library](/concepts/jq-library) judges a write the
-same way: a write of a text a library file includes is refused when the library, rendered as the
-writer with the new text in place, no longer builds, and the library's holder line comes first.
+A write of a stored text compiles nothing that reads it. A
+[state template](/concepts/states#template-jq)'s programs and the [jq library](/concepts/jq-library)'s
+files are rendered once, when they are saved or uploaded, so each takes up a changed text at its own
+next save or upload, and is checked then.
 
 A plugin that caches something built from rendered templates follows the same eviction.
 `tai42_app.storage.template_reads()` is a context manager that records, into the set it
@@ -146,26 +124,6 @@ handler registered with `@tai42_app.storage.on_template_evicted` is called with 
 answers whether an id is dropped) on every process that drops template content, the one
 that made the write included. Keeping the recorded ids beside a cached entry and dropping
 the entries the eviction covers refreshes exactly what read the changed content.
-
-### jq library referees
-
-Every write of the [jq library](/concepts/jq-library) builds the library it would store and,
-before anything is written, compiles every stored state template's programs against it (see
-[One write at a time](/concepts/jq-library#one-write-at-a-time)). A plugin that stores jq
-programs of its own has them checked the same way by registering a `JqLibraryReferee` (from
-`tai42_contract.tools`) with `tai42_app.storage.register_jq_library_referee`. The referee is a
-coroutine called with every file the write names — each file id under `jq-library/` mapped to
-its new text, or `None` for a file the write removes; a file named with the text already stored
-is included — while the library the write would store is
-the current library, so every program it compiles sees that library. It answers one line per
-stored program its plugin holds that no longer compiles, naming the holder, the program and the
-compile error, or `[]` when none breaks, and it changes nothing. Any line refuses the write
-with a `422` that lists the lines of every referee
-(`the jq library this write makes breaks stored jq programs: <line>; <line>`), and nothing is
-written. A referee that raises, or answers anything other than a list or tuple of strings, fails the
-write. Referees run under the library's fleet lock on every library write, the HTTP doors and a
-backup restore alike, so a referee's time adds to every write. Registering the same referee
-twice raises.
 
 ### Locale variants
 
@@ -215,13 +173,11 @@ before sending, since their HTTP clients would rewrite it, and send every other
 spelling, showing the server's refusal. Upload takes exactly one of `--text` (verbatim)
 or `--base64` (decoded bytes), and an existing id is overwritten.
 
-The store's `jq-library/` place holds the [jq library](/concepts/jq-library) files, which
-are checked as one library, and against every stored state template's programs, before they
-are written. They are platform objects, not stored files: the storage and template doors list,
-read and delete none of them, and a write through those doors whose key is `jq-library` or lies
-under it is refused with a `400` naming the library's own doors. A backup carries them in its
-own `jq_library` section,
-never in the `storage` section.
+The store's `jq-library/` place holds the [jq library](/concepts/jq-library) files, whose defs are
+checked before they are written. They are platform objects, not stored files: the storage and
+template doors list, read and delete none of them, and a write through those doors whose key is
+`jq-library` or lies under it is refused with a `400` naming the library's own doors. A backup
+carries them in its own `jq_library` section, never in the `storage` section.
 
 The presence answer (`GET /api/storage` / `tai storage info`) is a core,
 always-mounted read: it is answerable in every deployment, including one that mounts
