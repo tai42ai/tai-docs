@@ -70,6 +70,11 @@ is not a canonical key, is refused with the line
 `stored id '<id>' at <site> is not a stored template`. A restore runs the same check, and
 restores the `storage` section before every section whose records it checks.
 
+An inline text is checked the same way: each file it includes, extends or imports by a literal
+name must be stored too, also one under `ignore missing` and each one in a list. A text kept as
+a stored file is not checked so when it is written: there an include with `ignore missing` passes over a file
+that is not stored, and a list takes the first file that is.
+
 A stored object that something names by id cannot be deleted: the delete is refused (`409`) with
 one line per
 holder, for example `hook 'h' names 'jq/gate' at condition`, and the answer's `holders`
@@ -133,8 +138,9 @@ writer with the new text in place, no longer builds, and the library's holder li
 
 A plugin that caches something built from rendered templates follows the same eviction.
 `tai42_app.storage.template_reads()` is a context manager that records, into the set it
-yields, every template id a render inside the block reads — a by-id render's whole locale
-fallback chain and every `{% include %}`, `{% extends %}` and `{% import %}` target. A
+yields, every template id a render inside the block reads — every id a by-id render may try,
+one per language and the bare one, and every `{% include %}`, `{% extends %}` and
+`{% import %}` target. A
 handler registered with `@tai42_app.storage.on_template_evicted` is called with a
 `TemplateEviction` (one template id, a directory prefix, or every template; its `covers(id)`
 answers whether an id is dropped) on every process that drops template content, the one
@@ -163,20 +169,20 @@ twice raises.
 
 ### Locale variants
 
-A template renders against the [subject's `locale`](/concepts/client-conversations#the-persons-locale)
-when the render carries one — the template author never selects a language. A locale-scoped
-variant lives at `"{id}@{subtags}"` (for example `greeting@he-IL`, `greeting@he`), and a render
-for a locale walks a **fallback chain** from the most specific subtag form to the least, then to
-the bare default id: `he-IL` resolves `greeting@he-IL` → `greeting@he` → `greeting`, returning
-the first stored variant. When **none** of the chain is stored — no variant and no bare default —
-the render refuses **loudly**, naming the template and locale, rather than silently rendering the
-wrong language. A `None` locale (the locale-agnostic callers — hooks, authz, access control)
-renders the bare id unchanged.
+A template renders for [the conversation's languages](/concepts/client-conversations#the-conversations-language)
+when the render carries them — the template author never selects a language. A variant for a
+language lives at `"{id}@{tag}"` (for example `greeting@he-IL`, `greeting@he`). The render tries
+the variant of each language in order, then the bare id, and takes the first one stored: for the
+languages `he-IL`, `he`, `fr` it tries `greeting@he-IL` → `greeting@he` → `greeting@fr` →
+`greeting`. When **none** of them is stored, the render refuses **loudly**, naming the template
+and the languages, rather than silently rendering the wrong one. A render that carries no
+language (hooks, authz, access control) reads the bare id unchanged.
 
-The locale also drives the **`list_format`** filter: a template writes `{{ names | list_format }}`
+The first language also drives the **`list_format`** filter: a template writes `{{ names | list_format }}`
 (with an optional CLDR list style, `standard` by default) and the separator and final connective
-come from the resolved locale's CLDR list patterns. It reads the locale the render resolved, never a
-template argument; a render that resolved no locale, or a locale with no CLDR data, raises loudly.
+come from that language's CLDR list patterns. It is the conversation's first language, also where
+the template found is another language's variant, and never a template argument; a render that
+carries no language, or one with no CLDR data, raises loudly.
 
 ## Managing stored content
 
@@ -200,9 +206,13 @@ so a UI renders it cleanly) while every CRUD door answers an honest `501` rather
 than a fabricated default. A store key is a relative, `/`-separated name with no
 empty, `.` or `..` segment, no backslash and no NUL. The storage file actions, the template
 doors, both entry doors and restore refuse any other spelling with a `400` (a per-row
-error on restore). The CLI and the Studio refuse a key with a `.` or `..` segment
+error on restore). A key sent in the address of a request passes the access-control guard
+first: with access control on, a signed-in caller's address with an empty or `..` segment, or
+a `.` before its end, is refused there with a `403`. An address that only ends in a slash, an
+upload, whose key is in the body, and a deployment with access control off get the store's
+`400`. The CLI and the Studio refuse a key with a `.` or `..` segment
 before sending, since their HTTP clients would rewrite it, and send every other
-spelling, showing the server's `400`. Upload takes exactly one of `--text` (verbatim)
+spelling, showing the server's refusal. Upload takes exactly one of `--text` (verbatim)
 or `--base64` (decoded bytes), and an existing id is overwritten.
 
 The store's `jq-library/` place holds the [jq library](/concepts/jq-library) files, which

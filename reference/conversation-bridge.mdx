@@ -169,9 +169,10 @@ through; among its keys:
 `event_id` / (on the api message door) the record's `message_id`, and `inbound.source`
 is the channel registry name / `event:<kind>` / `api`. `turn.subject` is the scope a tool
 target's state binding may read in its `subject_expr`: the route's target, the `person` id (null unless the target's
-multichannel is on) and the resolved `thread` id, with the turn's `locale`. `turn.unseen`
-lists what happened on the thread since the target's own last completed turn — see [what
-the target has not seen](#what-the-target-has-not-seen).
+multichannel is on), the resolved `thread` id, and as `locale` the first of [the conversation's
+languages](/concepts/client-conversations#the-conversations-language) when the turn starts, or, for a
+reply delivered later, when it is mapped, `null` when none is known. `turn.unseen` lists what
+happened on the thread since the target's own last completed turn — see [what the target has not seen](#what-the-target-has-not-seen).
 
 `turn.reply_window` says whether a free-form reply can reach the client right now, as the
 channel reports it for the pair the turn replies on (`our_identity`, the client's address):
@@ -335,8 +336,8 @@ What a conversation-routed flow reads under `flow_graph_kwargs` is on the
 carries no `answer`.
 
 Such a tool turn need not answer synchronously: if it raises an async
-`ask`, the turn parks and its resumed reply is delivered back into the
-originating thread later — mapped through the route's `reply_expr` — the same
+`ask`, the turn parks and its resumed reply is delivered later into the
+conversation the person is in by then — mapped through the route's `reply_expr` — the same
 deliver-back an async ask anywhere gets. A **step-mode** interrupt is the
 exception: a conversation turn cannot drive a step-mode run, so its reply would
 never arrive. Rather than silence a pause nothing can resume, the turn diverts to
@@ -593,7 +594,7 @@ provider does not redeliver in a loop; the event makes an otherwise-silent drop 
 - **`conversations_inbound_rejected`** — emitted when a channel receives content it recognises
   but cannot bridge as a turn, carrying a `reason`: one of the values `InboundRejectionReason`
   declares in `tai42_contract/conversations/inbound_media.py`. The participant receives the
-  route's own notice for that reason when the route sets one
+  route's own notice for that reason when the route holds one in the conversation's language
   ([the route's reply texts](#the-routes-reply-texts)), else one fixed generic notice — and
   this event records the drop, so unsupported content is visible rather than
   silently discarded.
@@ -1038,7 +1039,8 @@ store scoped to that identity:
   tool target's thread; and across
   **every route the person wrote under** (including a route one of its addresses was later
   unlinked from, and a route a send to the person used) its answer records, per-thread transcript indexes,
-  route-thread index memberships and per-thread mode override (the [thread-forget
+  route-thread index memberships, per-thread mode override and [stated
+  language](/concepts/client-conversations#a-run-states-the-language) (the [thread-forget
   machinery](#forgetting-a-thread), reused);
 - its [declared-state](/concepts/states) records — both the person's own
   **`person`-subject** memory (the cross-thread memory a binding scoped to the person) and the
@@ -1447,7 +1449,7 @@ When a reachable channel terminally refuses a turn's reply — an answer over th
 channel's cap, an unrenderable part, a permanent input refusal, or a non-retryable
 send rejection — or reports a message of it `failed` by receipt, the record stays
 `failed` and the participant is sent the platform's fixed could-not-deliver notice once
-(the route's `reply_texts.error` when set, else the built-in default).
+([`reply_texts.error`](#the-routes-reply-texts), else the built-in default).
 
 A transport fault — a retryable send failure, or every attempt spent — ends the record `failed`
 with no such notice, the failed-delivery listing being the only signal. Where the channel had
@@ -1473,8 +1475,8 @@ and the platform sends that reply exactly as the target wrote it.
 
 - **Turn error** — when a turn fails, the participant reads the first of:
   1. the **target's reply**, when its failure carries one, whoever sent the turn;
-  2. on a turn the participant sent, the route's own `reply_texts.error` (set with
-     `--reply-error`);
+  2. on a turn the participant sent, the route's own `reply_texts.error` in the conversation's
+     language (set with `--reply-error`);
   3. on a turn the participant sent, the built-in default `"Sorry, something went wrong
      handling your message. Please try again."`
 
@@ -1494,9 +1496,9 @@ and the platform sends that reply exactly as the target wrote it.
   reads the line the participant read — never the detail — in
   [`turn.unseen`](#what-the-target-has-not-seen).
 - **Rate-cap slow-down** — `"You are sending messages faster than I can answer.
-  Please wait a moment and try again."` — or the route's `reply_texts.slow_down` when set —
-  sent once per cooldown window; further
-  over-limit messages are dropped as `shed`.
+  Please wait a moment and try again."` — or the route's own
+  `reply_texts.slow_down` — sent once per cooldown window; further over-limit messages are dropped
+  as `shed`.
 
 A target supplies its reply on the failure it reports. A tool raises
 `RunTerminalFailed(outcome, reply="...")`; a parked run that fails on resume raises the
@@ -1504,7 +1506,7 @@ same, or returns `RunFailed(outcome=..., reply="...")`. A [Babelfish](/babelfish
 example, supplies one through its flow-level On Error's
 [Reply](/babelfish#the-participant-reply-on-a-failed-run).
 
-The reply follows the same rule as every [`reply_texts`](#the-routes-reply-texts) member: a
+The reply follows the same rule as every text of [`reply_texts`](#the-routes-reply-texts): a
 non-blank string within its length bound. An invalid reply is refused where the target raises or returns it, and a reply
 that reaches a completion delivery malformed is refused loudly there, with no record written.
 
@@ -1555,32 +1557,54 @@ reply that could not be delivered is a different fact, with an event of its own
 
 ### The route's reply texts
 
-A route may set its own words for every reply the platform sends on its own, in the line's
-language. `reply_texts` is an optional object; each member is optional, and a member left unset
-sends the built-in English text, held in `tai42_skeleton/conversations/turn/`.
-An empty object, an unknown member, or a blank or over-long
-member (each 1 to 2,000 characters) is refused at the route write.
+A route may set its own words for every reply the platform sends on its own, in as many languages
+as it needs. `reply_texts` is an optional object; each member is optional, and holds one text per
+language, keyed by BCP 47 tag:
+
+```json
+{
+  "locale": "en",
+  "reply_texts": {
+    "error": {
+      "en": "Something broke on our side. Please try again.",
+      "de": "Bei uns ist etwas schiefgegangen. Bitte versuche es noch einmal."
+    }
+  }
+}
+```
+
+The participant reads the text of the first of [the conversation's
+languages](/concepts/client-conversations#the-conversations-language) the member holds. A member
+left unset, or that holds none of them, sends the built-in English text, held in
+`tai42_skeleton/conversations/turn/`. A text under `de` also serves `de-CH`; one under `de-CH` does
+not serve `de`.
+
+Refused at the route write: an empty object or member, an unknown member, a malformed tag, two
+spellings of one tag (`de-ch` and `de-CH`), and a blank or over-long text (each 1 to 2,000
+characters).
 
 Each member has its `--reply-*` flag on
-[`tai conversations create`](/reference/cli/conversations), which says when that reply is sent.
+[`tai conversations create`](/reference/cli/conversations), which says when that reply is sent. A
+flag takes `LOCALE=TEXT` and is repeated once per language.
 
-`pairing_code` is a template: it must contain `{pairing_code}` (the code) and may contain
+Each text of `pairing_code` is a template: it must contain `{pairing_code}` (the code) and may contain
 `{expires_at}` (the code's ISO-8601 expiry), with no other field, conversion or format spec.
-Every other member is literal text: a `{` in it is sent as written.
+Every other member's texts are literal: a `{` in one is sent as written.
 
 ```bash
 tai conversations create chat-line --target-kind agent --target-name assistant \
-  --door channel:web --identity assistant --runs-as <key> \
-  --reply-error "Something broke on our side. Please try again." \
-  --reply-pairing-code "Your code is {pairing_code}. It works until {expires_at}."
+  --door channel:web --identity assistant --runs-as <key> --locale en \
+  --reply-error "en=Something broke on our side. Please try again." \
+  --reply-error "de=Bei uns ist etwas schiefgegangen. Bitte versuche es noch einmal." \
+  --reply-pairing-code "en=Your code is {pairing_code}. It works until {expires_at}."
 ```
 
-In the Studio the route dialog carries the same members as its **Reply texts** group; a field
-left blank sends the built-in English reply.
+In the Studio the route dialog carries the same members as its **Reply texts** group, each with a
+row per language: the tag and the text. A reply with no entries sends the built-in English.
 
 <Frame caption="The route dialog's Reply texts group, with the failed-turn and pairing-code replies set.">
-  <img className="block dark:hidden" src="/images/studio/conversation-route-reply-texts-light.png" alt="The Reply texts group of the route dialog, one input per reply, with Failed turn and Pairing code filled in and the rest blank." />
-  <img className="hidden dark:block" src="/images/studio/conversation-route-reply-texts-dark.png" alt="The Reply texts group of the route dialog, one input per reply, with Failed turn and Pairing code filled in and the rest blank." />
+  <img className="block dark:hidden" src="/images/studio/conversation-route-reply-texts-light.png" alt="The Reply texts group of the route dialog, rows of language tag and text under each reply, with an English text for Failed turn and Pairing code and no entries for the rest." />
+  <img className="hidden dark:block" src="/images/studio/conversation-route-reply-texts-dark.png" alt="The Reply texts group of the route dialog, rows of language tag and text under each reply, with an English text for Failed turn and Pairing code and no entries for the rest." />
 </Frame>
 
 ## Checkpoint retention

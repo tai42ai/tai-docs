@@ -106,8 +106,8 @@ GET /api/observability/runs/{trace_id}/trace/outline
 ```
 
 It serves every span of the trace with its parent, kind, status, timing, token
-counts and producer metadata. It costs the backend what the full trace read costs;
-only the response is smaller.
+counts and producer metadata. No span's input or output is read from the backend
+for it.
 
 ### What the backend serves
 
@@ -177,8 +177,12 @@ A run that parks on an async question and resumes later is two dispatches — tw
 rows. The shared `interactionId` joins them: the parked row records the
 interaction it parked on, and the resume's row records the same id. An answer tried
 again while its run is still being driven leaves a further row, `parked`, under the
-same `interactionId`; the run's end is on the row that drove it. `--interaction <id>`
-returns every row of that park.
+same `interactionId`; the run's end is on the row that drove it.
+
+A row keeps the first question it carries. A run resumed from one question that stops on
+another stays under the first, so `--interaction <id>` with the second question's id returns
+only the rows of that question's own answer; the first question's id returns the row that
+stopped on the second.
 
 A run that **resumes or takes** parked interactions itself — a door or tool
 resolving [caller asks](/concepts/asking-the-caller) — records each id it acted on in
@@ -434,9 +438,9 @@ them to its native trace dimensions:
   reads as one session.
 - **`tags`** — the conversation route as `route:{name}`; a registered preset
   dispatch adds `preset:{name}` and `preset-v:{version}` and lifts the version
-  onto the trace's native version dimension. Only the **outermost** preset
-  stamps: a nested sub-preset never pollutes the root identity, and a draft run
-  carries no preset stamp at all.
+  onto the trace's native version dimension. Only the **first** registered
+  preset a run dispatches stamps it: a later one, nested in the first or after
+  it, adds nothing, and a draft carries no preset stamp at all.
 
 <Warning>
 That identity is personal data, and it lands in **your** monitoring backend — so
@@ -474,7 +478,9 @@ mapping.
 
 The writer reads the OpenTelemetry SDK's own standard environment — no
 platform-specific names. Boot refuses without a collector endpoint and without the SDK's
-internal metrics, through which dropped records are counted. The variables, which of them are
+internal metrics, through which dropped records are counted. It also refuses an export queue
+size, delay or batch size that is not above 0, and a queue (`OTEL_BSP_MAX_QUEUE_SIZE`) below
+the batch (`OTEL_BSP_MAX_EXPORT_BATCH_SIZE`). The variables, which of them are
 required and what each does are on the
 [monitoring-langfuse page](/plugins/tai42/monitoring-langfuse#the-writer-the-standard-opentelemetry-environment).
 A recorded value is never truncated.
@@ -504,7 +510,8 @@ field and the error type,
 A reference the backend does not yet hold
 (its ingestion is asynchronous) or has lost answers `502` with the reason "not yet
 available or lost" — retry once ingestion catches up. Every `SecretValue` in a
-recorded value is written as `[secret]`.
+recorded value is written as `[secret]`, and a pydantic URL value is recorded with
+`[secret]` for its password.
 
 ### Dropped and failed records are counted and alerted
 

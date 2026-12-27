@@ -14,6 +14,7 @@ store or of one a plugin registers (see [Register a checkpoint store](#register-
 Every value and default is in the [settings reference](/reference/settings#llmprovidersettings);
 with a conn string set, see also
 [Connection timeouts and retries](/concepts/config-and-secrets#connection-timeouts-and-retries).
+The `sqlite` store has no default connection, so it needs one: the path of its file.
 
 A run may name another provider for itself (a model call's `checkpoint_provider`); see
 [What a per-run provider means](#what-a-per-run-provider-means).
@@ -35,12 +36,17 @@ The `redis` store needs a Redis with the JSON and search modules. Redis 8 ships 
 Redis 7 needs RedisJSON and RediSearch loaded. On a plain Redis the store's setup fails with
 `unknown command 'FT._LIST'`. With `LLM_PROVIDER_CHECKPOINT_CONN_STRING` unset, the store uses the
 base `REDIS_URL`, and when that is unset too the shared `TAI_DEFAULT_REDIS_URL`, so that Redis
-is the one that must provide the modules. See
+is the one that must provide the modules. An address whose query carries `decode_responses`, or a
+`protocol` other than `3`, contradicts what the store needs of its connection and is refused when the
+store opens, naming the option. See
 [Infrastructure by feature](/operate/infrastructure) for what every store needs.
 
 Only a store that survives a restart (a registered store declares whether it does)
 can hold a **parked** run (one waiting on an async `ask`): a paused run must be readable by
 whichever worker later resumes it.
+
+A process has one `memory` store, and keeps it for its whole life: a settings reload leaves its
+threads where they are.
 
 ## Retention: two horizons
 
@@ -139,12 +145,13 @@ result, and — for a finished thread — kept in the finished set so the next s
 again. A filter claims, for example, a thread that backs a parked run. Each names itself as the
 `owner` in the log line and the counter.
 
-A filter that fails fails the sweep. Deleting a thread removes every checkpoint and pending
-write it holds, however many. A checkpoint a run writes while the thread is being deleted is
-deleted again, up to 100 rounds, and then fails the sweep loudly. On the Redis provider one
-delete already repeats until the thread is empty, and fails the sweep sooner: at the first
-round, counting from its second, that leaves the thread holding no fewer checkpoints and writes
-than the round before (`CheckpointDeleteError`, naming the thread and what it still holds).
+A filter that fails fails the sweep. Deleting a thread removes every checkpoint, pending write and
+[shared value](#large-values-are-stored-once) it holds, however many, as one act of the store: a
+delete that stops midway leaves the thread whole. A checkpoint a run writes after the delete is
+deleted again, up to 100 rounds, and then fails the sweep loudly. On the Redis provider a write that
+lands while the thread's keys are being read makes the delete begin again, up to 100 rounds; the sweep
+fails there with `CheckpointDeleteError`, naming the thread, when every round was written into, or
+when a round, counting from its second, leaves no fewer checkpoints and writes than the round before.
 
 The result (its fields are in the [API reference](/reference/api)) lists the threads deleted past
 each horizon and the spared ones, and says in `skipped` why a waiting horizon was not swept.
@@ -156,10 +163,15 @@ process shares.
 
 ### What a per-run provider means
 
+A run that names the deployment's own provider uses the deployment's store. Any other provider opens
+with its own default connection: `LLM_PROVIDER_CHECKPOINT_CONN_STRING` is the address of the
+deployment's store and is given to no other. `sqlite` has no default connection, so it is refused
+unless it is the deployment's store.
+
 - A thread on a per-run `redis` store leaves on its key TTL (the waiting retention), marked or
   not.
 - A thread on a per-run `memory` store lives with its process.
-- A thread on a per-run `postgres` or `sqlite` store is not swept; its marks land in that
+- A thread on a per-run `postgres` store is not swept; its marks land in that
   store's own ledger, so a deployment whose configured provider is that store sweeps them.
 
 ## The store format
@@ -167,13 +179,54 @@ process shares.
 The kit records a **format generation** in each store the first time a saver is built on it (an
 in-process store starts empty with its process and needs none). A store that already holds checkpoints written in another
 format — or with no recorded generation — is refused at that first use with
-`CheckpointStoreFormatError` ("reset the checkpoint store before starting this version"): every
-run, query or sweep that needs it fails loudly until the store is reset. A deployment that
+`CheckpointStoreFormatError`: every run, query or sweep that needs it fails loudly. A deployment that
 uses no checkpoint store never builds a saver and never runs the check. The current generation
-is `CHECKPOINT_STORE_FORMAT_GENERATION` in `tai42_kit/llm/checkpoint/store_format.py`: a store
-written in another one is reset before this version starts on it. Drain in-flight
+is `CHECKPOINT_STORE_FORMAT_GENERATION` in `tai42_kit/llm/checkpoint/store_format.py`.
+
+- Data of an **older** generation, or of none: "reset the checkpoint store before starting this
+  version". [Reset the store](#reset-the-store) before this version starts on it.
+- Data of a **newer** generation: "run the newer version that wrote it". Nothing is wrong with the
+  store, and it is not reset: the process runs an older version than the one that wrote it.
+
+Drain in-flight
 runs before the upgrade: the reset removes every open conversation's memory, every parked run and
 every other run thread the store held.
+
+### Reset the store
+
+Stop every app service first, and start the new version after. The commands below are for the
+Compose bundle; elsewhere, run the same script or statement on the Redis or the database the store
+uses. A store that runs name for themselves (`checkpoint_provider`) is reset the same way.
+
+**`redis`**: delete the store's keys. Every other key of that Redis stays.
+
+```bash
+docker compose exec -T redis redis-cli EVAL "
+local removed = 0
+for _, pattern in ipairs(ARGV) do
+  local cursor = '0'
+  repeat
+    local page = redis.call('SCAN', cursor, 'MATCH', pattern, 'COUNT', 1000)
+    cursor = page[1]
+    for _, key in ipairs(page[2]) do removed = removed + redis.call('UNLINK', key) end
+  until cursor == '0'
+end
+return removed" 0 'checkpoint:*' 'checkpoint_latest:*' 'checkpoint_write:*' 'write_keys_zset:*' 'tai42:checkpoint:*'
+```
+
+It prints how many keys it deleted. Redis answers no other client while it runs.
+
+**`postgres`**: drop the store's tables. The first use makes them again.
+
+```bash
+docker compose exec -T postgres psql -U "${POSTGRES_USER:-tai}" -d "${POSTGRES_DB:-tai}" -v ON_ERROR_STOP=1 <<'SQL'
+DROP TABLE IF EXISTS checkpoints, checkpoint_blobs, checkpoint_writes, checkpoint_migrations,
+  tai42_checkpoint_finished, tai42_checkpoint_retention, tai42_checkpoint_values, tai42_checkpoint_format;
+SQL
+```
+
+**`sqlite`**: delete the store's file, with the `-wal` and `-shm` files beside it. **`memory`** starts
+empty with its process. A store a plugin registers is reset as its plugin says.
 
 ## Large values are stored once
 
@@ -197,24 +250,24 @@ turns it on or off for every store it opens with `LLM_PROVIDER_CHECKPOINT_SHARED
 
 - On `redis` each stored value is a key `tai42:checkpoint:value:{<thread>}:<digest>`, and a set
   `tai42:checkpoint:values:{<thread>}` lists the thread's values. Every write that references a
-  value stamps it with the waiting retention, so a value lives as long as the newest checkpoint
-  that references it.
+  value gives it at least the write's waiting retention from then and never shortens the life it
+  has, so a value lives at least as long as every checkpoint that references it.
 - On `postgres` the values are rows of the table `tai42_checkpoint_values`, next to the saver's
   own tables; on `sqlite` they are rows of a table of the same name in the store's file; on
   `memory` they live with the process, like its checkpoints.
 - A value leaves with its thread: deleting a thread — by the checkpoint sweep, by `tai conversations
   delete-thread`, or by a consumer deleting its own thread (a Babelfish flow restart, for
-  example) — deletes its values after its checkpoints, and on `redis` a
-  thread nobody writes to again expires with its keys.
+  example) — deletes its checkpoints and its values as one act, so a delete that stops midway
+  leaves both or none. On `redis` a thread nobody writes to again expires with its keys.
 - Reading a checkpoint fetches all its referenced values, the values nested inside them included, in
   one extra round trip; every place that holds a value receives its own copy. A reference whose
   value the store no longer holds fails the read with `CheckpointReferenceError`, naming the
   thread and the value: that thread cannot be read; delete it.
-- On `postgres` a value is written just before the checkpoint that references it. A process that
-  stops between the two leaves that value's row until its thread is deleted; for a thread whose
-  first checkpoint never landed, the sweep never sees the thread, so the row stays until that
-  thread id is deleted (`tai conversations delete-thread`). The library's own blob rows have the
-  same limit when a process stops in the middle of a thread's delete.
+- On `postgres`, `sqlite` and `memory` a save and its values land as one act too: a delete of the
+  same thread comes whole before it or whole after it. On `redis` a save stores its values, then its
+  checkpoint, then looks at the values again and stores those a delete took in between. A process
+  that stops between the first two leaves values no checkpoint references, which expire; one that
+  stops before the last, while a delete ran, leaves a checkpoint whose read fails as above.
 - The switch decides what a write stores. A checkpoint written while values were stored once
   reads back with its values whatever the switch says now; with the switch off a save and a read
   cost nothing beyond the saver's own work.
@@ -232,7 +285,10 @@ lowercase letters, digits, `_` and `-`, starting with a letter. The facts
 expired threads leave, and whether its saver copies a channel into every checkpoint, which decides
 whether large values are stored once by default.
 
-The hooks open the store, build its saver, encode its values and keep its format marker. Each
+The hooks open the store, build its saver, encode its values, delete a thread and keep its format
+marker. The thread delete removes the saver's checkpoints and the thread's shared values as one act.
+A store another process or a connection answers also provides `save`, which stores a write's values and
+lands the write; the inherited one serves a store in the process. Each
 hook, its signature and when it is required is in the
 [checkpoint stores reference](/reference/python-sdk/kit-checkpoint).
 
@@ -268,7 +324,12 @@ naming it. Registering the same class again (a module re-imported by a reload) c
 JSON has no form for most Python values a run's state holds, so the Redis codec
 (`tai42_kit/llm/checkpoint/codec.py`) stores each such value it knows — a `datetime`, a tuple, a
 pydantic model, a LangChain message — in a typed envelope and reads it back as the same type. A
-class it revives must be importable by module path. A value of
+dictionary shaped like such an envelope, or like one of the library's own markers, is data and reads
+back as that dictionary. A
+class it revives must be importable by module path, and a value whose class its path does not lead
+back to is refused at write. A model is stored by its field names, whatever its aliases. A dataclass is
+stored with its fields and every other attribute it holds, and is rebuilt without its constructor
+running; an attribute that cannot be stored is refused at write. A value of
 any other type is refused at write, naming its path: so is a `NaN` or infinite float, which
 JSON cannot hold, and a LangChain object its loader will not revive, such as a subclass of a
 message class. A stored envelope that cannot be read back fails the read.

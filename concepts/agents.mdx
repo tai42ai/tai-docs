@@ -51,22 +51,42 @@ request:
 - else **a forced tool call** over the schema, where the model allows forced tool choice;
 - else the call is refused before any request, with the reason.
 
-Which providers are bound natively, and what each one's grammar holds, is
+On OpenAI and xAI a native schema's top level is a plain object with `properties`: a top-level
+`anyOf`, `oneOf` or `$ref` takes the tool form. On Anthropic a schema that holds a `oneOf`, a
+`not`, an `anyOf` beside other keywords such as `type` or `properties`, or a `pattern` with a
+backreference, a lookaround or a word boundary is not native; string lengths and any other
+`pattern` are. Which providers are bound natively, and everything each one's grammar holds, is
 `tai42_kit/llm/models.py`.
 
-Every answer that ends the loop is checked against the schema. A structured answer that does not
-parse or does not validate, and a final answer with none, goes back to the model with the reason
-and is asked again, up to `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES` re-prompts over the whole call;
+The name the provider is sent is made from the schema's `title`, the same way in both forms:
+every character but an ASCII letter, a digit, `_` and `-` becomes `_`, and the name is cut at 64
+characters, so "Weather Report" is sent as `Weather_Report`. Where two variants of a union would
+be sent under one name, the changed one ends with its place in the union, or with the first number
+after it that makes a name no other variant has.
+
+Every answer that ends the loop is checked against the schema as its author wrote it. A
+structured answer that does not parse or does not validate, and a final answer with none, goes
+back to the model with the reason and is asked again, up to `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES` re-prompts over the whole call;
 past them the call fails with the `422` [below](#the-answer). A failed attempt never reaches the
 call's messages or its stream.
 
 ### The model's address and key
 
-The caller's `llm_kwargs` are merged over the deployment's `LLM_*` settings, the caller's value
-winning. A call that sets its own channel sends its own `api_key`, else the stand-in key
-`no-key`, which a server with no key ignores: neither the deployment's key nor the provider's key
-variable in the host's environment goes to it. On Ollama, credentials in the address
-(`http://user:pass@host`) or an `authorization` header in its client options are the call's key,
+The caller's `llm_kwargs` are merged over the deployment's `LLM_*` settings. A setting the caller
+gives on its own wins under any name the provider's chat model has for it, and so does one inside
+`model_kwargs` where the provider takes it there; where it does not, the call fails. One given
+inside `extra_body`, a header or an HTTP client's options is not matched with the deployment's
+in this merge: depending on the provider, one replaces the other, both are sent, or the call
+fails. The deployment's address and key (`LLM_BASE_URL`, `LLM_API_KEY`) go only to the
+provider the deployment selects (`LLM_PROVIDER_LLM`): a call that names another provider reaches
+that provider's own address with the key that provider's client finds in the host's environment,
+unless the call gives them.
+
+A call that sets its own channel sends its own `api_key`, else the stand-in key
+`no-key`, which a server with no key ignores: neither the deployment's key, nor its
+`model_kwargs`, which can hold one, nor the provider's key variable in the host's environment goes
+to it. On Ollama, credentials in the address (`http://user:pass@host`), or an `authorization`
+header that both its sync and its async client get from the client options, are the call's key,
 and no stand-in is sent; every other provider sends the stand-in beside the address's credentials. A call's
 channel is every setting that decides which server receives the request or by which path it
 travels: its address, a proxy, an HTTP client or transport of its own, and that client's options,
@@ -78,11 +98,18 @@ belongs to a gateway, set `LLM_BASE_URL`.
 ### Tools on demand
 
 The model does not see every tool's definition on every step. Its prompt lists each tool of its
-reach by name and one line, and the model loads the full definition of the ones it needs through
-the loop's own tool, `tool_search` ("Find tools by what they do, or by name. Returns up to
-max_results tools with a one-line description each and loads them, so you can call them from
-your next step."). A loaded tool stays loaded for the rest of the call, and on a thread for the
-calls that continue it. `TAI_TOOLS_SEARCH_MAX_RESULTS` is `tool_search`'s default and ceiling.
+reach by name and one line, and the loop adds two tools of its own. `tool_search` finds tools by
+what they do, or by name, and answers the definition of each: its name, a one-line description
+and its arguments. `call_tool` calls a found tool by its name and takes those arguments as JSON
+text. The run's events, its recorded calls and its thread name the tool that was called, never
+`call_tool`; only a call that names no tool of the reach, or gives no object of arguments, stays a
+`call_tool` call, whose error the model reads.
+
+Every request carries the same tools, however many the model finds, so a provider that caches the
+start of a request keeps its cache when a tool is loaded. On a thread, a definition the model found
+stays in the history for the calls that continue it; once the history is shortened past it, the
+model searches again. A tool or preset of the reach named `tool_search` or `call_tool` is refused.
+`TAI_TOOLS_SEARCH_MAX_RESULTS` is `tool_search`'s default and ceiling.
 
 ### The answer
 
@@ -97,7 +124,9 @@ Arguments the call does not take are a `400` that names every one refused.
 
 A call that ends with neither an answer nor a pause is refused, never handed back as a value to
 inspect. Each such end is a typed refusal with its status and its text, declared in
-`tai42_skeleton/operations/model_call/errors.py`.
+`tai42_skeleton/operations/model_call/errors.py`. An answer that breaks off inside a tool call,
+with no text and no whole tool call beside it, is one of them: a `422` whose code on
+[the stream](#the-stream) is `tool_call_cut_off`, never a success with an empty text.
 
 On the tool each is the tool error of the same words. A tool's own failure inside the loop is not
 the call's: the model reads it as the tool's error and goes on.
@@ -125,7 +154,11 @@ worker; a call with no `thread` remembers nothing and leaves nothing.
   that key's principal's.
 - **What it holds.** Each input, each answer, each tool call and its result, and the tools the
   model loaded. The system prompt is each call's own and never stored, so a call may change
-  `instructions`, the model, the tools or the schema and keep the conversation.
+  `instructions`, the model, the tools or the schema and keep the conversation. Where the provider
+  refuses the call's first model request for what it holds (a `400`, `413` or `422`), the call's
+  input is taken back out, so the next call is not refused for it; the `unseen` lines handed with
+  it stay, the files of a `user` line then named in its text, as a line's file the platform refuses
+  to read always is. After any other failure the input stays.
 - **One call at a time.** Calls on one thread run one after the other, whichever door or worker
   they come through: a later call waits for the one running, within its own time budget. A tool
   cannot call the model on the thread of the call it runs inside. A deployment with more than one
@@ -218,7 +251,7 @@ alone. Raise the budget with `TRIMMING_MIDDLEWARE_MAX_TOKENS`.
 Any system message found in a thread's stored history is stripped before the model sees it, so
 the prompt holds only the call's own `instructions` and the list of
 [tools on demand](#tools-on-demand). The instructions count against the trimming budget; that list
-and the loaded tool definitions do not.
+never does. A definition `tool_search` answered is history, and counts.
 
 ### System-prompt caching
 

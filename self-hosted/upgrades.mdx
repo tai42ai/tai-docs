@@ -49,8 +49,12 @@ volumes are never touched — only the app containers are replaced.
     pending migration across every component — the core chain, each installed
     plugin that owns one, and each plugin the manifest loads — in order, recording each in the `tai_schema_history`
     table. It is idempotent: a run with nothing pending reports so and exits `0`.
+    It reads the database settings as the server does, the
+    [stored settings](/concepts/config-and-secrets) included, and names each chain it
+    leaves out because its database is not configured; with no database configured at
+    all it names every chain and exits `0`.
     Preview a run first with `docker compose run --rm db-migrate db migrate --plan`,
-    which lists the pending files without touching the database.
+    which names the pending files and changes nothing.
   </Step>
   <Step title="Rebuild the plugin environments">
     ```bash
@@ -77,8 +81,36 @@ volumes are never touched — only the app containers are replaced.
 
 <Note>
 Read the release notes before pinning. A release that needs a step beyond the
-migration run — a data backfill, a manual expand/contract cutover — names it.
+migration run — a data backfill, a manual expand/contract cutover — names it. The kinds
+of step are under [Steps a release can ask for](#steps-a-release-can-ask-for).
 </Note>
+
+## Steps a release can ask for
+
+The release notes, with the pull request they link, say which of these a release needs and which
+settings it renamed or removed. Do the first two while the old version still runs.
+
+- **Let waiting runs end.** A run that waits for an answer, and the reply a conversation is
+  still owed, may not carry over. A checkpoint store reset removes every paused run, and the
+  new version can drop such a late reply, with an error in the server's log.
+- **Save a conversation route in a form both versions read.** A route the new version cannot
+  read counts as `unreadable` in the route listing, and saving over it or deleting it fails too.
+  Where a release changes the form of one field, such as the
+  [reply texts](/reference/conversation-bridge#the-routes-reply-texts), note the field, save the
+  route without it before the upgrade, and save it with the field in its new form after. Each
+  save of an `api` route with a callback URL makes a new callback secret.
+- **Recreate the states schema**, when its baseline was rewritten:
+  [Recreate the states schema](#recreate-the-states-schema).
+- **Reset the checkpoint store**, when its format changed:
+  [Reset the store](/operate/checkpoints#reset-the-store).
+- **Move every plugin to a version for the new core.** The server does not start while its
+  manifest names a plugin the new core leaves out: see
+  [Plugins the new core does not support](#plugins-the-new-core-does-not-support). A Studio page
+  a plugin ships loads only when it was built for the Studio's own plugin API version: see
+  [The api_version gate](/studio/plugins#the-api_version-gate).
+- **Rename or remove settings.** An old name is ignored without a word, or refuses boot under an
+  [owned prefix](/concepts/config-and-secrets#owned-settings-prefixes). The
+  [settings reference](/reference/settings) lists the current names.
 
 ## Rolling upgrades across a skeleton major
 
@@ -158,7 +190,7 @@ A release can rewrite the states baseline in place. On an existing deployment th
 [boot gate](#the-boot-gate) then refuses to start with:
 
 ```text
-database schema is out of date — refusing to start: states: checksum mismatch on version(s) 1. Run 'tai db migrate' to apply the pending migrations, then restart.
+database schema is out of date — refusing to start: states: checksum mismatch on version(s) 1. For a database ahead of the code: run the version that wrote it, or restore the database. For a changed migration file: recreate that component's schema. For a pending migration: Run 'tai db migrate' to apply the pending migrations, then restart.
 ```
 
 and `tai db migrate` refuses too:
@@ -170,8 +202,8 @@ Error: component 'states' version 1 ('baseline') was applied with checksum <reco
 The step runs on the database the `states` component is bound to
 (`TAI_DB_BINDING_STATES`, the `default` database unless set; in the Compose bundle the
 `postgres` service, user and database `${POSTGRES_USER:-tai}` / `${POSTGRES_DB:-tai}`).
-It drops the states tables and the sequence the statement below names, the pending saves
-among them. Their data is lost.
+It drops every states table and the sequence, the pending saves and the record of applied
+schema changes among them. Their data is lost.
 
 <Steps>
   <Step title="Stop the app services">
@@ -185,16 +217,17 @@ among them. Their data is lost.
     ```bash
     docker compose exec -T postgres psql -U "${POSTGRES_USER:-tai}" -d "${POSTGRES_DB:-tai}" -v ON_ERROR_STOP=1 <<'SQL'
     BEGIN;
-    DROP TABLE state_outbox, state_writes, state_applied_ops, state_subject_aliases, state_records,
-      state_attachments, state_templates, state_declarations;
-    DROP SEQUENCE state_catalog_versions;
+    DROP TABLE IF EXISTS state_migrations, state_outbox, state_writes, state_applied_ops,
+      state_subject_aliases, state_records, state_attachments, state_templates, state_declarations;
+    DROP SEQUENCE IF EXISTS state_catalog_versions;
     DELETE FROM tai_schema_history WHERE component = 'states';
     COMMIT;
     SQL
     ```
 
-    psql prints `BEGIN`, `DROP TABLE`, `DROP SEQUENCE`, `DELETE 1` and `COMMIT`. On any
-    error psql stops, the transaction rolls back and nothing is dropped.
+    psql prints `BEGIN`, `DROP TABLE`, `DROP SEQUENCE`, `DELETE 1` and `COMMIT`, and a notice
+    for a table an older baseline did not have. On any error psql stops, the transaction rolls
+    back and nothing is dropped.
   </Step>
   <Step title="Apply the baseline">
     ```bash
@@ -218,22 +251,33 @@ Each `serve` and `backend` container checks, at startup and on every reload, tha
 every schema chain it depends on is fully applied: the core `skeleton` and `states`
 chains, and the chain of every plugin the manifest loads, however that plugin is
 installed, editable installs included. `tai setup --recover` runs the same check
-before it imports any manifest module. A core chain, or a plugin chain under the
-plugin's own name, whose component database is not configured is not checked. A plugin
-chain on a declared [component binding](/concepts/config-and-secrets#component-bindings)
-is always checked: an unconfigured bound database refuses boot and names the missing
-setting. A pending migration or a rewritten (checksum-mismatched) chain is a **loud
-refusal**, not a half-migrated serve:
+before it imports any manifest module. The gate checks the chains `tai db migrate`
+applies: a core chain, or a plugin chain under the plugin's own name, whose database is
+not configured is left out and named in the log. A chain whose plugin names a
+[`migrations_component`](/concepts/marketplace#the-migrations-contract) that is bound to
+a database that is not configured refuses boot and names the missing setting.
+
+A chain is out of date for one of three causes: a pending migration, a migration file
+changed since it was applied (`checksum mismatch on version(s) …`), or a database ahead
+of the code, which holds a migration this version does not have (`version(s) … applied
+but absent from this version, so the database is ahead of the code`). Each is a **loud
+refusal**, not a half-migrated serve. It names every stale chain with its cause and ends
+with the fix of each cause:
 
 ```text
-database schema is out of date — refusing to start: skeleton: 1 pending (0002_add_index.sql). Run 'tai db migrate' to apply the pending migrations, then restart.
+database schema is out of date — refusing to start: skeleton: 1 pending (0002_add_index.sql). For a database ahead of the code: run the version that wrote it, or restore the database. For a changed migration file: recreate that component's schema. For a pending migration: Run 'tai db migrate' to apply the pending migrations, then restart.
 ```
 
-The fix is the message: run the migration step above, then let the container
+For a pending migration, run the migration step above, then let the container
 restart. If you recreate the app services before running `db-migrate`, they refuse
 to boot with exactly this message — run the migrations and they come up. Running
 `db-migrate` before the app services (the step order above) avoids the refusal
-entirely. A checksum mismatch on the `states` chain is fixed by
+entirely.
+
+`tai db migrate` fixes neither of the other two causes and refuses both. A database is
+ahead of the code when an older image starts on a database a newer one migrated: run the
+newer image again, or restore the snapshot taken before the upgrade. A changed file on
+the `states` chain is fixed by
 [recreating the states schema](#recreate-the-states-schema).
 
 A reload the gate refuses answers `500` with this message as its `error`, and the
@@ -310,6 +354,10 @@ plugin environment has no build record <build>/tai42-build.json — refusing to 
 plugin environment has an unreadable build record <build>/tai42-build.json — refusing to start: <reason>. Run 'tai marketplace rebuild' against this deployment, then start again
 ```
 
+It refuses, too, when a console script of a server package starts an interpreter in
+another folder than its own build's, as after the plugins directory moved to another
+path (`plugin environment of server package <package> was made in another folder`).
+
 These end `Run 'tai marketplace rebuild' against this deployment, then start again`. A
 server package's environment reads `plugin environment of server package <package>`
 in place of `plugin environment`. When packaged plugins are recorded but
@@ -349,7 +397,9 @@ core you are now running and builds it into the plugins directory. A
 live on the next reload / config-apply, not on a container restart: the epoch
 rebuild that a reload runs re-imports the plugin package and its route-sibling
 modules and re-registers the declared routes, so an upgraded router or middleware
-is serving once that reload lands.
+is serving once that reload lands. A package with compiled code, or one the image also
+provides a part of, [stays loaded until the process
+restarts](/marketplace/install#what-install-does); the server's log names it.
 
 The image pins its own core versions as a pip/uv constraints file at
 `/opt/tai/constraints.txt` and sets `PIP_CONSTRAINT`/`UV_CONSTRAINT` to it, so any

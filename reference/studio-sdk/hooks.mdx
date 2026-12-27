@@ -219,9 +219,10 @@ The inputs the caller drives the tail-only stream with.
 
 | Property | Type | Description |
 |---|---|---|
-| `onResync` | `() => boolean \| Promise<boolean>` | Refetch `seed`. Called on every (re)connect ONLY — the tail carries no backlog, so this reconciles anything missed while disconnected. A live delta never calls it: the overlay updates the list and the derived `count` in place. MUST resolve `true` only when the refetch LANDED a fresh `total`, and `false` when it failed: the hook advances `countEpoch` only on `true`, so terminals and adds already folded into the fresh `total` are not applied to the count again, while after a failed refetch the prior-epoch deltas keep applying against the unchanged prior total instead of being discarded against a stale one. |
+| `onResync` | `() => void \| Promise<void>` | Refetch `seed`. Called on every (re)connect, since the tail carries no backlog, and, while pages are left to load, once for a burst of events naming questions no loaded page holds. The connection's events wait until a (re)connect's refetch settles, not a burst's. A failed refetch leaves `seed` and `readAt` as they are; a rejection becomes the stream's `error`. |
+| `readAt` | `number \| undefined` | When the read that gave `seed` began, by `Date.now()` (for a `seed` of several pages, the read of its first page); `undefined` until one has landed. Whatever caused that read and whenever it is rendered, a `seed` read after a gap whose events are lost replaces the live questions that were pending before the gap. |
 | `seed` | `readonly ({ answer_format: "form" \| "select" \| "external" \| "text" \| "free" \| "confirm"; audience: string \| null; channel: string \| null; created_at: string; data: ParsedBlock<{ options: Record<string, ({ description: string \| null; label: string \| null; value: string })[]>; values: Record<string, unknown> }> \| null; format_payload: { [x: string]: unknown }; group_id: string; interaction_id: string; media: ({ malformed: true; reason: string } \| { malformed: false; value: { caption: string \| null; filename: string \| null; kind: "audio" \| "link" \| "video" \| "document" \| "image"; url: string } })[] \| null; origin: string \| null; pages: ParsedBlock<({ button_label: string \| null; elements: ({ alt: string \| null; kind: "body" \| "heading" \| "image"; slot: string \| null; src: string \| null; text: string \| null } \| { kind: "field"; name: string })[]; kind: "input" \| "review"; title: string })[]> \| null; payload: Record<string, unknown> \| null; question: string; reactions: ParsedBlock<{ choices: string[]; field_changed: string[]; page_advanced: string[]; submitted: boolean }> \| null; recipient: string \| null; sensitive: boolean; server_verified: boolean \| null; timeout_at: string; wording: ParsedBlock<{ answer?: { confirm?: string \| null; decline?: string \| null; open?: string \| null; rejected?: string \| null; rejected_final?: string \| null; reply_hint?: string \| null; submit?: string \| null } \| null; answer_page?: { awaiting?: { heading?: string \| null; text?: string \| null } \| null; confirm?: { heading?: string \| null; text?: string \| null } \| null; done?: { heading?: string \| null; text?: string \| null } \| null; form?: { choose_one?: string \| null; date_unavailable?: string \| null; failed?: string \| null; network_error?: string \| null } \| null; submitted?: { heading?: string \| null; text?: string \| null } \| null } \| null; choice?: { group_label?: string \| null; label?: string \| null; reply_hint?: string \| null } \| null; form?: { back?: string \| null; cancel?: string \| null; error_line?: string \| null; fields?: Record<string, { add_item?: ... \| ... \| ...; choice_label?: ... \| ... \| ...; false_label?: ... \| ... \| ...; invalid?: ... \| ... \| ...; item_label?: ... \| ... \| ...; length_hint?: ... \| ... \| ...; no_items?: ... \| ... \| ...; remove_item?: ... \| ... \| ...; required?: ... \| ... \| ...; true_label?: ... \| ... \| ... }> \| null; open?: string \| null; review_empty?: string \| null; step_progress?: string \| null; submit?: string \| null; title?: string \| null; update_failed?: string \| null } \| null; lines?: { answer_link?: string \| null; deadline?: string \| null; options?: string \| null; reply?: string \| null } \| null; status?: { answered?: string \| null; closed?: string \| null; countdown?: { one_second_left?: string \| null; seconds_left?: string \| null; under_half_minute?: string \| null; under_minute?: string \| null; under_ten_seconds?: string \| null } \| null; expired?: string \| null; sending?: string \| null; sent?: string \| null; unavailable?: string \| null } \| null }> \| null })[]` | The pending set from the paged `GET /api/interactions` door — the base the live tail overlays. A stable reference between refetches (memoize it upstream); a new reference re-merges but does NOT reopen the stream. |
-| `total` | `number` | The door's authoritative pending TOTAL for the current `seed` (the paged response's `total`). The published `count` derives the live pending tally from this plus the overlay delta, so the badge stays live without a refetch. |
+| `total` | `number` | The pending TOTAL over every page, as the read of the first page of `seed` gave it; `seed.length` where every page is loaded. A `total` above `seed.length` says that pages are left to load. |
 
 
 ## InteractionsStreamState
@@ -235,12 +236,22 @@ interface InteractionsStreamState
 | Property | Type | Description |
 |---|---|---|
 | `connected` | `boolean` | — |
-| `count` | `number` | The live pending count: the seed `total` adjusted by the overlay delta stamped at or after the last landed resync's epoch (adds not in the seed, minus one per terminal id). Stays live without a refetch; a delta stamped before `countEpoch` is already reflected in `total` and not applied again. |
+| `count` | `number` | The live pending count: with every page loaded, the pending questions of `interactions`; otherwise `total` less the questions of `seed` that have ended since. |
 | `disabled` | `boolean` | The interactions store is not configured on this deployment: the stream answered with a terminal 501 `interactions-not-configured`. Reconnection is abandoned and the consumer renders the muted OFF state instead of a red error. |
 | `error` | `Error \| null` | — |
 | `interactions` | `StreamInteraction[]` | — |
 
 **Related:** [StreamInteraction](/reference/studio-sdk/hooks#streaminteraction)
+
+
+## OwedEnd
+
+```ts
+type OwedEnd = (text: string, fresh: Promise<unknown>, sayHere?: () => boolean) => void
+```
+
+Told the server's text of an act that landed with its completion owed, and the reread its answer
+began. `sayHere`, asked once the reread has ended, answers false where the text stands elsewhere.
 
 
 ## OwnIdentity
@@ -471,16 +482,17 @@ type ToolDisplayNamesState = { status: "loading" } | { names: Readonly<Record<st
 interface WriteLineEnds
 ```
 
-A page's ends of a write it hosts: a dialog's opening or a write's start, and a refusal.
+A page's ends of a write it hosts: a dialog's opening or a write's start, a refusal, and the notes.
 
 **Properties**
 
 | Property | Type | Description |
 |---|---|---|
 | `failed` | `(line: Required<WriteFailureProps>) => void` | — |
+| `noted` | `(notes: WriteNotesProps) => void` | — |
 | `opened` | `() => void` | — |
 
-**Related:** [WriteFailureProps](/reference/studio-sdk/components#writefailureprops)
+**Related:** [WriteFailureProps](/reference/studio-sdk/components#writefailureprops), [WriteNotesProps](/reference/studio-sdk/components#writenotesprops)
 
 
 ## boundExecutionKey
@@ -885,6 +897,15 @@ Returns the copy taken.
 | `take` | `(copy: T) => void` | — | — |
 
 
+## useGone
+
+```ts
+function useGone(): () => boolean
+```
+
+Whether the component that calls this hook has unmounted, asked from what still runs after it.
+
+
 ## useInteractionsStream
 
 ```ts
@@ -895,9 +916,10 @@ function useInteractionsStream(options: InteractionsStreamOptions): Interactions
 
 | Prop | Type | Description |
 |---|---|---|
-| `onResync` | `() => boolean \| Promise<boolean>` | Refetch `seed`. Called on every (re)connect ONLY — the tail carries no backlog, so this reconciles anything missed while disconnected. A live delta never calls it: the overlay updates the list and the derived `count` in place. MUST resolve `true` only when the refetch LANDED a fresh `total`, and `false` when it failed: the hook advances `countEpoch` only on `true`, so terminals and adds already folded into the fresh `total` are not applied to the count again, while after a failed refetch the prior-epoch deltas keep applying against the unchanged prior total instead of being discarded against a stale one. |
+| `onResync` | `() => void \| Promise<void>` | Refetch `seed`. Called on every (re)connect, since the tail carries no backlog, and, while pages are left to load, once for a burst of events naming questions no loaded page holds. The connection's events wait until a (re)connect's refetch settles, not a burst's. A failed refetch leaves `seed` and `readAt` as they are; a rejection becomes the stream's `error`. |
+| `readAt` | `number \| undefined` | When the read that gave `seed` began, by `Date.now()` (for a `seed` of several pages, the read of its first page); `undefined` until one has landed. Whatever caused that read and whenever it is rendered, a `seed` read after a gap whose events are lost replaces the live questions that were pending before the gap. |
 | `seed` | `readonly ({ answer_format: "form" \| "select" \| "external" \| "text" \| "free" \| "confirm"; audience: string \| null; channel: string \| null; created_at: string; data: ParsedBlock<{ options: Record<string, ({ description: string \| null; label: string \| null; value: string })[]>; values: Record<string, unknown> }> \| null; format_payload: { [x: string]: unknown }; group_id: string; interaction_id: string; media: ({ malformed: true; reason: string } \| { malformed: false; value: { caption: string \| null; filename: string \| null; kind: "audio" \| "link" \| "video" \| "document" \| "image"; url: string } })[] \| null; origin: string \| null; pages: ParsedBlock<({ button_label: string \| null; elements: ({ alt: string \| null; kind: "body" \| "heading" \| "image"; slot: string \| null; src: string \| null; text: string \| null } \| { kind: "field"; name: string })[]; kind: "input" \| "review"; title: string })[]> \| null; payload: Record<string, unknown> \| null; question: string; reactions: ParsedBlock<{ choices: string[]; field_changed: string[]; page_advanced: string[]; submitted: boolean }> \| null; recipient: string \| null; sensitive: boolean; server_verified: boolean \| null; timeout_at: string; wording: ParsedBlock<{ answer?: { confirm?: string \| null; decline?: string \| null; open?: string \| null; rejected?: string \| null; rejected_final?: string \| null; reply_hint?: string \| null; submit?: string \| null } \| null; answer_page?: { awaiting?: { heading?: string \| null; text?: string \| null } \| null; confirm?: { heading?: string \| null; text?: string \| null } \| null; done?: { heading?: string \| null; text?: string \| null } \| null; form?: { choose_one?: string \| null; date_unavailable?: string \| null; failed?: string \| null; network_error?: string \| null } \| null; submitted?: { heading?: string \| null; text?: string \| null } \| null } \| null; choice?: { group_label?: string \| null; label?: string \| null; reply_hint?: string \| null } \| null; form?: { back?: string \| null; cancel?: string \| null; error_line?: string \| null; fields?: Record<string, { add_item?: ... \| ... \| ...; choice_label?: ... \| ... \| ...; false_label?: ... \| ... \| ...; invalid?: ... \| ... \| ...; item_label?: ... \| ... \| ...; length_hint?: ... \| ... \| ...; no_items?: ... \| ... \| ...; remove_item?: ... \| ... \| ...; required?: ... \| ... \| ...; true_label?: ... \| ... \| ... }> \| null; open?: string \| null; review_empty?: string \| null; step_progress?: string \| null; submit?: string \| null; title?: string \| null; update_failed?: string \| null } \| null; lines?: { answer_link?: string \| null; deadline?: string \| null; options?: string \| null; reply?: string \| null } \| null; status?: { answered?: string \| null; closed?: string \| null; countdown?: { one_second_left?: string \| null; seconds_left?: string \| null; under_half_minute?: string \| null; under_minute?: string \| null; under_ten_seconds?: string \| null } \| null; expired?: string \| null; sending?: string \| null; sent?: string \| null; unavailable?: string \| null } \| null }> \| null })[]` | The pending set from the paged `GET /api/interactions` door — the base the live tail overlays. A stable reference between refetches (memoize it upstream); a new reference re-merges but does NOT reopen the stream. |
-| `total` | `number` | The door's authoritative pending TOTAL for the current `seed` (the paged response's `total`). The published `count` derives the live pending tally from this plus the overlay delta, so the badge stays live without a refetch. |
+| `total` | `number` | The pending TOTAL over every page, as the read of the first page of `seed` gave it; `seed.length` where every page is loaded. A `total` above `seed.length` says that pages are left to load. |
 
 **Related:** [InteractionsStreamOptions](/reference/studio-sdk/hooks#interactionsstreamoptions), [InteractionsStreamState](/reference/studio-sdk/hooks#interactionsstreamstate)
 
@@ -960,6 +982,17 @@ view's once it is not — closed, replaced, or left with its view. The view's `o
 needs a seat that outlives the component rendering the dialog: the screen's.
 
 **Related:** [ActEnd](/reference/studio-sdk/hooks#actend)
+
+
+## useOwedCompletion
+
+```ts
+function useOwedCompletion(): { line: OwedCompletionLineProps; say: OwedEnd }
+```
+
+The end a host hands its acts, and the props of its `OwedCompletionLine`.
+
+**Related:** [OwedCompletionLineProps](/reference/studio-sdk/components#owedcompletionlineprops), [OwedEnd](/reference/studio-sdk/hooks#owedend)
 
 
 ## useReloadToolDisplayNames
@@ -1043,11 +1076,12 @@ its option labels; an unmapped name reads the bare raw name.
 ```ts
 function useWriteLine(
   view: unknown,
-): { ends: WriteLineEnds; line: Required<WriteFailureProps> | null }
+): { ends: WriteLineEnds; line: Required<WriteFailureProps> | null; notes: WriteNotesProps | null }
 ```
 
-The ends a page hands its write dialogs, and the refusal standing on `view`, if any. `view`
-changes identity only when the view does.
+The ends a page hands its write dialogs, and the refusal or the notes standing on `view`, if any:
+never both. A page whose writes note nothing reads the refusal alone. `view` changes identity
+only when the view does.
 
 **Parameters**
 
@@ -1055,5 +1089,5 @@ changes identity only when the view does.
 |---|---|---|---|
 | `view` | `unknown` | — | — |
 
-**Related:** [WriteFailureProps](/reference/studio-sdk/components#writefailureprops), [WriteLineEnds](/reference/studio-sdk/hooks#writelineends)
+**Related:** [WriteFailureProps](/reference/studio-sdk/components#writefailureprops), [WriteLineEnds](/reference/studio-sdk/hooks#writelineends), [WriteNotesProps](/reference/studio-sdk/components#writenotesprops)
 

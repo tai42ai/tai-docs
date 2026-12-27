@@ -211,8 +211,8 @@ HTTP worker — the backend carries no control-plane surface of its own.
 
 Each backend declares its own drain bound (`drain_timeout`); the app
 announces it, together with its own shutdown bounds, when the process leaves,
-so a fleet restart waits for the worker to finish its in-flight work rather
-than reporting it timed out.
+so a fleet restart waits for the launched runtime to stop rather than
+reporting it timed out.
 
 ### Members
 
@@ -224,9 +224,9 @@ than reporting it timed out.
 drain_timeout: float
 ```
 
-How long, in seconds, this backend's worker may take to finish its in-flight work and exit when stopped.
+How long, in seconds, the launched runtime's body may take to return once asked to stop.
 
-Read at call time, so a settings change applies to the next stop.
+And the process to exit. Read at call time, so a settings change applies to the next stop.
 
 
 #### launch
@@ -258,10 +258,11 @@ class BackendRuntime(ABC)
 ONE launchable runtime of an execution backend, named by its launch subcommand.
 
 The vendor binding answers only "how MY engine starts, drains, and
-recycles"; readiness gating, signal wiring, drain-on-cancellation and pool
-turnover belong to the host base that drives this object. The liveness
-signal is the host's too: the runtime declares which kind it has
-(`liveness`), and a progress runtime reports from its own loop.
+recycles"; readiness gating, signal wiring, the drain on cancellation, pool
+turnover and the liveness signal belong to the host base that drives this
+object, for every runtime that does not block the loop. The runtime declares
+which liveness it has (`liveness`), and a progress runtime reports from
+its own loop.
 
 A runtime runs only on the objects its `build` produced. The host re-imports the
 package a runtime comes from on every config reload, so that the package's registrations
@@ -312,8 +313,9 @@ How the host must drive the run body.
 consumes_work: bool = False
 ```
 
-True when this runtime pulls queued work. Only a consuming runtime is
-readiness-gated, drain-wired, and turnover-wired.
+True when this runtime pulls queued work: the host exports the manifest to the
+runtime named `CONSUMING_RUNTIME`, its liveness is its loop, and a
+persisting pool belongs to one.
 
 
 #### pool_turnover_required
@@ -483,7 +485,10 @@ REQUIRED iff `mode` is `worker_thread` or `inline`.
 request_drain(self) -> None
 ```
 
-Stop accepting new work, let in-flight work finish, and make the run body RETURN once drained.
+Make the run body RETURN.
+
+A consumer stops taking work and lets in-flight work finish; a scheduler
+ends at its next pass; a server stops serving.
 
 Called from the loop thread — while a `worker_thread` body runs on
 another thread — so it MUST NOT block and MUST NOT touch
@@ -494,7 +499,25 @@ MUST BE IDEMPOTENT: the host calls it on signal AND again on the
 cancellation path. Escalation belongs to `request_terminate`,
 never to a second `request_drain`.
 
-REQUIRED iff `consumes_work`.
+REQUIRED iff `mode` is not `inline`. An inline body is never asked: its
+engine owns its stop.
+
+
+#### drain_window
+
+`tai42_contract.backend.runtime.BackendRuntime.drain_window`
+
+```python
+drain_window: float
+```
+
+The longest the run body may take to return after `request_drain`, in seconds.
+
+Beyond the host's own margin: a consumer's job budget, a scheduler's longest
+sleep between passes. Read at call time, so a settings change applies to the
+next stop.
+
+REQUIRED iff `mode` is not `inline`.
 
 
 #### request_terminate
@@ -557,10 +580,10 @@ Release engine resources once the run body is done with them.
 Always awaited, on every exit path. Default: nothing to release.
 
 The run body has normally LEFT by then, but there is one exception the
-binding has to survive: a blocking body cannot be cancelled, so a
-cancellation that arrives while it is still on its thread abandons it
-there (the host reports this) and teardown runs anyway. Release what can
-be released without assuming the body let go.
+binding has to survive: a body that has not returned within its
+`drain_window` and the host's margin is abandoned where it is (the
+host reports this) and teardown runs anyway. Release what can be released
+without assuming the body let go.
 
 Concrete rather than abstract: a runtime that owns no resource must not
 be forced to declare an empty override.
@@ -654,7 +677,7 @@ The run body is a coroutine driven by the serving loop.
 worker_thread = 'worker_thread'
 ```
 
-The run body blocks; the host runs it on a dedicated daemon thread.
+The run body blocks; the host runs it on a dedicated daemon thread and the serving loop runs on.
 
 
 #### inline
@@ -665,7 +688,11 @@ The run body blocks; the host runs it on a dedicated daemon thread.
 inline = 'inline'
 ```
 
-The run body blocks the serving loop deliberately; the host wires nothing.
+The run body blocks the serving loop and the host wires nothing.
+
+Nothing of the host runs while it does, so the process holds no census row, takes no reload or
+recycle, and stops as its engine stops on the process's signals. A runtime that must be a fleet
+member declares `worker_thread`.
 
 
 
@@ -1730,7 +1757,10 @@ The tasks running now.
 async reserved_tasks(self) -> dict[str, Any]
 ```
 
-The tasks taken off the queue and waiting for a free worker slot.
+The tasks due and not started yet.
+
+Those a worker has taken and holds or, on a backend whose workers take none ahead, those
+still waiting in the queue.
 
 
 #### scheduled_tasks
