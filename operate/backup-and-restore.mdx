@@ -47,19 +47,34 @@ An import runs under one **mode**, applied per record: `skip` (the default) or `
 
 The natural key is per section: a hook by its `name`, for example, or a stored object by its path. New records are created under both modes; the mode only decides what happens when a key collides with a live one.
 
-Mode is a property of the HTTP import door, not the CLI: `POST /api/backup/import` takes a `"mode"` field in its body (an unrecognized value is a `400`). The `tai backup import` command sends no mode, so **the CLI always restores in the default `skip`** — the non-destructive choice. To overwrite, call the door with `"mode": "overwrite"`.
+A section that a plugin registers runs under the same mode. Its importer applies it, unless the section [ignores mode](#the-sections-that-ignore-mode): the importer reads the mode of the import in progress with `current_import_mode()` from `tai42_kit.backup.import_mode`, as the platform's own sections do. The web channel's `channel_web_words` section, for example, is keyed by web route: `skip` leaves the words a route already has, and `overwrite` replaces them.
+
+Mode is a property of the HTTP import door, not the CLI: `POST /api/backup/import` takes a `"mode"` field in its body (an unrecognized value is a `400`). The Studio's **Backup** tab asks at each import, **Keep what is here** (`skip`, chosen at first) or **Overwrite it with the backup** (`overwrite`), and sends the one you choose. The `tai backup import` command sends no mode, so **the CLI always restores in the default `skip`** — the non-destructive choice. To overwrite, choose it in the Studio or call the door with `"mode": "overwrite"`.
 
 ### The sections that ignore mode
 
-A few sections do not key per record, so mode does not apply:
+Mode does not apply to these:
 
 - **`manifest`** restores as a whole document — a single manifest always replaces the live one, through the mutation pipeline below.
 - **`env`** **merges**: every key in the backup is applied, updating a key that exists and adding one that does not. It never removes a live key the backup omits.
-- **API-key tokens** (inside `access_control`) are **never overwritten**, under either mode. A restore mints brand-new keys for absent user ids and surfaces each plaintext in `new_api_keys` to redistribute; a user id already provisioned keeps its live key and is reported as skipped. To replace one, revoke that user id's key first, then re-import — the mint refuses to overwrite an existing identity.
+- **API-key tokens** (inside `access_control`) are **never overwritten**, under either mode. A restore mints brand-new keys for absent user ids and surfaces each plaintext in `new_api_keys` to redistribute; a user id already provisioned keeps its live key and is reported as skipped. To replace one, revoke that user id's key first, then re-import — the mint refuses to overwrite an existing identity. The new key keeps the fingerprint the archive holds, so the hooks, trigger links and schedules bound to the key still fire.
+- **`accounts`** (the Postgres accounts provider) **never overwrites** an account, under either mode: a user id the server already holds keeps its live email, password and disabled flag, and is counted in `skipped_existing`. To replace one, remove that user first, then re-import `access_control`, which holds the role, together with `accounts`.
+- **`accounts-oidc`** (the OIDC accounts provider) **never overwrites** a member, under either mode: a member the server already holds keeps its live record and logins, and is counted in `skipped_existing`.
+
+### Presets, roles and policy history
+
+The `versioned_documents` section carries every versioned document: presets, roles, and the history of each key's and principal's policy among them, the deleted ones included. A live document is matched with the live one of its kind and name, and a version by its document and its number; row numbers are never compared.
+
+- Under `skip`, a document that stands is left alone, its history included.
+- Under `overwrite`, a document that stands gets the versions whose number it lacks, and the archive's active text becomes the active one. Where that text is active already, nothing moves. Where the server holds it under the archive's number, that version becomes active, as a rollback makes it. Where the server holds another text under that number, the archive's text is added as the next version and becomes active. A version that stands is never changed.
+- Under both modes, a **deleted** document is restored as a deleted one and never meets a live one. It is added unless the server holds a deleted one of the same kind, name and creation time.
+- Under both modes, a policy history or a role's audit trail that stands is left alone: each only records what happened on this server.
+
+Restoring one archive twice therefore changes nothing the second time. A restored role binds its holders from their next request.
 
 ### Access-control routes are canonical
 
-The route table holds every url in its canonical form (each segment decoded once, slashes collapsed, dot segments resolved, no trailing slash), and an `access_control` import matches an archive url against the live table by that form. Two archive urls that reduce to one canonical route (`/api/x` and `/api//x/`) would overwrite each other, so the whole section is **refused before its first write**, the collision named in the section's `errors`; an archive url with no canonical form is refused the same way. Correct the archive and import again.
+The route table holds every url in its canonical form (each segment decoded once, slashes collapsed, `.` and `..` segments resolved except a `.` that ends the path, which is kept, no trailing slash), and an `access_control` import matches an archive url against the live table by that form. Two archive urls that reduce to one canonical route (`/api/x` and `/api//x/`) would overwrite each other, so the whole section is **refused before its first write**, the collision named in the section's `errors`; an archive url with no canonical form is refused the same way. Correct the archive and import again.
 
 A deployment refuses to **boot** while its route table holds a row that is not in canonical form, naming every such row. Every route door and the import write the canonical form, so such a row comes from a write made directly to the database, and no door can reach it while the boot refuses. Correct it there: in the skeleton database's `access_control_routes` table, set each named row's `url` to its canonical form — or delete the row when its canonical url is already in the table, or when the url has no canonical form at all — then start the deployment again.
 
@@ -82,7 +97,7 @@ An api key spans two stores: its policy — scopes, condition, fingerprint, and 
 Restore the two stores together: bring Redis and Postgres back from snapshots of the same moment, or import `access_control` onto an empty Postgres so every key is minted fresh. A restore that lands Postgres rows on a flushed identity store leaves those keys with a policy row but no identity — an **orphaned** state the platform names and clears rather than stranding:
 
 - The key listing marks each orphaned row `orphaned: true`, so you can find them.
-- A restore re-mints an identity for each orphaned row under the same user id, leaves its policy — scopes, condition, fingerprint, and owner — untouched, and returns the new plaintext once in `new_api_keys`. A user id whose identity is still present is skipped, as above.
+- A restore re-mints an identity for each orphaned row under the same user id, leaves its policy — scopes, condition, fingerprint, and owner — untouched, and returns the new plaintext once in `new_api_keys`. A user id whose identity is still present is skipped, as above. A row with neither a scope nor a condition, as a revoke that failed part-way leaves it, is refused and named in `errors`: revoke the key again, then re-import.
 - Revoking an orphaned key clears its policy row.
 - Minting a key on an orphaned user id is refused until you re-import the backup to re-mint it, or revoke it.
 - Editing an orphaned key's scopes, condition or policy data works as on any key. An edit that also carries a description is refused whole with a `400` and nothing is written, because the description lives on the lost identity record. The refusal reads as the mint's does: `user id '<id>' has an orphaned policy row (its identity record is gone); re-import the access_control backup to re-mint it, or revoke it first`.
@@ -90,19 +105,27 @@ Restore the two stores together: bring Redis and Postgres back from snapshots of
 
 ### The import report
 
-Each section returns a report: `created`, `updated`, and two distinct skip counts. `skipped_existing` counts records left untouched because their key already existed under `skip` — a clean, expected skip, not a failure. `errors` (with a matching `skipped`) counts records **rejected** — a malformed entry or an unsafe path, for example — each named in the report so one bad record never silently drops or aborts the rest.
+Each section returns a report: `created`, `updated`, and two distinct skip counts. `skipped_existing` counts records left untouched because their key already existed under `skip` — a clean, expected skip, not a failure. `errors` (with a matching `skipped`) counts records **rejected** — a malformed entry or an unsafe path, for example — each named in the report so one bad record never silently drops or aborts the rest. It also names a failure of a step after the write — a plugin's cascade for one restored preset, or the step of one kind of record — and the other steps and records still run.
+
+`notes` holds the lines a plugin hands back about what it did after the section was restored, shown as they are: they are no errors, and leave `ok` as it is.
+
+A section that fails part-way does not end the import: its report carries the failure in `errors`, the import answers `ok: false`, and every other section is still restored and reported. The report keeps what the section wrote before the failure: its counts, and the new keys in `new_api_keys` and callback secrets in `new_callback_secrets`, which are shown only there. `versioned_documents` is written in one transaction, whole or not at all: its counts are zero when the write itself failed, and tell what was written when a step after it failed: the one that puts the restored roles in force, or a preset's activation cascades, each failure one line of `errors`. `connector_connections`, `connector_oauth_clients`, and a section that a plugin registers can answer zero counts beside a failure although records of theirs were written.
+
+A trigger link that expired or was revoked since the backup is not restored, and that is no rejection: the `webhooks` report names it under `details.not_restored_links` with the reason, `expired` or `revoked`, and counts it neither in `skipped` nor in `errors`.
 
 Restoring the `manifest` or `env` section applies **live and fleet-wide**: the import runs the same [mutation pipeline](/concepts/live-operations#the-mutation-pipeline) a config change does — validate, persist, reload the calling process, then broadcast on the [worker bus](/concepts/worker-bus). The import report carries the per-origin fleet report of that reload, so a worker a restore did not reach is named rather than hidden.
 
-A restore that writes the `connector_connections` section also moves each restored connection's token cache entry to the restored version once the database write commits, so no worker keeps serving the pre-restore token. A connection restored with an already-lapsed session leaves no cached token behind. If that cache write fails — the connector-store Redis is unreachable — the section reports the error and the import answers `ok: false`, although the restored rows are already committed; once Redis is back, re-import the section with `"mode": "overwrite"` to rewrite the cache.
+A restore that writes the `connector_connections` section also moves each restored connection's token cache entry to the restored version once the database write commits, so no worker keeps serving the pre-restore token. A connection restored with an already-lapsed session leaves no cached token behind. If that cache write fails — the connector-store Redis is unreachable — the section reports the error beside zero counts and the import answers `ok: false`, although the restored rows are already committed; once Redis is back, re-import the section with `"mode": "overwrite"` to rewrite the cache.
 
 The `storage` section carries one entry per stored file: each file a principal added through the storage or template doors, with its object's bytes and its [ownership record](/concepts/ownership). It carries no other object of the content store. The platform's own objects are no stored files: the files under the `jq-library/` place travel in the `jq_library` section, and a restore refuses a `storage` entry under that place, naming its path in `errors`; [inbound media](/operate/storage#inbound-media) is in no section. A stored file whose bytes are UTF-8 text travels as `content_text`, any other as `content_base64`, and every entry carries the `content_type` the store reports and the file's `ownership`. A stored file whose record stands with no object in the store fails the section's export, naming its path. A restore writes each entry back byte for byte; a storage provider that records content types keeps the entry's `content_type`, and one that infers the type from the path infers it again on the restored object. A storage provider that holds text only cannot keep a binary object, so it rejects such an entry, naming its path in the section's `errors`; the rest of the section still restores. A restore writes each entry's record with its object, and refuses the same way an entry whose key holds an object that is no stored file. A text that a state template's program body reads is [checked as any write of it is](/concepts/storage-and-resources#templates-are-stored-resources): the restore judges the entry against the state templates and texts it restores, and an entry those templates refuse is named in `errors` with the refusal. An archive whose store section is named `templates` restores nothing from it: selecting `templates` reports `unknown section: 'templates'`.
 
 A restore that writes the `storage` section clears the compiled-template cache **fleet-wide** over the same bus and cycles the prefork pool once, so no worker — and no forked pool child — keeps serving a template compiled from the pre-restore content.
 
-The `jq_library` section carries the [jq library](/concepts/jq-library) as one unit: `files`, the text of every file under the `jq-library/` place — the uploaded library files and every state template's jq file — each under its key relative to the place (`files/<key>.jq`, `state-templates/<name>.jq`). The files travel together because the library is checked only as the whole set of its files. A restore writes them as one [checked library write](/concepts/jq-library#one-write-at-a-time), each file rendered as the restoring administrator: the library of every file is built and checked, and every stored state template whose jq file the archive does not name is compiled against it, before anything is written. `overwrite` writes every archived file, replacing the stored one of the same key; `skip` writes only the files the server does not hold and leaves the stored ones as they are. Neither mode deletes a file the archive lacks. The unit lands whole or not at all: a refusal — a def that breaks a library rule, a stored template the restored library breaks (named, with its program) — is one error in the section's `errors`, every archived file is counted `skipped`, and nothing is written. Once the unit is written, every worker drops its held library. The report's `details` carries `files`, with its `created`, `updated` and `skipped_existing` counts. An archive of any other format version than the server's is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
+The `jq_library` section carries the [jq library](/concepts/jq-library) as one unit: `files`, the text of every file under the `jq-library/` place — the uploaded library files and every state template's jq file — each under its key relative to the place (`files/<key>.jq`, `state-templates/<name>.jq`). The files travel together because the library is checked only as the whole set of its files. A restore writes them as one [checked library write](/concepts/jq-library#one-write-at-a-time), each file rendered as the restoring administrator: the library of every file is built and checked, and every stored state template whose jq file the archive does not name is compiled against it, before anything is written. `overwrite` writes every archived file, replacing the stored one of the same key; `skip` writes only the files the server does not hold and leaves the stored ones as they are. Neither mode deletes a file the archive lacks. A refusal — a def that breaks a library rule, a stored template the restored library breaks (named, with its program) — refuses the whole unit: it is one error in the section's `errors`, every archived file is counted `skipped`, and nothing is written. The accepted files are then stored one after another, so a content store lost part-way leaves the files stored before it, and the report counts them beside the failure. Once the unit is written, every worker drops its held library. The report's `details` carries `files`, with its `created`, `updated` and `skipped_existing` counts. An archive of any other format version than the server's is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
 
-The `states` section carries the state templates, the state declarations, their template attachments, subject aliases and records. A template's jq file travels in `jq_library`, which restores first, and each archived template document is proved against the library that section leaves. Every kind follows the import mode: under `skip` a declaration, attachment, alias or record the server already holds is left untouched and counted `skipped_existing` in the section's `details`; under `overwrite` it is replaced. An archive of any other format version than the server's is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
+The `states` section carries the state templates, the state declarations, their template attachments, subject aliases and records. A template's jq file travels in `jq_library`, which restores first, and each archived template document is proved against the library that section leaves. Every kind follows the import mode: under `skip` a declaration, attachment, alias or record the server already holds is left untouched and counted `skipped_existing` in the section's `details`; under `overwrite` it is replaced. One stored row still moves under `skip`: when the restore merges the subject a stored alias points at, the alias is moved on to the subject that survives. An archive of any other format version than the server's is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
+
+In the `states` section, a record refused for its person, its subject or its document refuses all records of its state, and an alias that names a person being erased refuses all aliases of its state; each is counted in the report. A row without its state, or one a merge stands against, is refused alone. A record of a person who is gone has to leave the archive before the other records of that state restore.
 
 ### Restore order
 
@@ -115,15 +138,19 @@ every section whose records name a stored template by id, which the restore chec
 `states` (each template document `states` restores is proved against the library `jq_library` leaves), and
 `states` replays before every section that restores a state binding.
 
-Inside `access_control`, the principals restore first, then the route mappings, then the API
-keys. A principal the restore creates gets its archived `disabled` flag with the principal
-itself, before any route or key, so a failure later in the section never leaves a principal the
-archive holds disabled enabled. A principal the server already holds is skipped under both
+Inside `access_control`, the route mappings restore first, then the principals, then the API
+keys, so one import restores a principal or a key whose scopes come in the same archive. A
+principal the restore creates gets its archived `disabled` flag with the principal itself,
+before any key, so a failure later in the section never leaves a principal the archive holds
+disabled enabled. A principal the server already holds is skipped under both
 modes and keeps its live state, whatever its archived flag. A key is re-minted onto its owner,
 enabled or disabled, and follows the owner's live state: while the owner is disabled the key
 is denied at every door, and while the owner is enabled it authenticates — so a key restored
 onto an existing, enabled owner authenticates at once, even where the archive holds that owner
 disabled.
+
+A deployment has one owner. Where the server already has one of its own, the archive's owner
+restores as an ordinary principal that the standing owner added, with its policy and its keys.
 
 ### Restoring stored definitions
 
@@ -146,10 +173,15 @@ shape is refused per record.
 
 A record that fails a rule is **refused per record** — named in `errors` with its reason and
 counted in `skipped` — and the rest of the section still restores. A store or transport
-failure is never a per-record refusal: it stops the section there, and the section's report
-carries the failure's message with zero counts and makes `ok` false. A record the section
-committed before the failure stays written although the report counts none, so once the store
-is reachable import the section again — under `skip` those records count as `skipped_existing`.
+failure is never a per-record refusal: it stops the section there, its report carries the
+failure as [the import report](#the-import-report) says, and `ok` is false. A record the section
+committed before the failure stays written, so once the store is reachable import the section
+again — under `skip` those records count as `skipped_existing`.
+
+A restored preset whose active version's text changed runs its base tool's [activation
+cascade](/concepts/presets#plugin-cascades) once the section is written, and the lines it returns
+are in the section's `notes`. A cascade that raises is one line of the section's `errors`; the
+restored presets stay, and the others are still announced.
 
 Some checks stay at the HTTP door and do not run on a restore, because their verdict
 depends on what the running server has registered rather than on the backup itself:

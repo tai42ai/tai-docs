@@ -307,6 +307,29 @@ async def move_alert_rules(old_name: str, new_name: str) -> None:
 tai42_app.tools.register_rename_cascade(move_alert_rules)
 ```
 
+An **activation cascade** (`tai42_app.presets.register_activation_cascade`) follows a preset's
+active version instead of its name. A plugin registers it for its own `base_tool`, and it is
+called with the preset's name once another version is active: after a save, a rollback, or a
+[restore](/operate/backup-and-restore#restoring-stored-definitions) that changes the active
+version's text. After a save or a rollback the new version is already live by then, on every
+worker the change reached; a restored one goes live when the server next loads its presets. The
+lines it returns, about what the plugin did, are the answer's `notes`, and `tai presets` and
+Studio show them as they are.
+
+```python
+async def refresh_alert_rules(preset_name: str) -> list[str]:
+    count = await reread_alert_rules(preset_name)  # the plugin's own write
+    return [f"{count} alert rules re-read"]
+
+
+tai42_app.presets.register_activation_cascade("send_alert", refresh_alert_rules)
+```
+
+A cascade that raises answers `503` marked `completion_owed`: the new version stands, and the
+error names it, what did not run, and the two ways to run the cascades again — a rollback to that
+version, or a new saved version. At a restore its message is one line of the section's `errors`,
+and the restore's other presets are still announced.
+
 ### Every stored reference is checked at write
 
 Every write door refuses a body that names a tool or a stored template the deployment
@@ -358,6 +381,9 @@ each `start()`, so a reload re-imports the tool modules and re-registers cleanly
 registering the same `base_tool` twice within one load raises loudly rather than
 silently swapping a base tool's write gate.
 
+A validator speaks before the write and can refuse it; an [activation
+cascade](#plugin-cascades) speaks after it and cannot.
+
 ## Declarable per-tool input schema
 
 A preset can declare the exposed named tool's own typed input schema **when its
@@ -389,6 +415,9 @@ combinator or `$ref`; otherwise the write is refused with `input_schema cannot b
 to the preset's extensions: <reason>`. A missing or unknown argument on the branch reads the
 branch's own argument error; a wrong value reads the preset's `caller input does not match
 the preset's input_schema: …`.
+
+A branch is a tool of its own, so it does not run under the preset's own
+[state binding](#state-binding-on-a-version).
 
 ## Input and output maps
 
@@ -446,6 +475,13 @@ attach path is occupied (a `409`) — re-create the template document first (a m
 template needs nothing). A save-version that carries the binding forward attaches nothing: the
 carried binding was checked at its own save. The statuses every binding refusal answers are
 listed under [saving a binding](/concepts/states#saving-a-binding).
+
+The binding is the preset's alone. An extension's branch of the preset is a tool of its own and
+does not run under it: a call of `<preset>_<extension>` injects nothing from the preset's binding
+and saves none of its updates. A binding of the door that calls the branch does apply to the
+branch. Where the branch queues the preset itself as a job — a task or a schedule branch made
+directly on the preset — the job runs the preset, so the preset's binding applies in the worker,
+once.
 
 ## Admin registration tier
 

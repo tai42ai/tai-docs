@@ -41,12 +41,13 @@ the trail is safe to ship wherever your logs already go.
 
 A refusal is on the same trail, so failed access is visible, not just granted
 access. A request the gate turns away writes its own line: a `401` when it carried
-no usable identity, a `403` when a known identity is not permitted, or a `429` when
-the flood limiter sheds it. A denial line adds a `reason=` naming the cause it can
-state (a permission miss, an unconfigured route), and its principal is the real
-caller when the request was authenticated-but-denied, otherwise the marker
-`unauthenticated`. A refusal records the same path *template* (or `<unmatched>`), so
-it never leaks a path-borne secret either.
+no usable identity, a `503` when its credential could not be checked, a `403` when a
+known identity is not permitted, or a `429` when the flood limiter sheds it. A
+denial line adds a `reason=` naming the cause it can state (a permission miss, an
+unconfigured route), and its principal is the real caller when the request was
+authenticated-but-denied, otherwise the marker `unauthenticated`. A refusal records
+the same path *template* (or `<unmatched>`), so it never leaks a path-borne secret
+either.
 
 ## Identity, policy, route
 
@@ -246,7 +247,9 @@ Every public door is rate-limited, and the coverage is **derived, never listed**
 route declares whether it is public, the route registry records that, and the limiter
 throttles every route registered public. A new public door — a plugin's inbound
 webhook, another login door — is flood-limited the moment it registers. Authed routes
-pass straight through; the credential is the gate there.
+pass straight through; the credential is the gate there. The two health checks,
+`GET /health` and `GET /ready`, are never limited, so they answer even while the
+limiter's own Redis is down.
 
 A request is answered by the most specific registered route that covers it, so a
 concrete door always outranks the SPA catch-all, and a path no registered route
@@ -264,7 +267,6 @@ shared `/api` segment dropped:
 | `GET\|POST /trigger/{token}` | `trigger` |
 | `GET\|POST /universal_webhook/{topic}` | `universal_webhook` |
 | `GET\|POST /api/interactions/callback/{ticket}` | `interactions_callback` |
-| `GET /health`, `GET /ready` | `health`, `ready` |
 | `POST /api/channels/slack/inbound` | `channels_slack` — one family per channel |
 
 Two segments is what keeps a deployment's families disjoint without splitting one
@@ -319,9 +321,9 @@ text — any client can claim any address in it — so it is believed only under
 declared trust statement:
 
 - **`TAI_RATE_LIMIT_TRUSTED_PROXIES`** — the addresses your proxies call from, single
-  hosts or **CIDR blocks**. The socket peer must itself be trusted before a header
-  byte is read; then the right-most entry that is not itself a trusted proxy is the
-  client.
+  hosts or **CIDR blocks**, written as a JSON list: `["10.0.0.1", "10.1.0.0/16"]`. The
+  socket peer must itself be trusted before a header byte is read; then the right-most
+  entry that is not itself a trusted proxy is the client.
 - **`TAI_RATE_LIMIT_TRUSTED_HOPS`** — the number of proxies sitting in front of the
   deployment. Use it when the proxy's own address moves (a managed load balancer
   renumbers): the limiter skips exactly that many right-most hops instead of matching
@@ -388,15 +390,17 @@ default.
 The condition reads the request as `.request.method` and `.request.path`. The path is
 the **canonical** request path, the same on every door that evaluates a condition (the
 HTTP gate, a tool call, a background fire): any mount prefix the app is served under
-(its ASGI `root_path`) is removed, each segment is percent-decoded once, repeated
-slashes are collapsed, `.` and `..` segments are resolved, and a trailing slash is
-dropped. A condition written as `.request.path | startswith("/api/auth")` therefore
-holds on a deployment mounted at `/mnt` exactly as at the root, and `/api/auth/me/`
-reads as `/api/auth/me`.
+(its ASGI `root_path`) is removed, each segment is percent-decoded once, and a trailing
+slash is dropped. A request whose path holds an empty or `..` segment, or a `.` before
+its end, plain or percent-encoded, is refused with a `403` and never folded into another
+path; a `.` that ends the path is kept. A condition written as
+`.request.path | test("^/api/auth(/|$)")` therefore holds on a deployment mounted at
+`/mnt` exactly as at the root, and `/api/auth/me/` reads as `/api/auth/me`.
 
 A denied request never leaks internal detail: an authentication failure returns a
-fixed `401` and an authenticated-but-forbidden request a fixed `403`, with the full
-failure logged only server-side.
+fixed `401`, a credential that could not be checked because an identity provider failed
+on it a fixed `503`, and an authenticated-but-forbidden request a fixed `403`, with the
+full failure logged only server-side.
 
 Validate a jq condition offline before you commit it, and mint keys with the CLI. A scope must
 [have a path](/guides/access-control#map-routes-to-scopes) before a key can take it:

@@ -160,8 +160,8 @@ delivery status of the turn's replies, and are finished unmade when the turn sen
 
 A tool target need not answer in one synchronous step either. Like an agent
 target, its turn can async-park on an `ask` — pausing for a person's answer or
-its expiry — and deliver its resumed reply back into the originating thread later,
-mapped through the route's reply mapping.
+its expiry — and deliver its resumed reply to the person later, into the conversation
+they are in by then, mapped through the route's reply mapping.
 
 A run may also [ask its caller](/concepts/asking-the-caller) (`to="caller"`) rather
 than a person. When a `tool` target's turn asks its caller instead of finishing, its
@@ -205,28 +205,86 @@ What each channel bridges of an inbound message, and whether a file arrives type
 `params`, is on its [plugin page](/plugins).
 </Note>
 
-### The person's locale
+### The conversation's language
 
-A conversation carries a **locale** — a BCP 47 language tag (e.g. `he-IL`) the platform's
-[rendering layer](/concepts/storage-and-resources#locale-variants) resolves every template and
-list format against. The caller states the language; the target never selects one, and a `null`
-locale means none is known (never a silent default).
+The platform's fixed replies follow the conversation's **languages**: a list of BCP 47 tags, tried
+in this order.
 
-- **`ConversationMessage.locale`** — the participant's per-message language hint the channel resolved
-  from its native inbound, carried beside the text (and accepted on the API message door). It
-  seeds a first-contact person's stored locale and, absent a stored override, is the turn's
-  resolved locale.
-- **the person's stored `locale`** — the operator override held on the [`Person`](/concepts/client-conversations)
-  row, seeded from the channel at first contact and canonical in storage. Set or clear it through
-  `PUT /api/conversations/persons/{person_id}/locale` (the same write grant that forgets a thread)
-  or the CLI's [`tai conversations set-person-locale`](/reference/cli/conversations) / read it with
-  `tai conversations get-person`. A later turn never clobbers a stored override.
-- **the subject `locale`** — the locale captured onto each turn's subject, resolved by
-  precedence: the person's stored locale (operator override or first-contact seed) wins, else the
-  message's per-message hint, else the route's default `locale` (`--locale`), else `None`. It is
-  what the renderer reads for every template and the `list_format` filter.
+1. **The language its run stated** — the last call of `state_conversation_language` for the
+   conversation's thread ([below](#a-run-states-the-language)).
+2. **The person's stored `locale`** — kept on the person row of a target with multichannel on, and
+   seeded at first contact from the message's hint. Set or clear it with
+   [`tai conversations set-person-locale`](/reference/cli/conversations) or
+   `PUT /api/conversations/persons/{person_id}/locale` (the same write grant that forgets a
+   thread), and read it with `tai conversations get-person`. A later message never changes it.
+3. **The message's own hint** — `ConversationMessage.locale`, which a channel reads from its
+   native inbound where the medium carries one, and which the API message door accepts beside the
+   text.
+4. **The route's `locale`** (`--locale`) — the language of last resort.
+
+Each tag is followed by its shorter forms, so `de-CH` tries `de-CH` and then `de`. A step that
+names no language is skipped, and the list is empty when none does.
+
+What reads the list:
+
+- **The platform's fixed replies** send the route's text in the first of the languages it is
+  written in, else the built-in English ([the route's reply
+  texts](/reference/conversation-bridge#the-routes-reply-texts)).
+- **A stored template** follows the list only where the tool that renders it hands the languages
+  on: it is then taken in its first stored [locale
+  variant](/concepts/storage-and-resources#locale-variants), and `list_format` joins a list in the
+  first language. The platform's model call hands none on, and the tool calls of an agent or a
+  session have none to hand on.
+- **The target** reads the first language as
+  [`turn.subject.locale`](/reference/conversation-bridge#route-targets-and-the-tool-programs).
+
+<Note>
+A route with no `locale` sends a participant of unknown language the built-in English, even where
+the route holds an English text of its own: a text is found by its language, and here no language
+is known. Set `locale` to have the route's own texts sent instead.
+</Note>
 
 A locale change while the person is being erased answers `503`, and nothing changes.
+
+### A run states the language
+
+A run that learns which language the participant uses states it with the builtin
+`state_conversation_language` tool. Load its module in the manifest:
+
+```yaml
+tools:
+  - title: conversation-language
+    module: tai42_skeleton.tools.builtin.conversation_language
+```
+
+It takes the language as `locale` and returns the canonical tag, `{"locale": "de-CH"}` for
+`de-ch`. Every kind of target calls it as it calls any other tool: a `tool` target in its code, a
+[Babelfish](/babelfish) flow as a step, an agent or a session as one of its tools.
+
+- **It belongs to one thread.** A newer statement on the thread replaces it; stating the same
+  language again is harmless. It is kept as long as a
+  [control-mode override](/reference/conversation-bridge#control-mode) is, and is deleted with the
+  thread.
+- **Linking or unlinking a channel can move the participant to another thread**, and each thread
+  has its own statement.
+- **How the run ends does not matter.** A run that sends only a form, that waits for an answer,
+  that returns nothing or that fails has stated it all the same.
+- **Nothing is required.** A run that states no language leaves the conversation's as it was.
+- **The platform's fixed replies on that thread follow the statement at once.** The languages a
+  turn hands its target are set when the turn starts, so a statement made during the turn does not
+  change them.
+
+With `locale` alone the tool speaks of the conversation the run is in: the one whose message or
+[event](/reference/conversation-bridge#the-event-door) started the turn. For an agent or a session
+the conversation is the one its turn answers, through a channel or the API door.
+
+A run in no conversation, such as one a [hook](/concepts/hooks) fires, names the conversation by
+`channel` and `recipient`, the two values its [`notify_user`](/concepts/notifications) call takes.
+Give both or neither.
+
+The call fails, and states nothing, when the tag is malformed, when the run is in no conversation
+and names none, when the channel does not send to the recipient, or when no route serves the
+address.
 
 ### Rich, multi-message answers
 
@@ -631,8 +689,10 @@ The erase reports its own `states_erased` count, and it is idempotent — a pers
 not an error. Both deletes reach a model call's thread whatever the route targets by then, and
 wait for a call still running on it or a paused run being ended on it, so neither writes the
 thread back; one made by a tool of that very call is refused with a `409`.
-A turn whose `start_expr` chose a checkpoint store other than the target's keeps its thread there until
-that store's retention ends. See [forgetting a person](/reference/conversation-bridge#forgetting-a-person).
+A turn whose `start_expr` chose a checkpoint store other than the target's keeps its thread there,
+and neither delete reaches it: on `redis` it stays until its keys expire, on `memory` until the process
+ends, on `postgres` or `sqlite` until someone removes it or a deployment configured on that store
+[sweeps it](/operate/checkpoints#scope-the-deployments-store). See [forgetting a person](/reference/conversation-bridge#forgetting-a-person).
 
 A `tool` target that is not a [model call](/concepts/agents) keeps no **conversation** memory: the
 dispatch is stateless, so no

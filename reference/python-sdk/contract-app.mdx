@@ -519,8 +519,9 @@ Declare channel `name`'s door, `channel:<name>`.
 The one declaration of a channel's door. `register` declares it, and every module of
 a channel plugin that registers a route under it calls this at its import, before its first
 registration, so the door exists whichever module a build imports first. `module` is the
-calling module's `__name__`: the owner is the plugin its mount binding names, else the
-module's top-level package.
+calling module's `__name__` (`register` passes the channel class's module): the owner
+is the plugin whose `tai-plugin.yml` is packaged beside `module`, else the module's
+top-level package.
 
 **Parameters**
 
@@ -1032,11 +1033,10 @@ a form-/media-unaware target still sees the whole turn as `text`. `None` leaves
 the payload unchanged.
 
 `locale` is the participant's BCP 47 language tag the channel resolved from its native
-inbound (a per-message language hint), captured onto the turn's subject so the
-rendering layer resolves every text template and list format against it — tools and
-state templates never select a language. It seeds a first-contact person's stored
-locale and, absent a stored operator override, is the turn's resolved locale;
-`None` means the channel supplied none (no silent default to any language).
+inbound, a per-message hint of the conversation's language: the language the
+conversation's run last stated and the person's stored one are tried before it, the
+route's `locale` after it. It seeds a first-contact person's stored locale; `None`
+means the channel supplied none (no silent default to any language).
 
 `form_tag` is the caller-set opaque per-send correlation the platform handed out with
 the form this submission answers, carried back by the channel and delivered to a tool
@@ -1177,6 +1177,7 @@ async notify_inbound_rejected(
     sender_identity: str,
     kind: str,
     reason: InboundRejectionReason,
+    locale: str | None = None,
 ) -> None
 ```
 
@@ -1189,7 +1190,9 @@ type, a body it could not read, or a tap on a choice it can no longer read. Send
 participant notice back over `channel_id` to `recipient` from `sender_identity` (the
 receiving identity, the conversation route's key), and records a platform event naming the generic `kind`
 refused and the `reason`, so the drop is operator-visible. The notice is the route's
-`reply_texts` member for `reason` (`rejected_<reason>`), else the built-in notice.
+`reply_texts` member for `reason` (`rejected_<reason>`) in the conversation's
+language, else the built-in notice. `locale` is the refused inbound's language hint, as
+`accept` takes it.
 `kind` is a generic, domain-neutral label (e.g. an
 `InboundMediaKind` value or a channel's neutral
 content word); it names WHAT was refused, never a participant value. `reason` selects the
@@ -1206,6 +1209,7 @@ a turn, whether or not a route serves the receiving identity.
 | `sender_identity` | `str` | — | — |
 | `kind` | `str` | — | — |
 | `reason` | `InboundRejectionReason` | — | — |
+| `locale` | `str \| None` | `None` | — |
 
 
 #### pending_messages
@@ -3203,6 +3207,33 @@ extra check.
 | `validator` | `PresetWriteValidator` | — | — |
 
 
+#### register_activation_cascade
+
+`tai42_contract.app.facets.authoring.AppPresets.register_activation_cascade`
+
+```python
+register_activation_cascade(self, base_tool: str, cascade: PresetActivationCascade) -> None
+```
+
+Register a `PresetActivationCascade` for the presets over `base_tool`.
+
+A base-tool plugin that keeps records beside its presets calls this through the `tai42_app`
+handle when its module loads. The cascade runs on every change of the active version of a preset
+over `base_tool` — a save, a rollback, a restore that gives a live preset another active text —
+once the version is active, which a save and a rollback have bound fleet-wide by then and a restore
+has not; the lines it returns are the `notes` of the
+door's answer. Several cascades may be registered for one base tool; the same cascade twice raises
+loudly. The write validator (`register_write_validator`) judges a body before it persists and
+has no side effect; the activation cascade acts after, and its failure leaves the version active.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `base_tool` | `str` | — | — |
+| `cascade` | `PresetActivationCascade` | — | — |
+
+
 #### register_input_schema_support
 
 `tai42_contract.app.facets.authoring.AppPresets.register_input_schema_support`
@@ -4073,6 +4104,10 @@ stamps `_trace` under a traced attachment, and records one `state_writes` row wi
 the touched paths and the completed origin. A replayed `op_id` returns
 `applied=False` without re-writing; guarded ops land in `skipped`.
 
+An `op_id` applies once per state and surviving subject: used on two states, or on two
+subjects, it applies on each. A fold carries the folded subject's keys to the survivor, so
+a repeat after it is still a repeat.
+
 **Parameters**
 
 | Parameter | Type | Default | Description |
@@ -4161,8 +4196,8 @@ Apply an `update`-purpose `template_jq` program `name` to `subject`.
 Its jq maps the record subtree (its `.`) with `$input` bound to a template-relative op
 batch, rebased under the attachment path and applied through the same chokepoint as
 `apply` — so regimes, the
-composing-shape guard, trace stamping and `op_id` idempotency all hold. `name`
-resolves as for `eval_template_jq`. An unknown name is a
+composing-shape guard, trace stamping and `op_id` idempotency, in `apply`'s scope,
+all hold. `name` resolves as for `eval_template_jq`. An unknown name is a
 `StateNotFoundError`; an ambiguous unqualified name, an
 `input`-purpose name, an evaluation failure or a wrong-shaped return is a
 `ValueValidationError`.
@@ -4194,8 +4229,9 @@ Each `StateBatchWrite` is dispatched by its shape — an
 `apply_template_jq` (its outcome mapped onto the item's `ApplyResult`) — over the
 SAME store transaction, so items on one subject read each other's uncommitted writes in
 order. Any item that raises rolls the WHOLE batch back and propagates loudly: no partial
-write survives. `op_id` idempotency holds per item (a replayed key returns
-`applied=False` without re-writing while its siblings land). The transaction's connection
+write survives. `op_id` idempotency holds per item, in the scope `apply`
+gives it (a replayed key returns `applied=False` without re-writing while its siblings
+land). The transaction's connection
 stays hidden behind this seam — a door passes only the write set, never threads a
 connection. An empty list is a no-op returning `[]`.
 
@@ -4281,9 +4317,13 @@ async fold(
 ) -> dict[str, Any]
 ```
 
-Fold `subject` into `into` and return the resulting canonical document.
+Fold `subject` into `into` and return the report of the merge, not the merged document.
 
-`mode` decides how the documents combine. A self-fold, a cycle, a conflicting re-fold,
+The report is `{"mode", "from", "into", "already", "flattened"}` — the two subjects each as
+`{"kind", "key"}`, whether the fold already stood, and the number of aliases moved onto
+the survivor — and, for a `merge` that did not already stand, `merged_members`, the
+top-level members the survivor took. `read` answers the merged record. `mode`
+decides how the documents combine. A self-fold, a cycle, a conflicting re-fold,
 or a merge whose result fails the schema raises
 `SubjectFoldError`; a retried fold to the same target is a quiet no-op.
 
@@ -4620,7 +4660,7 @@ resource_manager: Any
 
 The active resource manager (impl type; loads/renders content over storage).
 
-Its `render_templated_text(text, locale)` raises a
+Its `render_templated_text(text, locales)` raises a
 `TemplateRenderError` for a templated text that cannot be
 rendered as authored and lets every other failure propagate as itself.
 
@@ -4675,7 +4715,7 @@ template_reads(self) -> AbstractContextManager[set[str]]
 
 Record, into the yielded set, the id of every stored template a render inside the block resolves or probes.
 
-A by-id render's whole locale fallback chain and every `{% include %}` /
+A by-id render's variant of each language it tries and every `{% include %}` /
 `{% extends %}` / `{% import %}` target, at any depth. Blocks nest; each records.
 
 

@@ -167,7 +167,6 @@ One pydantic-settings class as the settings layer reads it from the env; names a
 | `qualname` | `str` |
 | `nested_delimiter` | `str \| None` |
 | `nested_max_split` | `int \| None` |
-| `case_sensitive` | `bool` |
 | `fields` | `tuple[EnvReaderField, ...]` |
 
 
@@ -714,7 +713,8 @@ An entry is served while the env file keeps the identity it had when the entry
 was built; the env file is the one settings read
 (`env_file_in_effect`), so a file they do not read,
 such as the stored env, rebuilds nothing. `reset_all_settings()` drops every entry. A settings instance is
-epoch-stamped on construction like `settings_cache`'s. A build that raises
+epoch-stamped on construction like `settings_cache`'s, and one whose build began before
+a reset is not kept. A build that raises
 stores nothing, so the next call builds again. One accessor exists per qualified name,
 re-bound by a re-import exactly as `settings_cache`'s.
 
@@ -980,11 +980,11 @@ respawn_class_env_drift() -> frozenset[str]
 
 The env vars of the bound respawn-class fields whose value now differs from the value they were bound under.
 
-Each value is read as the settings layer reads it, under every name that sets the field
-(`settings_field_env_value`): the field's own names, its nested
-groups' JSON names and its delimited names, from the process env now and from the env the
-field was bound under. Such a value takes effect only in a respawned process. Empty while
-nothing is bound.
+Each value is read as the settings layer reads it, from the process env now and from the env
+the field was bound under: under every name that sets the field
+(`settings_field_env_value`) and, where none does, under the
+`TAI_DEFAULT_*` var it falls back to. The env var named is the field's own. Such a value
+takes effect only in a respawned process. Empty while nothing is bound.
 
 
 ## restamp_settings_born_after
@@ -1061,7 +1061,8 @@ Cache a zero-arg settings accessor, register it for reset, and epoch-stamp it.
 Stamping happens on the CONSTRUCTION path (cache miss), so the stamp records
 the epoch the instance was born under; a cached hit returns the same stamped
 instance, and a reset clears the cache so the next call rebuilds and re-stamps
-under the then-current epoch.
+under the then-current epoch. A value whose build began before a reset is returned to its
+caller and not kept.
 
 One accessor exists per qualified name: decorating a function whose name is already
 registered (a module re-import) re-binds that accessor to the new function, clears its
@@ -1086,11 +1087,12 @@ The value `env` gives the scalar field `field` of the settings group `group`; `N
 
 `group` is the group's qualified name. Read as the settings layer reads it. In precedence
 order, highest first: the registered groups that nest `group` (outermost first), each
-through its JSON name with its delimited names merged over it; then the field's own names
-(`_own_layers`). Objects from several of these merge key by key, as the settings layer
-combines them. Empty values are absent. The value is in env form: a string read from one
-name as it is, anything else JSON-encoded. A name whose value must be JSON and is not raises,
-and so does a nested-group reference, which holds no value of its own.
+through its JSON name with its delimited names merged over it; then the field's own names, an
+object or array field's delimited names merged over them. Objects from several of these merge
+key by key, as the settings layer combines them. Empty values are absent. The value is in env
+form: a string read from one name as it is, anything else JSON-encoded. A name whose value
+must be JSON to be merged or to hold the field, and is not, raises, and so does a nested-group
+reference, which holds no value of its own.
 
 **Parameters**
 
@@ -1196,8 +1198,9 @@ unknown_owned_env_keys(keys: Iterable[str], *, service_link_env: Mapping[str, st
 
 `(key, prefix)` for each key under an owned prefix that no registered group accepts, sorted by key.
 
-Comparison is upper-cased; the accepted set is the union of `accepted_env_vars` of every
-registered group (any prefix), so an alias declared elsewhere is accepted. A key under
+Comparison is upper-cased; a key is accepted when it is one of the `accepted_env_vars` of a
+registered group (any prefix, so an alias declared elsewhere is accepted) or sets a field of
+one through its nested delimiter (`settings_fields_set_by`). A key under
 several owned prefixes is reported with the longest. With `service_link_env` (the
 process environment), an unaccepted key for which
 `is_kubernetes_service_link(key, kubernetes_service_link_names(service_link_env))` holds

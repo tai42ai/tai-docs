@@ -228,10 +228,9 @@ def ac_app() -> Iterator[dict[str, str]]:
     from starlette.applications import Starlette
     from starlette.responses import PlainTextResponse
     from starlette.routing import Route
-    from tai42_contract.app import tai42_app
     from tai42_skeleton.access_control.adapter import AuthAdapter
     from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tests.access_control.conftest import _FakeApp  # type: ignore[import-not-found]
+    from tests.access_control.conftest import fake_app_bound  # type: ignore[import-not-found]
 
     # Snapshot the process-global state this fixture mutates BEFORE mutating any of
     # it, so the finally can restore exactly. Reading the snapshot is side-effect
@@ -248,38 +247,37 @@ def ac_app() -> Iterator[dict[str, str]]:
 
         _register_default_identity_provider()
 
-        # The auth backend renders the (empty) policy condition through the bound app.
-        tai42_app.bind(_FakeApp())
+        # The auth backend renders the (empty) policy condition through the bound app, and the
+        # block records the registered identity providers as live, as a boot does.
+        with fake_app_bound():
+            settings = AccessControlSettings()
+            fake_redis, fake_pg = _seed_ac_store()
+            seams = _swap_ac_seams(fake_redis, fake_pg)
 
-        settings = AccessControlSettings()
-        fake_redis, fake_pg = _seed_ac_store()
-        seams = _swap_ac_seams(fake_redis, fake_pg)
+            async def _guarded(_request):
+                return PlainTextResponse("ok")
 
-        async def _guarded(_request):
-            return PlainTextResponse("ok")
+            app = Starlette(
+                routes=[Route(_GUARDED_PATH, _guarded)],
+                middleware=AuthAdapter(settings).get_middleware(),
+            )
+            # Assign the handles BEFORE awaiting startup so a startup-timeout raise still
+            # leaves them in scope for the finally to stop the server.
+            server, thread, port = _start_uvicorn(app)
+            _await_started(server, "ac_app")
 
-        app = Starlette(
-            routes=[Route(_GUARDED_PATH, _guarded)],
-            middleware=AuthAdapter(settings).get_middleware(),
-        )
-        # Assign the handles BEFORE awaiting startup so a startup-timeout raise still
-        # leaves them in scope for the finally to stop the server.
-        server, thread, port = _start_uvicorn(app)
-        _await_started(server, "ac_app")
-
-        yield {
-            "TAI_BASE_URL": f"http://127.0.0.1:{port}",
-            "TAI_API_KEY": _ALLOW_KEY,
-            "TAI_DENIED_KEY": _DENY_KEY,
-        }
+            yield {
+                "TAI_BASE_URL": f"http://127.0.0.1:{port}",
+                "TAI_API_KEY": _ALLOW_KEY,
+                "TAI_DENIED_KEY": _DENY_KEY,
+            }
     finally:
         # Restore is idempotent and covers every partial-setup path: stop the
-        # server (if it was started), undo whichever seams were swapped, unbind the
-        # app, and reinstate the identity registry.
+        # server (if it was started), undo whichever seams were swapped, and reinstate the
+        # identity registry.
         _stop_uvicorn(server, thread)
         for obj, attr, original in seams:
             setattr(obj, attr, original)
-        tai42_app.bind(None)
         _restore_identity_registry(saved_registry)
         _restore_env(_DEFAULT_DATABASE_PASSWORD_ENV, saved_db_password)
 
@@ -464,7 +462,7 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
     from tai42_skeleton.access_control.adapter import AuthAdapter
     from tai42_skeleton.access_control.settings import AccessControlSettings
     from tai42_skeleton.app.route_registry import load_api_routes
-    from tests.access_control.conftest import _FakeApp  # type: ignore[import-not-found]
+    from tests.access_control.conftest import fake_app_bound  # type: ignore[import-not-found]
 
     # Snapshot every process-global this fixture mutates BEFORE mutating any of it, so the
     # finally restores exactly. ``seams`` is a list of ``(object, attr, original)`` so one
@@ -491,36 +489,36 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
         from tai42_skeleton.routers import login as login_router
 
         # Rebind the storage-bearing fake app the auth backend + projection render the
-        # (empty) policy condition through at request time.
-        tai42_app.bind(_FakeApp())
+        # (empty) policy condition through at request time; the block records the registered
+        # identity providers as live, as a boot does.
+        with fake_app_bound():
+            settings = AccessControlSettings()
+            fake_redis, fake_pg = _seed_owned_keys_store()
+            seams = _swap_owned_keys_seams(fake_redis, fake_pg)
+            seams += _pin_projection_seams()
+            owned_key = _mint_owned_key()
 
-        settings = AccessControlSettings()
-        fake_redis, fake_pg = _seed_owned_keys_store()
-        seams = _swap_owned_keys_seams(fake_redis, fake_pg)
-        seams += _pin_projection_seams()
-        owned_key = _mint_owned_key()
+            app = Starlette(
+                routes=[
+                    Route("/api/auth/me", api_keys_router.get_me, methods=["GET"]),
+                    Route("/api/auth/api-keys", api_keys_router.create_api_key, methods=["POST"]),
+                    Route("/api/auth/claim-links", api_keys_router.create_claim_link, methods=["POST"]),
+                    Route("/api/login/claim", login_router.exchange_claim_token, methods=["POST"]),
+                ],
+                middleware=AuthAdapter(settings).get_middleware(),
+            )
+            # Assign the handles BEFORE awaiting startup so a startup-timeout raise still
+            # leaves them in scope for the finally to stop the server.
+            server, thread, port = _start_uvicorn(app)
+            _await_started(server, "owned_keys_app")
 
-        app = Starlette(
-            routes=[
-                Route("/api/auth/me", api_keys_router.get_me, methods=["GET"]),
-                Route("/api/auth/api-keys", api_keys_router.create_api_key, methods=["POST"]),
-                Route("/api/auth/claim-links", api_keys_router.create_claim_link, methods=["POST"]),
-                Route("/api/login/claim", login_router.exchange_claim_token, methods=["POST"]),
-            ],
-            middleware=AuthAdapter(settings).get_middleware(),
-        )
-        # Assign the handles BEFORE awaiting startup so a startup-timeout raise still
-        # leaves them in scope for the finally to stop the server.
-        server, thread, port = _start_uvicorn(app)
-        _await_started(server, "owned_keys_app")
-
-        base_url = f"http://127.0.0.1:{port}"
-        yield {
-            "TAI_BASE_URL": base_url,
-            "TAI_SERVER_URL": base_url,
-            "TAI_API_KEY": _OWNER_SESSION,
-            "TAI_OWNED_KEY": owned_key,
-        }
+            base_url = f"http://127.0.0.1:{port}"
+            yield {
+                "TAI_BASE_URL": base_url,
+                "TAI_SERVER_URL": base_url,
+                "TAI_API_KEY": _OWNER_SESSION,
+                "TAI_OWNED_KEY": owned_key,
+            }
     finally:
         _stop_uvicorn(server, thread)
         for obj, attr, original in seams:

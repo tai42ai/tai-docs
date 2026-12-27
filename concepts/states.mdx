@@ -186,7 +186,8 @@ against a subject's record, each declaring a **`purpose`**:
   the record's attached subtree (`.` is the current data at the attach path) with the caller's
   argument bound as [`$input`](/concepts/jq-variables#template-jq) and `$parameters`/`$declarations`
   bound, and returns an ordered,
-  template-relative op batch (the keyed-op shape the store applies). `params` are the key
+  template-relative op batch (the keyed-op shape the store applies): an op's `path` and the
+  `path` of its `guard` both start at the attach path. `params` are the key
   names the `$input` object must carry — uniform with an `input` program's `params` — so apply
   refuses an `$input` missing a declared key or carrying an undeclared one (`422`); a named
   update that declares `params` needs an `adapter` on the
@@ -242,7 +243,8 @@ the `ResolvedTemplateJq`, or the `StateNotFoundError` / `ValueValidationError` t
 `resolve_template_jq` raises for that reference, with the same message, so one refused reference
 never hides the others' verdicts.
 
-Sibling `input` programs are ordered dependency-first, so one may call another by name. A
+Sibling `input` programs are ordered dependency-first, so one may call another as
+`tjq_<name>($params)`; a name in a comment or in a string's text is no call and orders nothing. A
 [binding](#a-bindings-subject-and-scope) on any door (or a plugin's per-node binding, such as
 a [Babelfish](/babelfish#state-templates) node) injects an `input`
 program's value into a run's input before the run and applies an `update` program's batch
@@ -275,7 +277,10 @@ reference (`#` or `#/…`) is rebased to the attach path, so `#/$defs/t` in a fr
 attached at `["box"]` reads `#/properties/box/$defs/t` in the effective schema, while an
 anchor reference (`#name`) is left as it is. What a fragment may carry:
 
-- **With its parameters filled in**, the fragment must be a valid draft 2020-12 schema.
+- **With its parameters filled in**, the fragment must be a valid draft 2020-12 schema. A
+  parameter marker, `{"$parameter": "<name>"}`, may stand for the value of any keyword. Where
+  the parameter has no default, the template is saved with that value open, and the value is
+  checked when the template is attached.
 - **At a path**, a pointer reference whose target sits inside a `const` or `enum` value is
   refused: that value is data a record must equal, and rebasing the reference would change
   it.
@@ -454,9 +459,23 @@ and the regime is one of:
   write on a `single` path is recorded in the audit trail with its door and actor,
   never refused at write time.
 
+A rule's `path` must name a place the template's fragment describes. It is followed through a
+`$ref` into the fragment and through the branches of `allOf`, `anyOf` and `oneOf`, so a path into
+an item shape kept under `$defs` is accepted.
+
+Where rules overlap, the most specific one at or above a path governs a write to it: with
+`["items"]` declared `composing` and `["items", "*", "note"]` declared `free`, a plain `set` of one
+item's `note` is admitted. A plain `set` or `remove` over a place that holds a `composing` path
+below it is still refused.
+
 When a template's trace switch is enabled, the effective schema admits a `_trace`
-object on every write under the attachment, and the platform stamps it (see
-[The audit trail](#the-audit-trail)).
+object in every object under the attachment, and the platform stamps it in the objects an
+operation writes there (see [The audit trail](#the-audit-trail)). Attached at the root, the template traces the whole
+document, the state's own objects included. Turning tracing off leaves the stamps already
+written in the records; a change whose schema has no room for them is refused for the first
+such record, as for any value a record holds that the new schema refuses. No key pattern applies to the stamp, and
+it counts toward neither `minProperties` nor `maxProperties`. An object that a `const` or an
+`enum` lists whole has no room for it, so an operation that writes such an object is refused.
 
 ### Reads
 
@@ -539,6 +558,7 @@ The program also reads these variables, and can call the [jq library](/concepts/
 |---|---|---|
 | `$subject` | the record's subject: `target_kind`, `target_name`, `kind`, `key` | every door above |
 | `$parameters` | the attachment's parameters | template replace |
+| `$declarations` | the attachment's declarations | template replace |
 
 - The program runs once per stored record and must return exactly one document. That document (for
   a template replace, the record with its new subtree in place) must fit the new effective schema.
@@ -650,14 +670,15 @@ An `on: "outcome"` update names a `template_jq` program, and a program that decl
 must declare `status` among them: the platform sets `status` to the reply's delivery status, and
 the update's adapter builds every other declared key and leaves `status` out. A binding that flags
 a custom `jq` update with it, or names a program that declares `params` without `status`, is
-refused when it is saved. An outcome update applies on a conversation turn, or on a parked run
-that a conversation turn resumes. At run time the update is refused loudly when the run stages it
-(`OutcomeWriteRefusedError`); the run fails and none of the binding's updates apply — a binding's
-updates apply all or nothing:
+refused when it is saved. An outcome update applies in any run of a conversation turn, a parked one
+that resumed included, but not in a [deferred call](#unit-of-work). At run time the update is
+refused loudly when the run stages it (`OutcomeWriteRefusedError`); the run fails and none of the
+binding's updates apply — a binding's updates apply all or nothing:
 
 | Refusal | Why |
 | --- | --- |
 | The run is not a conversation turn — a hook, a schedule, a direct preset run — or carries no turn id | the run has no reply whose outcome could arrive: `a write on the reply's outcome needs a conversation turn; this run has no reply to deliver (door: <door>)`, with `, no turn` after the door when the turn id is missing |
+| The run is a deferred call | the reply of the turn that deferred it may have landed already |
 | The program's input is not an object | the platform cannot set `status` on it |
 | The program's input already carries `status` — an adapter that writes it | `status` is the platform's key for the outcome |
 | The program declares `params` but not `status` | the platform could not hand the outcome to it |
@@ -670,7 +691,9 @@ whose target is an agent or a session.
 When a door dispatches a preset that carries its own binding, the **door's `scope_expr` and
 `subject_expr` win** when present, else the preset's. A preset's own binding fires only when that preset
 is the **outermost** dispatch; called as a sub-tool of another dispatch, its binding is a
-no-op.
+no-op. An extension's branch of a preset is a tool of its own, so the preset's own binding does
+not apply to a call of the branch; the door's binding does (see
+[state binding on a version](/concepts/presets#state-binding-on-a-version)).
 
 A binding fires on every door it reaches through, the MCP edge included: an MCP `tools/call`
 that omits `arguments` still receives the binding's input injections — absent arguments are
@@ -745,6 +768,17 @@ state, kind, and door.
 The tools supply only the consumer half of a write's provenance; the door, actor, and turn
 id are stamped by the platform, never derived by the tool.
 
+## Writing once
+
+An apply, a template's program and each write of a batch take an optional `op_id`, the write's
+idempotency key; a merge and a replace take none. An `op_id` applies **once per state and
+subject**: repeated there it answers `applied: false`, changes nothing and runs no program, while
+on another state or another subject it applies. A key is kept for
+`STATES_OP_RETENTION_DAYS`; a repeat after that is a new write.
+
+Subjects folded into one count as one subject. A `fold` carries the folded subject's keys to the
+subject that survives, so a write repeated after the fold is still a repeat.
+
 ## The audit trail
 
 Every write is recorded. A state's `writes` trail is a keyset page
@@ -753,10 +787,16 @@ each `items` row carrying the write, the completed origin
 that produced it, and the absolute `paths` it touched. `next_cursor` feeds the next
 call (`?cursor=`) and is null on the last page. The origin carries what the consumer
 supplied, its opaque `meta` stored and shown as is, and what the platform write chokepoint
-stamped from the ambient context. Because door, actor, and turn are stamped by the platform,
+stamped from the ambient context: a write made in a turn that answers a message carries that
+message's id as `inbound_id`. Because door, actor, and turn are stamped by the platform,
 the trail cannot be forged by a consumer.
 
-Under a **traced attachment** the platform stamps a `_trace` object on every write:
+The trail of a subject that others were folded into shows the writes made under each of their
+names, those from before the fold included.
+
+Under a **traced attachment** the platform stamps a `_trace` object in each object an operation
+writes or, for a list saved whole, in each object of the list. A plain value gets no stamp, nor does
+a replace of the whole record. In the stamp,
 `at` is always present; `run`, `turn`, and `inbound` are the run, turn, and inbound
 ids, or null when the writer has none (a hook, a schedule, the API, or a builtin
 `state_*` tool has none); and `meta` is an opaque object the writing consumer supplies
@@ -812,6 +852,10 @@ subject after the answer lands after everything staged on that subject before th
   deferred call on the unit raises `StateUnitSaveFailedError`, naming the first error. The run that
   opened the unit therefore fails too, also where it handled the failure of the run it called.
 
+An `erase` or a `fold` made inside the unit first saves what the unit has staged, in the same way,
+and waits for it to be applied. The unit's commit therefore never writes an erased or folded record
+back.
+
 A committed or discarded unit refuses any further stage, commit, discard, or
 deferred call with `StateUnitClosedError` (a `RuntimeError`); `StateUnitSaveFailedError` is one too.
 
@@ -835,7 +879,8 @@ may be empty when a call only holds. Each held write names an
 the platform sets. `defer_call_on_outcome(tool, arguments)` captures a call the
 same way `defer_call` does, to run when the reply reaches that outcome with the delivery status in
 its arguments under `status`; arguments that already carry `status` are refused. A held write and
-a held call are refused with `OutcomeWriteRefusedError` off a conversation turn. `commit` also returns the number of writes
+a held call are refused with `OutcomeWriteRefusedError` off a conversation turn and inside a
+deferred call; a parked run of the turn that resumed may hold them. `commit` also returns the number of writes
 and calls it holds this way (`outcome_writes`, `outcome_calls`). A discarded unit drops them
 with the staging.
 
@@ -928,6 +973,12 @@ never serves a record that silently lacks a save. A wait that runs out raises `S
 (`503`). The run-tool door answers the same `409` / `503`, and a refused turn is an
 ordinary [failed turn](/concepts/client-conversations#when-a-turn-fails) of its route.
 
+Deleting a thread or erasing a person names every save on its subjects that has failed, is parked
+or awaits its reply's outcome when the wait ends, also one that came to that during the wait. Run
+from a deferred call, it applies the records of a newer save on those subjects too, and names the
+save where they cannot be applied; a newer save whose calls can only run after that deferred call
+is neither waited for nor named.
+
 The doors that work on a whole state apply its pending saves first. A save whose records still
 have not applied is a **held save** there, and each door treats it in its own way:
 
@@ -1019,8 +1070,8 @@ the reply's first status, or finished unmade when the turn lands without its rep
 writes and calls, then releases each held set — one per unit of work the turn committed, plus
 the sets moved in from a park — as its own ordinary pending save, in the order they were held, each
 applying on its own under the identity, attribution, state context, and trace the turn had: per-subject order, readers wait, retries, failures and
-their [holds](#held-subjects) as above. A held write with an `op_id` lands once however often it is
-held; one without is applied each time it is held. A held set is applied and cleared in one
+their [holds](#held-subjects) as above. A held write with an `op_id` lands
+[once per state and subject](#writing-once) however often it is held; one without is applied each time it is held. A held set is applied and cleared in one
 transaction, so a crash between the two never applies it twice. A held write whose status is
 recorded but not yet applied is applied by the [sweep](#pending-saves).
 

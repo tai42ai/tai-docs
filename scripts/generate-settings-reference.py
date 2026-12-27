@@ -2,10 +2,9 @@
 """Generate the settings / env-var reference from the registered settings groups.
 
 The data source is the settings registry the ``GET /api/config/settings-schema``
-route reports and that ``tai config lint`` validates offline: importing the API
-surface with :func:`load_api_routes` registers every kit + skeleton settings class,
-importing every installed first-party plugin's descriptor modules (see
-``_plugin_settings``) registers the plugin groups, and one synthesized
+route reports: importing the API surface with :func:`load_api_routes` registers
+every kit + skeleton settings class, importing every installed first-party plugin's
+descriptor modules (see ``_plugin_settings``) registers the plugin groups, and one synthesized
 placeholder group stands in for the per-named-database Postgres settings.
 :func:`registered_settings` then yields each group with its field metadata. This
 runs entirely OFFLINE with no server, no manifest, and no auth — matching the
