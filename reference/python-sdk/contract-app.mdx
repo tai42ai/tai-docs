@@ -1472,9 +1472,13 @@ coverage gate consume, so every registration MUST describe itself:
   declaration is the single source of that decision.
 * `destructive` — whether the route mutates in a way flagged as
   destructive (default `False`); emitted as `x-destructive`.
-* `action` — the route's authorization character (a `RouteAction`);
-  `None` (the default) lets the surface derive the grantable class from
-  the HTTP methods.
+* `action` — the route's authorization character (a `RouteAction`).
+  Every authed route declares one; an authed route without one is a
+  registration error. `read` takes only `GET` / `HEAD` / `OPTIONS`
+  and `write` only `POST` / `PUT` / `PATCH` / `DELETE`; another
+  method under either, and `fenced` or `secret` on a public route, is a
+  registration error. A public route may leave it `None` (the default): no
+  gate reads its class, which the surface derives from the HTTP methods.
 * `self_service` — whether this route is a caller SELF-SERVICE surface
   (default `False`). A `True` route is carved into the default
   editor/viewer control-plane reach, so a non-admin role may invoke it even
@@ -2884,14 +2888,13 @@ A plugin registers its kind when its module is imported, as a channel registers.
 `tai42_contract.app.facets.ownership.AppOwnership.check`
 
 ```python
-async check(self, record: OwnedRecord, act: OwnershipAct, *, name: str, feature: str) -> None
+async check(self, record: OwnedRecord, act: OwnershipAct, *, name: str) -> None
 ```
 
 Assert the acting principal may do `act` on `record`, the record its kind's routes call `name`.
 
-`feature` is the role-gated feature tag the kind's routes sit under: a sharee reaches
-the record only while the principal's role reads that feature. The record's kind must
-be registered (`KeyError` otherwise). Raises
+A sharee reaches the record only while the principal's role reads the feature of the
+record's kind. The kind must be registered (`KeyError` otherwise). Raises
 `RecordDisabledError` for a use of a disabled record,
 and for a sharee's read of one; `RecordOutOfReachError`
 for every other act the principal does not reach.
@@ -2903,7 +2906,6 @@ for every other act the principal does not reach.
 | `record` | `OwnedRecord` | — | — |
 | `act` | `OwnershipAct` | — | — |
 | `name` | `str` | — | — |
-| `feature` | `str` | — | — |
 
 
 #### in_reach
@@ -2911,19 +2913,18 @@ for every other act the principal does not reach.
 `tai42_contract.app.facets.ownership.AppOwnership.in_reach`
 
 ```python
-async in_reach(self, keyed: Iterable[tuple[K, R]], *, feature: str) -> list[tuple[K, R]]
+async in_reach(self, keyed: Iterable[tuple[K, R]]) -> list[tuple[K, R]]
 ```
 
 The `(key, record)` pairs among `keyed` whose record the principal reads in a list, in their order.
 
-Its own, and the enabled ones shared with it while its role reads `feature`.
+Its own, and the enabled ones shared with it while its role reads the feature of their kind.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `keyed` | `Iterable[tuple[K, R]]` | — | — |
-| `feature` | `str` | — | — |
 
 
 #### owners_write
@@ -2937,16 +2938,15 @@ owners_write(
     name: str,
     act: OwnershipAct,
     *,
-    feature: str,
     read: Callable[[], Awaitable[R]],
 ) -> AbstractAsyncContextManager[R]
 ```
 
 Hold the owner's `act` on `kind`'s record `name`; yield the record `read` answers under its lock.
 
-The record is read, the one check asked of it (`feature` as `check` takes it) and
-its owner's standing read with the record locked against every other writer, and the
-`async with` body makes the store write. `read` raises for a name no record holds.
+The record is read, the one check asked of it and its owner's standing
+read with the record locked against every other writer, and the `async with` body makes
+the store write. `read` raises for a name no record holds.
 Raises the one check's refusals and `OwnerEndedError` for
 an owner that has ended, the body never entered.
 
@@ -2957,7 +2957,6 @@ an owner that has ended, the body never entered.
 | `kind` | `OwnedKind` | — | — |
 | `name` | `str` | — | — |
 | `act` | `OwnershipAct` | — | — |
-| `feature` | `str` | — | — |
 | `read` | `Callable[[], Awaitable[R]]` | — | — |
 
 
@@ -2966,14 +2965,7 @@ an owner that has ended, the body never entered.
 `tai42_contract.app.facets.ownership.AppOwnership.owners_upsert`
 
 ```python
-owners_upsert(
-    self,
-    kind: OwnedKind,
-    name: str,
-    *,
-    feature: str,
-    read: Callable[[], Awaitable[R | None]],
-) -> AbstractAsyncContextManager[UpsertDecision[R]]
+owners_upsert(self, kind: OwnedKind, name: str, *, read: Callable[[], Awaitable[R | None]]) -> AbstractAsyncContextManager[UpsertDecision[R]]
 ```
 
 Hold a write naming `kind`'s record `name`; yield what it decided on the record `read` answers.
@@ -2990,7 +2982,6 @@ stores and the record read under the lock. The `async with` body makes the store
 |---|---|---|---|
 | `kind` | `OwnedKind` | — | — |
 | `name` | `str` | — | — |
-| `feature` | `str` | — | — |
 | `read` | `Callable[[], Awaitable[R \| None]]` | — | — |
 
 
@@ -3364,6 +3355,31 @@ preset.
 | `name` | `str` | — | — |
 
 
+#### reached
+
+`tai42_contract.app.facets.authoring.AppPresets.reached`
+
+```python
+async reached(self, name: str, act: OwnershipAct) -> PresetOwnership
+```
+
+Preset `name`'s ownership record once the acting principal may do `act` on it.
+
+For a plugin that keeps something of its own beside a preset, so its doors follow the
+preset's owner and shares. Raises
+`RecordOutOfReachError` for an act the principal does
+not reach, and the same for a name no preset holds, and
+`RecordDisabledError` for a use of a disabled preset
+and a sharee's read of one.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `name` | `str` | — | — |
+| `act` | `OwnershipAct` | — | — |
+
+
 #### register_seed
 
 `tai42_contract.app.facets.authoring.AppPresets.register_seed`
@@ -3664,10 +3680,11 @@ async put_template(
 Store a template document with its jq file and return it (`replace` to overwrite an existing name).
 
 `jq` is the text of the template's jq library file, whose defs the document's programs
-call; `None` stores no file, and a replace removes the one the template had. The jq
-library that file makes is verified, and the document's programs and every other stored
-template's compile against it, before anything is written; a refusal names the file and
-def or the programs it breaks, and writes nothing. Runs every registered attach
+call; `None` stores no file, and a replace removes the one the template had. The file's
+defs, and the document's programs against the library with this file, are compiled before
+anything is written; a refusal names the file and def or the program, and writes nothing.
+No other stored program is compiled: one that calls a def the replace changes or removes
+fails when it runs. Runs every registered attach
 validator over each live attachment before the write, so a consumer's data-dependent
 check still fires here; a raise leaves the stored document untouched. Overwriting an
 existing name without `replace` raises `TemplateExistsError`.
@@ -3702,8 +3719,8 @@ async delete_template(self, name: str) -> None
 Delete a template document and its jq file.
 
 Raises `TemplateInUseError` while it is still attached; a
-removal of the jq file that breaks a stored program, or that a stored object names, is
-refused with nothing deleted.
+removal of a jq file that a stored object names is refused with nothing deleted. A stored
+program that calls a def of the file is not looked for, and fails when it runs.
 
 **Parameters**
 
@@ -3941,6 +3958,32 @@ fits, and what a migration makes of it, is judged by the attach itself.
 | `body` | `AttachBody` | — | — |
 
 
+#### functions_of_attach
+
+`tai42_contract.app.facets.states.AppStates.functions_of_attach`
+
+```python
+async functions_of_attach(self, state: str, template: str, body: AttachBody) -> list[FunctionText]
+```
+
+The jq library functions `attach` would make, without writing; empty for a template with no input program.
+
+Refused as the attach is, by what decides the functions:
+`StateNotFoundError` for an undeclared state or a template that is not stored;
+`AttachConflictError` for a path the attach refuses, a template already attached
+on the state or a function another attachment makes; `TemplateValidationError`
+for a parameter or a declaration the attach refuses. The recomposed schema, `body.migration` and the attach
+validators are not judged here (`check_attach`).
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `str` | — | — |
+| `template` | `str` | — | — |
+| `body` | `AttachBody` | — | — |
+
+
 #### update_attachment_declarations
 
 `tai42_contract.app.facets.states.AppStates.update_attachment_declarations`
@@ -4004,6 +4047,28 @@ data. `migration` and `origin` are as on `put_declaration`.
 | `template` | `str` | — | — |
 | `migration` | `StateMigration \| None` | `None` | — |
 | `origin` | `WriteOrigin \| None` | `None` | — |
+
+
+#### take_back_attachment
+
+`tai42_contract.app.facets.states.AppStates.take_back_attachment`
+
+```python
+async take_back_attachment(self, state: str, template: str) -> None
+```
+
+Remove an attachment the calling save made and did not complete, leaving the state's records as they are.
+
+Once a stored record holds a value at the attachment's path, raises
+`SchemaNarrowsError` and the attachment stays. A template not
+attached on the state raises `StateNotFoundError`.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `str` | — | — |
+| `template` | `str` | — | — |
 
 
 #### read
@@ -4545,7 +4610,7 @@ kind raises loudly.
 async consumers(self, state: str) -> list[ConsumerRow]
 ```
 
-Everything that binds `state` — the union of every registered consumer lister — for the Consumers tab.
+Everything that binds `state` — the union of every registered consumer lister — whoever asks.
 
 **Parameters**
 
@@ -4741,29 +4806,6 @@ Registering the same referee object twice raises loudly.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `referee` | `TemplateDeleteReferee` | — | — |
-
-
-#### register_jq_library_referee
-
-`tai42_contract.app.facets.execution.AppStorage.register_jq_library_referee`
-
-```python
-register_jq_library_referee(self, referee: JqLibraryReferee) -> None
-```
-
-Register a `JqLibraryReferee` consulted before every jq library write.
-
-Called with the library the write would produce pinned as the current library and every
-file the write names (a file named with its stored text included), a referee answers one
-line per stored jq program it owns that the jq compile check refuses against that library, `[]` for
-none, and changes nothing. Any line refuses the write and every line is named. A referee
-that cannot answer raises, and the write fails. Registering the same referee object twice raises loudly.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `referee` | `JqLibraryReferee` | — | — |
 
 
 
