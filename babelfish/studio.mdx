@@ -179,7 +179,9 @@ never starting with a digit — that does not start with `__`. Any other name is
 with "Node ids must be identifiers (letters, digits, underscore; not starting with a
 digit) and must not start with '__'": the Settings form flags it, a flow holding such a
 name does not save until the node is renamed, and the engine refuses a flow graph that
-carries one. A Branch's name is its branch key, which may start with a digit.
+carries one. The name `on_error` is reserved for the run's error history: the engine refuses a
+flow that holds a node of that name. A Branch's name is its branch key, which may start with a
+digit.
 
 Changes in the panel stay a draft until **Update node** applies them. Closing the
 panel, opening another node, switching mode, leaving the editor, an undo or redo that
@@ -216,15 +218,14 @@ The Input tab also carries a **Receives from** block — *resolved by the engine
 edge transforms* — resolved live off the canvas as you edit: the inputs the engine
 works out a node will actually receive at run time, which are its
 [declared inputs plus the ones its incoming edges add](/babelfish#inputs-and-results).
-Each is a chip, **solid** for a declared input and **outlined** (titled *from an edge*)
-for one an edge derives, so what reaches a node beyond what it declares is visible at a
-glance. The block draws its own loading and empty states and surfaces a loud alert when
+Each input is one chip, named after the step it comes from. The block draws its own
+loading and empty states and surfaces a loud alert when
 the canvas cannot be converted to a graph or the engine cannot resolve it, rather than
 showing stale chips.
 
-<Frame caption="A loop node's Input tab: the Receives from block, its declared input solid and its edge-derived input outlined, above the node's declared input schema.">
-  <img className="block dark:hidden" src="/images/studio/resolved-inputs-light.png" alt="The Input tab of a loop node's edit panel: a Receives from block, resolved by the engine after edge transforms, with a solid seed chip for the declared input and an outlined producer chip for the edge-derived input, above an input-schema panel reading that no input is declared and the node derives its input from incoming edges." />
-  <img className="hidden dark:block" src="/images/studio/resolved-inputs-dark.png" alt="The Input tab of a loop node's edit panel: a Receives from block, resolved by the engine after edge transforms, with a solid seed chip for the declared input and an outlined producer chip for the edge-derived input, above an input-schema panel reading that no input is declared and the node derives its input from incoming edges." />
+<Frame caption="A loop node's Input tab: the Receives from block, with one chip for each input, above the node's declared input schema.">
+  <img className="block dark:hidden" src="/images/studio/resolved-inputs-light.png" alt="The Input tab of a loop node's edit panel: a Receives from block, resolved by the engine after edge transforms, with two chips, seed and producer, above an input-schema panel reading that no input is declared and the node derives its input from incoming edges." />
+  <img className="hidden dark:block" src="/images/studio/resolved-inputs-dark.png" alt="The Input tab of a loop node's edit panel: a Receives from block, resolved by the engine after edge transforms, with two chips, seed and producer, above an input-schema panel reading that no input is declared and the node derives its input from incoming edges." />
 </Frame>
 
 A scheduled node's Settings also carry an optional [**run
@@ -256,11 +257,13 @@ those lists by kind name.
 When a Model card carries a [structured-output
 schema](/babelfish#structured-output-of-a-model-card), the Output tab renders that schema live
 and its label reads **Output (structured)**. Editing that schema to **remove** a field
-surfaces a non-blocking honesty note on the card's Settings: static analysis scans the
-flow for downstream jq that still reads the removed path off this card
-(`.upstream_outputs.<card>.<path>`, including the flow-level On Error) and
-names the references that would silently start resolving to null — it never blocks the
-save (references built dynamically are, honestly, not detected). The State tab is the
+surfaces a non-blocking honesty note on the card's Settings: the engine's read analysis
+lists every jq of the flow that reads the removed path off this card by name
+(`.upstream_outputs.<card>.<path>`, the flow-level On Error and the card's own state
+updates included) and would silently start resolving to null; names each jq that reads the
+card's output without naming its fields, which may read it; and names each jq whose fields
+it could not tell — a text it cannot read, a stored text that does not render, a slice, a
+read of every output at once — with the reason. It never blocks the save. The State tab is the
 node's [state binding](#state-bindings) — the shared binding editor, one per node, with
 the node's **Reads** below it — and its tab label carries a live count of the states the
 binding names, attached or read.
@@ -288,8 +291,10 @@ whose controls read top to bottom:
   to **take** the ask's resolved waiting outcome — a finished run's result, while a
   failed outcome raises; a payload jq giving null resumes with null.
 - **Start.** The `start_expr` jq that shapes the held call's input (a holder has no
-  plain expression input): absent starts the held target on the node input, a jq
-  giving null starts nothing, and any other result merges over the resolved node input
+  plain expression input): absent starts the held target on the resolved node input — the
+  card's own settings plus what a conditional branch hands it (`.branch_payload`); an
+  earlier step's output reaches the call only through a Start that reads it — a jq giving null
+  starts nothing, and any other result merges over the resolved node input
   (a non-dict result wrapped as `{input: …}`), the expression's keys winning on
   collision. A Flow Call
   nests its **warm-start** rows inside Start — each names a node of the held flow and
@@ -342,7 +347,7 @@ top to bottom:
   hold, such as a model that is not text, is kept there as stored.
 
 The User message is sent as the call's `input.text`, unless the step is given an `input` — by
-the Start expression or by the payload a branch routes to it — which is then the whole input.
+the Start expression or by the payload a branch hands it — which is then the whole input.
 A call needs a message or attachments: the platform refuses an empty one when the step runs.
 
 <Frame caption="A Model card's Settings with its Node configuration… open on the User message.">
@@ -380,8 +385,8 @@ read-only as **Saved model call**, "Read-only — the saved model call this card
 display name. It reads that preset and shows, read-only under **Preset settings**, everything
 the preset sets: system message, provider, model (or the host default, when the preset fixes
 model settings without a model), temperature and every other model setting,
-structured output (a fixed `response_format`, or the preset's `output_schema` forced
-in as one), the output map that reshapes the result, the input schema that replaces
+structured output (a fixed `response_format`), the preset's `output_schema`, which checks
+the result and leaves the card's own structured output open, the output map that reshapes the result, the input schema that replaces
 the model call's own arguments, and every other fixed argument by name. A setting the
 preset fixes is hidden from the card's own fields, which sit under **Changes on top of
 the preset** (or **The card's input to the preset** for a preset with its own input
@@ -425,7 +430,7 @@ Message is empty. Its Settings read top to bottom:
   `$context`)."
 - **Message**, a plain text box with the placeholder "What to tell the agent this turn.": the
   turn's `text`, with the help "Sent to the session as this turn's input, unless this step is
-  given `text` — by the Input expression, by the payload a branch routes here, or by the On
+  given `text` — by the Input expression, by the payload a branch hands it, or by the On
   Error expression where this card handles an error. The agent answers it with its tools, its
   skills and the session's memory. A turn needs a message or attachments: the platform refuses
   an empty one when the step runs."
@@ -479,8 +484,8 @@ face over its own kwargs — the raw JSON stays the single source of truth. **To
 picks the recipient, **user** or **caller**; **mode** picks sync or async delivery;
 an async ask carries a **deadline**; and **On expiry** says what the run does when
 nobody answers in time — **end the run** (the default) or **resume with the expired
-marker**. A `caller` ask always resumes asynchronously, so its Sync option is hidden
-and it runs async; an async ask requires a deadline, checked on apply.
+marker**. A `caller` ask must be async: picking **caller** sets the async mode and hides
+the Sync option. An async ask requires a deadline, checked on apply.
 
 A **held** ask — an ask flow called through a holder — has no On-expiry control at
 all. Its expiry is derived from the [outcome wiring](/babelfish#expiry-in-a-flow):
@@ -491,6 +496,8 @@ disagree, because the derivation, not an authored field, owns it.
 ## The test panel's caller asks
 
 Running a flow in-page against a **subject** surfaces the caller asks the run waits on.
+Only a run keyed to a subject has them listed and answered here: a run launched with none
+that asks its caller waits until the ask expires.
 The run controls carry a subject input — a target kind, target name, kind,
 and key — threaded into the run and every interaction call; left empty, no subject is
 sent. Its **Target** field reads "Loading targets…" while the conversation routes are
@@ -498,8 +505,7 @@ read, shows the server's text with **Retry** when the read fails, and reads "No
 conversation targets exist yet." when there are none. While a parked run has
 caller asks open, the panel lists each one, whichever pause raised it and after a page reload
 too — its question, its payload, and who asked it — with a payload editor and these actions:
-**Resume** the ask with the edited payload, **Take** its resolved waiting outcome
-(no payload — a finished run's result, while a failed outcome raises), or **Cancel** it.
+**Resume** the ask with the edited payload, or **Cancel** it.
 After each action the panel reads the run's status at once and shows what it says: the caller
 asks open then, the parked line, or the run's new state. The value an action returns is not
 shown as the run's result, because the ask may belong to a flow this run called or holds. While
@@ -513,9 +519,9 @@ node timeline shows what each holder node did — the calls it started, resumed,
 or cancelled, and any warm-filled node — so a held run's decisions are readable as it
 progresses.
 
-<Frame caption="The test panel's ask controls: resume, take and cancel.">
-  <img className="block dark:hidden" src="/images/studio/run-panel-ask-light.png" alt="The test panel's caller-ask controls: resume, take and cancel on each waiting ask." />
-  <img className="hidden dark:block" src="/images/studio/run-panel-ask-dark.png" alt="The test panel's caller-ask controls: resume, take and cancel on each waiting ask." />
+<Frame caption="The test panel's ask controls: resume and cancel.">
+  <img className="block dark:hidden" src="/images/studio/run-panel-ask-light.png" alt="The test panel's caller-ask controls: resume and cancel on each waiting ask." />
+  <img className="hidden dark:block" src="/images/studio/run-panel-ask-dark.png" alt="The test panel's caller-ask controls: resume and cancel on each waiting ask." />
 </Frame>
 
 ## Schema-aware run results
@@ -724,8 +730,8 @@ Under the **Classifier model** backing the form drops the Model-only controls: t
 and the prompt draft is kept in the session so switching back to Model restores
 it — **Loop** is disabled with *Loop needs extracted items. Only the Model backing extracts
 them.*, and each kind's description field asks *When is this kind a yes?*. In their place
-the card shows a **Yes when the probability is at least** threshold field (0 to 1, step
-0.05, default 0.5) and a classifier **Model** section — a **Provider** and a **Model**
+the card shows a **Yes when the probability is at least** threshold field (0 to 1,
+default 0.5) and a classifier **Model** section — a **Provider** and a **Model**
 input, the Provider glossed *Leave empty to use the host's default classifier provider* —
 replacing the model call's provider, model and temperature. A kind route then fires when its
 yes-probability reaches the threshold.
@@ -915,13 +921,14 @@ line to drop the route." When the Studio does not know which outcomes the node d
 (its preset is not registered here, for instance), a wired chip simply shows as wired.
 Neither of these two chips starts a new line.
 
-The one thing the make-a-node dialog **does** block on is a genuinely *invalid*
-input-schema edit. The make-a-node dialog's input-schema editor nulls its buffer while
+Save is blocked while the input schema is invalid, and while outcomes are filled in but the
+flow does not have exactly one result. The make-a-node dialog's input-schema editor nulls
+its buffer while
 an edit is unparseable, and saving then would silently **erase** the schema — the right
-outcome for a deliberate clear, the wrong one for a typo. So Save is disabled precisely
+outcome for a deliberate clear, the wrong one for a typo. So Save is disabled
 while the input-schema buffer is invalid (a bad shape, not an empty one), with an inline
 note to fix it; a cleared buffer reports valid and saves a
-null schema as intended. This is a validity gate, distinct from the non-blocking
+null schema as intended. These are validity gates, distinct from the non-blocking
 caller-impact warnings above.
 
 ## Message and expression slots
@@ -942,8 +949,9 @@ A jq **expression** slot is instead an
 editor is the [built-in jq editor](/studio/jq-editor#the-canvas). A node with a return
 result may carry a **return expression** (jq) that shapes the value it contributes
 to the flow result, and a conditional's branch may be marked **pass-through** to
-inject the conditional's single upstream output verbatim — which excludes a
-post-route expression and a return. Settings the form does not model — arguments an
+hand on the conditional's single upstream output unchanged — which excludes a
+post-route expression and a return. The node a branch leads to reads what the branch hands
+it as `.branch_payload`. Settings the form does not model — arguments an
 API-authored Model card carries — are surfaced **read-only** so nothing a card
 persists is fully invisible, and are round-tripped untouched.
 
@@ -985,6 +993,9 @@ node's; a state the node declares that no binding attaches any more stays visibl
 the field says "No state is attached in this flow yet. Attach one here or on another node,
 then declare what this node reads." The chips are disabled while the tab loads or shows an
 error. A binding whose attached states and reads are both empty is removed.
+
+The binding of a step you have not saved yet stays in the editor, and so does a saved step's
+binding that reads a state only such a step attaches; saving the flow stores them.
 
 Where the node's tool is a registered preset that carries its own door binding, the editor
 shows an advisory on any state both bind — *Overrides the preset's subject* — with the

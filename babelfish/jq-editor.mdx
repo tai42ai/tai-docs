@@ -41,16 +41,21 @@ skeleton for each variable the site binds; where the engine exposes a matching
 validator, the **Validate** action checks the same shape server-side:
 
 - a node **expression** and a **conditional** or **branch** condition see the **node
-  envelope** — the run's inputs and the upstream nodes' outputs, with this node's
-  `.result` still null (a condition must return true or false);
+  envelope** — the run's inputs, the upstream nodes' outputs and, as `.branch_payload`,
+  what the branch that led to the node handed it (`null` when none handed it anything: none
+  led to it, or the one that did failed and its On Error recovered it; a branch reads what was
+  handed to its conditional), with this node's `.result` still null (a condition must
+  return true or false);
 - an **On Error** condition or expression sees the **error envelope** — the failed
   node's error on `.upstream_outputs` (`.error`, `.error_type`, `.error_kind`,
   `.additional`); there `.upstream_outputs.<node>` is that node's output history (a
   list, newest last), so read the latest output as `.upstream_outputs.<node>[-1]`. The
   error keys shadow a node of the same name, `.result` is null, and
   `.upstream_inputs` is null when the flow-level On Error runs on the run's terminal
-  failure. A read of a field off `.upstream_outputs.<node>` in an On Error program, or
-  in a Recovery node's expression where it runs as the handler, is refused at build
+  failure. `.branch_payload` is what a branch handed the failing node, `null` when none did,
+  on a map's item (read what a branch handed the map in its list expression) and when the
+  flow-level On Error runs for a failure no node carries. A read of a field off
+  `.upstream_outputs.<node>` in an On Error program, or in a Recovery node's expression where it runs as the handler, is refused at build
   however the program spells it — a dotted path, a pipe, an `as` alias, a bracket key,
   inside a string's `\(...)` interpolation. A `type == "array"` or `== null` test on the
   entry narrows the branch it guards, so the spelled-out idiom below is read as the
@@ -88,8 +93,13 @@ validator, the **Validate** action checks the same shape server-side:
   envelope** — for a `foreach` driver `$iterate` is the *enclosing* loop, not this
   one; a `count` runs jq only when the count is a string (a literal number bypasses
   it);
+- in those three, a loop's `while` condition, `foreach` expression and string `count`,
+  `.upstream_inputs` is always empty, and `.branch_payload` is what a branch handed the
+  loop, the same on every round;
 - a **map item argument** sees the **loop-body envelope**, where `$iterate.item` is
   the current item (never null here) and `$iterate.iteration` its zero-based position;
+  `.branch_payload` is `null` there, so read what a branch handed the map in its list
+  expression;
 - an **Agent card**'s [answer rule](/babelfish#what-it-sends-and-how-it-answers) sees the
   **pending question** as the platform holds it — `.question`, `.answer_format`,
   `.format_payload` (a select's `.format_payload.options`) and, on a structured question,
@@ -179,17 +189,18 @@ takes too many evaluation steps to analyse) makes the flow keep every node's ful
 reason, and the flow still saves and runs.
 
 At run time each expression receives only the entries it reads of each input channel —
-`.outputs`, `.inputs`, `.upstream_outputs`, `.upstream_inputs` and, when it is an object,
-`.result` — and of every object-valued variable it or a template jq it calls reads
-(`$attachments`, `$input`, `$record`, `$run`, `$iterate`, …). `.flow_graph_kwargs` and
+`.outputs`, `.inputs`, `.upstream_outputs`, `.upstream_inputs` and, when they are objects,
+`.branch_payload` and `.result` — and of every object-valued variable it or a template jq it
+calls reads (`$attachments`, `$input`, `$record`, `$run`, `$iterate`, …). `.flow_graph_kwargs` and
 `$states` are handed by declaration instead: the run-input keys the node lists in
 [`kwargs`](/babelfish#the-run-input-a-node-reads) and the states its binding lists in
 [`reads`](/babelfish#declaring-the-states-a-node-reads). A state-binding
 expression's `.` document (the subject's record, the node's input or output, the run input) is
-handed the same way, by the top-level entries it reads. Lists and scalars are handed as they
-are. Where the engine cannot tell which entries an expression reads (a key computed at run
-time, a construct it cannot analyse, a program past its step budget), the expression receives
-that channel, variable or document whole: an entry the expression may read is never left out,
+handed the same way, by the top-level entries it reads. A list or a scalar in a channel or a
+variable is handed whole where the expression reads it, and as `null` where it reads nothing of
+it; a state-binding document that is a list or a scalar is always handed whole. Where the engine
+cannot tell which entries an expression reads (a key computed at run time, a construct it
+cannot analyse, a program past its step budget), the expression receives that channel, variable or document whole: an entry the expression may read is never left out,
 so its result is the one the full data gives. Its evaluation's trace record shows what it
 received. Receiving a channel
 whole logs nothing at run time; the save-time warning above is how an expression that keeps
@@ -199,8 +210,8 @@ A wired **Recovery** node's expression also runs when an On Error dispatches it:
 reads the error envelope's `.upstream_outputs` (each node's history list plus the error
 keys) and `.outputs`, and its `.inputs` is the handler's keyword arguments — the Recovery
 node's own baseline arguments with the On Error expression's overrides applied — not the
-inputs channel. The editor notes this on that node's expression field: on a node no
-ordinary routing reaches it reads *This node runs only as the On Error handler*, and on a
+inputs channel. In that run `.branch_payload` is what a branch handed the failing node. The
+editor notes this on that node's expression field: on a node no ordinary routing reaches it reads *This node runs only as the On Error handler*, and on a
 node ordinary routing also reaches, *At a recovery target this expr also runs as the On
 Error handler*.
 
@@ -222,7 +233,7 @@ Test panel:
 | --- | --- |
 | `$states` | The states the node's binding [declares it reads](/babelfish#declaring-the-states-a-node-reads), read as `$states.<name>.<field>`; an empty object when the node declares none and on a stateless run. |
 | `$run` | The current run's identity — `$run.id` the session id, `$run.epoch` the state-mint epoch (null before one is sealed). |
-| `$iteration` | The enclosing loop's zero-based position (0 outside a loop). |
+| `$iteration` | The enclosing loop's zero-based position (0 outside a loop). In a loop's **`while` condition** it is that loop's own next round, counted from 0. |
 | `$iterate` | The enclosing loop context, or null outside a loop; inside a body `$iterate.item` is the current item and `$iterate.iteration` its position. |
 | `$attachments` | The attachment envelope the template `attachment(...)` locator reads. |
 | `$current_user` | The calling user's id, or null for an anonymous caller. |
