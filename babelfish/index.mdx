@@ -26,7 +26,9 @@ Babelfish Flows ships as one installable plugin carrying two halves:
   schedules, and tracing. Aborting a flow parked on an async ask while an answer to
   it is being driven does not cut that drive short: the abort is **requested** of it
   (`flow_abort` reports `found: true` with `mode: "requested"`) and the drive honours it.
-  Only such a requested abort waits for the live drive; an abort reported
+  An abort taken for a run live in another worker is left for that worker. Both requests
+  outlive the platform's redelivery horizon: where the worker is dead, the run ends aborted
+  when its answer is delivered again. An abort reported
   `found: false` lapses within 60 seconds and never aborts a later resume.
 - **A flow editor in the Studio.** A front-end bundle the runtime serves to the
   [Studio](/studio) through its integrity-pinned import map, contributing a
@@ -87,12 +89,22 @@ deployment's manifest serves the interactions builtin module
 [`api_tools`](/concepts/manifest#the-api_tools-block) projection enabled with
 `notify_user` not excluded.
 
-**Addressing can be wired to the conversation.** When you pick the send or ask tool in
-a node's panel, its empty Expression slot is seeded with wiring that addresses the same
-channel and counterpart the flow's conversation runs on — so one flow works across every
-channel and always reaches the person of the current conversation. A node dropped from
-the palette lands with its Expression empty; until it is addressed, its messages go to
-the notifications inbox. The wiring is a **visible, editable jq expression** (shown in
+**Addressing can be wired to the conversation.** A send or ask step dropped from the
+palette, or picked as a Flow Call's **Held flow**, is not addressed: until you address it,
+its messages go to the notifications inbox. To address the person of the current
+conversation on their own channel, add `channel` and `sender` to the step's [**Flow input
+keys**](/babelfish/studio#the-node-edit-panel) and write this in its **Start**:
+
+```jq
+{channel: .flow_graph_kwargs.channel, recipient: (if .flow_graph_kwargs.channel != null then .flow_graph_kwargs.sender else null end)} | with_entries(select(.value != null))
+```
+
+Picking the send or ask tool on an [On Error](#handling-a-nodes-error), a node's or a
+route's, fills its empty Expression with this same wiring. Every node that On Error can run
+for must then list `channel` and `sender` among its Flow input keys; for a route's On Error,
+its **Router** too.
+
+The wiring is a **visible, editable jq expression** (shown in
 the [visual jq editor](#the-visual-jq-editor)), never a hidden default: it reads the
 participant's own `{channel, sender}` off the conversation-routed flow's inputs, and the node's own literal addressing merges under
 it. Off a conversation route those inputs are absent, and the expression is written to
@@ -139,8 +151,9 @@ every item; or one jq expression that returns the whole argument object for the 
 where only the keys it returns are sent, so an item can leave an optional argument out.
 It runs either
 `sequential` or `parallel`, with an optional concurrency cap on the parallel mode,
-and an optional `collect` expression that shapes the mapped results — left unset,
-downstream reads the raw per-item output list directly.
+and an optional `collect` expression that adds the map to the flow's result, shaped by
+the expression — left unset, the map is not in the flow's result. Later nodes read the raw
+per-item output list either way.
 
 A map compiles down to the engine's ordinary loop primitive: on save it becomes one
 loop node plus one body, and on load that marked cluster folds back into the single
@@ -152,8 +165,8 @@ the same dispatch controls a hand-authored loop does — the [wait mode and the
 give-up pair](#node-waits), and the opt-in [state refresh](#refresh-opt-in-state-re-read),
 which fires **once at loop entry** so every iteration inherits the same fresh view.
 
-A map decides what one failed item does. The body step a map compiles to is an ordinary
-runnable, so it can carry an [On Error](#handling-a-nodes-error) like any node: when an item
+A map decides what one failed item does. The body step a map compiles to can
+carry an [On Error](#handling-a-nodes-error) like any node: when an item
 fails, that On Error runs, its result becomes the item's output, and the loop goes on with
 its other items. With no On Error on the body, a failed item stops the loop and fails the
 run; the flow's On Error, when set, runs on that failure, but the run still fails (see
@@ -168,7 +181,8 @@ per-item arguments. The per-item output list is the delivery transcript — one 
 per recipient, in order — and because send recovers a failed delivery into
 a `failed` outcome in-body, a partial failure simply appears as failed slots in that
 transcript rather than aborting the whole map. Scale a large list with the parallel
-mode and a concurrency cap, and shape a sent/failed summary with `collect`.
+mode and a concurrency cap, and return a sent/failed summary as the flow's result with
+`collect`.
 
 ## How a run runs: tool calls, loops and abort
 
@@ -220,13 +234,17 @@ node calls declares its own; the parent's never crosses the call.
 ```
 
 With `config.entry_points` declared, the run starts at those nodes alone, so every other
-node must be reached some other way: an edge, a conditional's branch path or `inputs`, a
+node must be reached some other way: an edge, a conditional's branch path, a
 holder's ask exit (`on_ask`), an iterate body, or an On Error that names it as its Recovery.
 A node nothing reaches would never run, and the flow is refused wherever it is parsed:
 `node 'orphan' is never reached: config.entry_points is declared and no edge, branch path,
 on_ask exit or iterate body routes to it; route to it, list it in config.entry_points, or
 remove it`. With no entry points declared, every node nothing routes to becomes a start
-entry instead, so nothing is refused.
+entry instead.
+
+A node's `inputs` say what it reads and waits for, not when it runs. So a node that waits for
+inputs while nothing leads to it is refused, with or without entry points: draw the line into it.
+A node whose `min_input_count` is `0` waits for nothing and is not refused.
 
 In the editor the declaration is the Start node's "Checkpoint retention (this flow)" group
 (the Sub-Flow Start form carries the same group for a sub-flow). Empty inputs keep the
@@ -248,9 +266,8 @@ save gate's banner carries the engine's refusal of a value above the platform's.
   <img className="hidden dark:block" src="/images/studio/checkpoint-retention-refused-dark.png" alt="The flow editor after Save: the banner The engine rejected the flow: with the line checkpoint retention waiting_minutes (20000 min) exceeds the platform's 10080 min (LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES)." />
 </Frame>
 
-A loop is an iterate node: a cycle of edges, conditional branch paths, holder ask exits
-(`on_ask`) or the route from a holder with an ask exit to a conditional that lists it in
-`inputs` is refused at validation.
+A loop is an iterate node: a cycle of edges, conditional branch paths or holder ask exits
+(`on_ask`) is refused at validation.
 
 A cooperative `flow_abort` stops the run before or after a node's tool call, or between
 graph invocations; a running tool call finishes first (`hard=True` cancels it). The abort
@@ -433,9 +450,10 @@ argument 'query'"*.
 
 The arguments are judged only when the expression is a single object literal, such as
 `{query: "x"}`; an expression that computes its object is judged when the call runs. A node
-a conditional branch routes to, or a Recovery node, also receives a payload written to it
-directly, so a required argument is not judged there; an argument outside the schema still
-is. A sub-flow's calls are judged too, with each code under the sub-flow's site.
+a conditional branch routes to also receives the payload the branch hands it (its expressions
+read it as `.branch_payload`), and a Recovery node the arguments its On Error gives, so a
+required argument is not judged there; an argument outside the schema still is. A sub-flow's
+calls are judged too, with each code under the sub-flow's site.
 
 A flow that calls itself is judged by the input the version being saved declares, not by the
 version it replaces. The arguments of a call of the flow's own
@@ -454,7 +472,9 @@ envelope](/babelfish/jq-editor#what-each-field-seeds) with the held call's parke
 interactions bound as `$parked`:
 
 - **`start_expr`** — shapes the held call's start input. Absent starts the held target
-  on the resolved node input; a jq giving null starts nothing; any other result **merges
+  on the resolved node input: the holder's `tool_kwargs` plus what a conditional branch
+  hands it (`.branch_payload`; an earlier step's output reaches the call only through
+  a `start_expr` that reads it). A jq giving null starts nothing; any other result **merges
   over the resolved node input** (a non-dict result wrapped as `{input: …}`), the
   expression's keys winning on collision.
 - **`cancel_expr`** — null, one parked-ask id, or a list of ids to cancel; a cancel ends the
@@ -494,7 +514,8 @@ A held call that **fails** — a flow that ended failed or was aborted, a model 
 run raised (a model or provider error, say), or either one whose resume the platform gave up
 on — reaches the holder as a failure, never as a result: the holder fails, so its
 [On Error](#handling-a-nodes-error) runs and reads the held run's own error message, type and
-kind (`cancelled` for an aborted flow), or the flow fails when none is set.
+kind (`cancelled` for an aborted flow), or the flow fails when none is set. A failure of source
+[`infrastructure`](#who-handles-a-failure) skips the On Error.
 
 A held flow run that was **stopped** is a result, as a stopped subflow is for the node that
 called it: the holder continues on its normal edges with what the run produced.
@@ -728,8 +749,8 @@ the flow is told.
 A step inside a flow can ask **its caller** instead of a person: an
 [`ask`](/concepts/asking-the-caller) called with `to: "caller"`. It parks the asking
 run on the calling run and is answered only when that run **resumes** it — a person
-never sees or answers a caller ask. A caller ask always runs asynchronously, and it
-carries a `payload` — a structured value handed to the resolving run in place of a
+never sees or answers a caller ask. A caller ask must be asynchronous (`mode: "async"`),
+and it can carry a `payload` — a structured value handed to the resolving run in place of a
 question. The [holder](#calling-another-flow-cancel-resume-start) above is how a parent
 flow resumes, takes, or cancels the caller asks its held call raised — see [asking the
 caller](/concepts/asking-the-caller) for the model and the door contract behind it.
@@ -762,6 +783,7 @@ held flow and a jq whose value pre-fills that node's output.
   never called, so it records no call and applies no update.
 - A node **inside a loop** is filled per round: its value is a list, one entry per
   round, and a null entry or an index past the list's end runs that round normally.
+  Under a nested loop each entry is itself such a list, the outermost loop first.
 
 The whole map is checked once at run start — an unknown node, a node whose kind cannot
 be filled, an output that fails the node's declared schema, a per-round shape that does
@@ -796,9 +818,11 @@ editor's **Export flow** button is held meanwhile. When such an edit is refused,
 holds what is stored.
 
 On import, the editor offers to re-attach each carried binding. A binding whose states all
-exist in this environment can be attached; one that names a missing state is listed with
-that state's name and left unattached. **Attach** replaces what the flow has stored at that
-moment. A binding the server refuses, or one somebody else changes while the import runs,
+exist in this environment and whose node the file holds can be attached; one that names a
+missing state, or a node the file does not hold, is listed with the reason and left unattached. **Attach** replaces what the flow has stored at that
+moment for a step the saved flow holds. The binding of a step not saved yet stays in the editor,
+and so does a saved step's binding that reads a state only such a step attaches; saving the flow
+stores them. A binding the server refuses, or one somebody else changes while the import runs,
 shows its reason on its own row, and **Attach** tries it again.
 
 The flow list's **Import flow** makes a new flow from the graph alone. When the file
@@ -842,12 +866,14 @@ mutually exclusive modes set on the node:
 
 Named release and quorum are **complementary and mutually exclusive**: named
 answers "wait for these specific producers", quorum answers "wait for any k of
-them", and setting both is rejected at validation. Each named producer (`wait_for`)
+them", and setting both is rejected at validation. The count may be at most the number of the
+node's inputs after edge-merge, drawn edges included. Each named producer (`wait_for`)
 must be one of the node's inputs after edge-merge — its declared `inputs` plus the
 producers of its incoming edges — since any other producer could never arrive at the
 barrier. A save that names one outside them is refused with a `wait_for_not_input` error;
-declare the producer in the node's `inputs`, or add an edge from it to the node. The
-unwaited incoming edges render as **dashed, read-only** on the canvas so the optional
+declare the producer in the node's `inputs`, or add an edge from it to the node. An edge from
+a node that a conditional's branch leads to adds no input, so name that producer in `inputs`.
+The unwaited incoming edges render as **dashed, read-only** on the canvas so the optional
 producers are visible at a glance.
 
 A named producer counts as present once it produced output **somewhere in the run**
@@ -910,11 +936,12 @@ beside the node keys; an error key shadows a node of the same name:
 | jq path | What it holds |
 | --- | --- |
 | `.upstream_outputs.<node>` | The node's stored output history, newest last — `.upstream_outputs.<node>[-1]` is its latest output. |
-| `.upstream_outputs.error` | The exception payload as raised — a dict is carried verbatim so jq can navigate it (`.upstream_outputs.error.code == 404`), anything else is its string form. |
-| `.upstream_outputs.error_type` | The exception class name, for gating on a specific type. |
+| `.upstream_outputs.error` | The exception payload as raised — a dict is carried verbatim so jq can navigate it (`.upstream_outputs.error.code == 404`), anything else is its string form. In a flow-level On Error it can be the text of an engine wrapper around a failed step's or condition's error instead of the raised dict. For a loop's failure see [When a loop's failure reaches the flow's On Error](#when-a-loops-failure-reaches-the-flows-on-error). |
+| `.upstream_outputs.error_type` | The exception class name, for gating on a specific type. In a flow-level On Error it can be the class of that engine wrapper, such as `FlowNodeFailureError`, instead of the error's own class; route on `.upstream_outputs.error_kind` there. |
 | `.upstream_outputs.error_kind` | The platform's stable error label. It survives class renames, so it is the durable key to route on. |
-| `.upstream_outputs.additional` | Where the failure happened, and its source. `.failed_node` is the id of the node that failed; for an **iterate** or **map** whose failure reaches the flow's On Error the id is under `.failed_iterate_node` instead, alongside the per-iteration detail described in [When a loop's failure reaches the flow's On Error](#when-a-loops-failure-reaches-the-flows-on-error). When a **route**'s or **branch**'s On Error is the one that runs, `.failed_branch` and `.failed_conditional` also name the branch and the conditional it belongs to; a failing branch step carries those two without `.failed_node`. `.error_source` is `"infrastructure"` when a transport the platform owns failed, and `"app"` for every other failure (see [Who handles a failure](#who-handles-a-failure)). |
+| `.upstream_outputs.additional` | Where the failure happened, and its source. `.failed_node` is the id of the node that failed; for an **iterate** or **map** whose failure reaches the flow's On Error the id is under `.failed_iterate_node` instead, alongside the per-iteration detail described in [When a loop's failure reaches the flow's On Error](#when-a-loops-failure-reaches-the-flows-on-error). When a **route**'s or **branch**'s On Error is the one that runs, `.failed_branch` and `.failed_conditional` also name the branch and the conditional it belongs to; a failing branch step carries those two without `.failed_node`. `.error_source` is `"app"`: a failure of source `"infrastructure"` runs no On Error (see [Who handles a failure](#who-handles-a-failure)). |
 | `.upstream_inputs` | The `.upstream_inputs` the failing node or branch step reads; `null` when the flow-level On Error runs on the run's terminal failure. |
+| `.branch_payload` | What a branch handed the failing node or, for a branch step's failure, its conditional — the same the node's own expressions read; `null` when no branch did, on an item of a **Map** card (read what a branch handed the map in its list expression), and when the flow-level On Error runs for a failure no node carries. |
 | `.inputs` / `.outputs` | The run's inputs and outputs channels at failure — what the [run state](#run-state) keeps, one history list per node, newest last. |
 | `.result` | Always `null`: an On Error has no result of its own. |
 | `$states` / `.flow_graph_kwargs` | The states and run-input keys the failing node [declares](#the-run-input-a-node-reads). A flow-level On Error for a run failure no node carries gets only what every node it handles declares: every conditional, and every node outside a loop body. |
@@ -955,7 +982,10 @@ from ordinary routing would make it an ordinary graph step instead.
 the Start-attached one — runs only on the terminal error path, and the run still
 **fails**. It decorates the failure: it can send a notification, shape the error that
 surfaces, or give the person on a conversation route a
-[Reply](#the-participant-reply-on-a-failed-run), but it cannot rescue the run.
+[Reply](#the-participant-reply-on-a-failed-run), but it cannot rescue the run. There is one
+exception: where a branch with no On Error of its own reaches its iteration limit, a
+flow-level On Error with a tool, a node or an expression runs in its place and the run goes
+on.
 
 A run cut for time fails this way too, with the error kind `timed_out` and the source
 `app`. A run is cut by the budget it runs under, such as a backend's
@@ -1016,7 +1046,7 @@ hands the flow that reply, as the person read it, in
   the run's own failure reaches the person, so a nested flow's Reply stays with that run
   and never becomes its parent's reply.
 - **It reads the handler's context.** The Reply sees the same `.upstream_outputs` error
-  fields, `.flow_graph_kwargs`, and `$states` as the On Error's condition and expression,
+  fields, `.branch_payload`, `.flow_graph_kwargs`, and `$states` as the On Error's condition and expression,
   plus the handler's outcome in `.upstream_outputs.additional.handler_result` (or
   `.upstream_outputs.additional.handler_error` when the handler failed). It runs after the
   handler step, whatever the handler's result, so a failed notification never takes the
@@ -1055,8 +1085,9 @@ Two questions about a failure are answered apart.
 
 **Who handles it — `error_source`.** A failure is `infrastructure` only when a transport the
 platform owns failed, as that transport's owner declares it, such as a connection
-error. No author caused such a failure and no On Error
-can mend it, so it **skips** the node's On Error and reaches the run's error path.
+error, or when a flow the node called ended on such a failure: a nested flow's failure keeps
+its source in the calling run. No author caused such a failure and no On Error
+can mend it, so it **skips** every On Error, the flow-level one included, and ends the run.
 
 Every other failure is `app` and **reaches** the node's On Error, whatever its kind. A jq
 program that overran its [`JQ_TIMEOUT_SECONDS`](/concepts/config-and-secrets#timeouts-and-limits)
@@ -1093,10 +1124,12 @@ kind too, so `.upstream_outputs.error_kind` names it rather than `unknown`.
 
 An **iterate** (or its **map** face) resolves its own iterations' errors at the nodes
 inside the loop; a failure it cannot contain surfaces to the **flow-level On Error**,
-where the run still fails (a flow On Error decorates, it does not rescue). A map set to
+where the run still fails (a flow On Error decorates a loop's failure, it does not rescue the
+run). A map set to
 **Whole loop** (the default) has no On Error on its body step, so a failed item is such
 a failure; a map set to **Per item** contains it at the body step's On Error and keeps
-going. What `.upstream_outputs.additional` carries then depends on where the loop broke.
+going. An [`infrastructure`](#who-handles-a-failure) failure in the body is no failed item: it
+ends the run and skips every On Error. What `.upstream_outputs.additional` carries then depends on where the loop broke.
 
 - **The loop could not build or run its plan** — its list `input` was not a list, its
   count was not a number, its `while` condition was not a boolean, or a **bounded**
@@ -1114,13 +1147,14 @@ going. What `.upstream_outputs.additional` carries then depends on where the loo
 
 A terminal's `.error` carries a cause only when the failing node is one of the body's
 **end** nodes. When a node in the *middle* of the body fails — or a `while` loop hits the
-cap — that iteration's end nodes all read `skipped` and hold no cause; read the failure
+cap — the end nodes that did not run read `skipped`, an end node that finished before the
+failure stays `ok` with its value, and none holds a cause; read the failure
 from the top level instead: `.upstream_outputs.error` summarizes the **first** failed
 iteration and the error that stopped it (its type and message) —
 `.upstream_outputs.additional.failure_indices` lists every failed iteration — and
 `.upstream_outputs.error_kind` is the failures' shared taxonomy label, reading
 `"unknown"` when they carry different labels or none. The per-item `.terminals`
-are for reading the successful iterations' outputs, not the cause.
+are for reading the outputs of the end nodes that finished, not the cause.
 
 ## Run condition
 
@@ -1201,7 +1235,8 @@ The node has no output and no place in the rest of the flow, so the engine refus
 
 - an `after_reply` node with no `tool`, with `return_result` or `return_expr`, or with its own
   `on_error`, and `on: "outcome"` on a node that is not `after_reply`;
-- an edge out of it, a node naming it in `inputs`, or the node inside an iterate body;
+- an edge out of it, a node naming it in `inputs`, or the node anywhere inside an iterate body;
+- an On Error, a step's, a branch's or the flow's, naming it as its Recovery;
 - a state binding with updates on it.
 
 A failed call — one whose tool raises, its own `CancelledError` included, or answers an error
@@ -1241,6 +1276,13 @@ Three kinds of edge leave the card, each drawn distinctly:
 Several branches may share one target, and a declared kind that is not wired is
 still classified — it stays in the generated schema and in the model's output, it
 just routes nowhere.
+
+A route hands the node it leads to no payload of its own: the node reads the verdict as
+`.upstream_outputs.<router>` and `.branch_payload` is `{}` (in the body of a chip that
+[loops](#dispatch-once-or-loop) it is `null`). What a conditional's branch hands the router
+itself is read as `.branch_payload` in the card's Input expression; in its guards, its
+condition routes and a looping card's **while** condition it is `null`. A router with no kinds
+and no turn-level fields that does not loop asks no model: there the condition routes read it.
 
 Renaming a kind updates its schema property, its prompt bullet, and the condition that
 reads it together, so every wired edge survives the rename untouched; a route's
@@ -1421,7 +1463,8 @@ condition.
 There is never a branch node between a chip and its body — the line goes straight to the
 body's first node. Because a body has a single entry, a chip under Loop carries exactly one
 line, and the card refuses to switch from Once to Loop while any chip still fans out to
-several lines — remove the extra lines first. One looping chip beside plain ones needs no
+several lines — remove the extra lines first — or leads to a card that cannot start a body,
+a Conditional or a Router — move the line first. One looping chip beside plain ones needs no
 Loop card: keep the card on **Once** and draw an ordinary [Iterate](#looping-over-a-list)
 after that chip. Fanning one chip out to several targets at once is several Once lines from
 that chip under every-match routing.
@@ -1564,7 +1607,7 @@ which subject.
   [keyed list ops](#keyed-state-list-ops) and per-op compare-and-set
   [guards](#cross-flow-state-writers) — the coordination primitives for many writers on
   one record; the platform applies every op atomically under the record's row lock.
-- **Refresh.** A node can opt into a fresher view of its bound records — see
+- **Refresh.** A node can opt into a fresher view of the records it attaches or reads — see
   [refresh](#refresh-opt-in-state-re-read).
 
 Flow bindings register a `flows-states` section in
@@ -1578,7 +1621,9 @@ and run, and emit a state-change event into the run's
 
 A node's jq reads a state only when the node's binding lists it in **`reads`**. The
 engine hands the node's `$states` exactly those states: each is the state's record, or
-`null` when the attach's `scope_expr` left it out of the run. A node that declares no
+`null` when the attach's `scope_expr` left it out of the run. A state some node reads is bound
+under one subject in the run; a state no node reads may be attached under several, each update
+writing its own record. A node that declares no
 read, and a stateless run, get an empty `$states` object.
 
 A run through an [extension branch](/concepts/tools-and-extensions) of a flow reads the flow's
@@ -1614,8 +1659,9 @@ Flow validation reports each `$states` read the declarations do not cover as an
 
 A `refresh_states` naming a state the flow does not bind stays a **warning**
 (`state_refresh_unbound`). When the node runs, a `refresh_states` list naming a state the
-node does not bind is a loud drift error: *"node 'n' refresh_states names state(s) ['x']
-that are not bound on this node; bound states are […]."*
+node neither attaches nor reads is a loud drift error: *"node 'n' refresh_states names state(s)
+['x'], which the node neither attaches nor reads; it attaches or reads […]."* A state the
+node's `scope_expr` left out of the run is skipped.
 
 The run's start enforces the same rule before any state is read. It refuses the run,
 naming the flow and the read, when:
@@ -1626,6 +1672,8 @@ naming the flow and the read, when:
   the flow document"*;
 - a node declares a read of a state no binding of the flow attaches: *"flow 'f' node 'n'
   declares it reads state(s) ['x'], which no binding of the flow attaches"*;
+- two attaches of a state some node reads resolve to different subjects: the error names the
+  state, both attaching nodes and the reading node;
 - a binding's `subject_expr` or `scope_expr` reads a run-input key its node does not
   declare in [`kwargs`](#the-run-input-a-node-reads);
 - the deployment's [default On Error](#handling-a-nodes-error) reads a run-input key or a
@@ -1647,7 +1695,8 @@ its state_undeclared_read, state_refresh_unbound, template-attached checks were 
 […]"*).
 
 A conversation-route bind refuses a flow on `state_undeclared_read` and
-`state_refresh_unbound`. It does not skip these checks: a store it cannot read fails the
+`state_refresh_unbound`, and on a step that holds a tool which is neither a saved flow nor a
+model call. It does not skip these checks: a store it cannot read fails the
 bind.
 
 The bind judges every saved flow the flow's calls run, at any depth, by the flow's own name or
@@ -1733,7 +1782,9 @@ reads whatever was persisted when the run started. A node can opt into a fresher
 set **refresh state** on it to re-read the persisted record(s) right after its input
 barrier releases and **before** its jq input is built, folding the freshly committed
 docs into `$states.<name>` for that node's own expressions *and* its binding's updates.
-Refresh re-reads **every** state this node binds, or you narrow it to a named subset.
+Refresh re-reads **every** state this node attaches or reads, or you narrow it to a named
+subset. A state the node only reads is re-read from the record the run seeded it from, and a
+state its `scope_expr` left out of the run is skipped.
 
 The node's own control decides:
 
@@ -1741,7 +1792,7 @@ The node's own control decides:
 | --- | --- |
 | *unset* | Inherit the flow's default. |
 | *off* | Never refresh — an explicit per-node off-switch that **beats** a flow default. |
-| *on* (or a named subset) | Re-read every bound state, or just the named ones. |
+| *on* (or a named subset) | Re-read every state the node attaches or reads, or just the named ones. |
 
 A flow sets `refresh_states_default` once and every node that leaves its own control
 unset inherits it, so a flow whose nodes should all read fresh does not repeat the
@@ -1775,8 +1826,8 @@ states as its subset options — never the parent's.
   the arguments the tool actually received on the first drive.
 - **Stateless bypass.** On an unbound run — a raw-graph surface, or a flow imported to an
   environment where it is unbound — the re-read is a silent no-op, the same shape as the
-  binding's writes. But naming, in the subset, a state this node does **not** bind is a loud
-  binding error naming the node's bound states, whenever bindings do load.
+  binding's writes. But naming, in the subset, a state this node neither attaches nor reads is a
+  loud binding error naming the states it does, whenever bindings do load.
 
 In the Studio the control sits on the node's State/Settings surface beside the wait
 knobs, and a refresh lands in the run's [state-change trace](#flow-states) as a
@@ -2020,6 +2071,9 @@ platform's own [`/api/states`](/concepts/states#the-http-surface) doors:
 - **`node`** → the same, plus a palette **entry**: the preset carries a `palette-node`
   tag so it lists in the canvas palette, with an optional `folder` placing its card.
 
+The answer carries `kind`, `name`, `version` and `notes`: what the new version changed beside
+the preset, one line each.
+
 An unknown or missing `kind` is `422`. The per-node bindings have direct routes too, keyed
 `(flow_name, node_id)`, declared in the plugin's `tai-plugin.yml`. Every binding route answers
 the same gated refusal (`503`,
@@ -2027,6 +2081,11 @@ the same gated refusal (`503`,
 calls no binding route: the plugin's rename cascade re-keys the flow's bindings onto the new
 name and its delete cascade removes them, inside the platform's own operation, and both
 return without touching a store when the feature is off.
+
+When a version of a flow becomes the active one, by a save, an upload or a rollback, the engine
+deletes the bindings of the nodes that version does not hold, and the answer names each in its
+`notes`. `POST /api/babelfish/bindings/{flow}/activation-preview` with a `flow_graph` and the
+`rekeys` made before it (`[]` for none) names those nodes beforehand and writes nothing.
 
 ## Shipped defaults are files
 
@@ -2043,6 +2102,8 @@ out once per flow version over every scope — the top-level graph and every loo
 - **Every value, in order** of `.outputs.<node>` / `.inputs.<node>` when an expression of the
   flow reads that node by name — a node's expression, run condition or result shaping, a
   holder's expressions, a conditional's and its branches', a loop's drivers, any On Error.
+  Where the flow has no flow-level On Error of its own, the reads of the deployment's
+  [default](#handling-a-nodes-error) count too.
 - **The newest value** when only the engine reads it: a node's inputs, a flagged result, a
   loop's output, branch routing.
 - **Nothing** otherwise. A monitoring plugin still records every step's input and output.
@@ -2067,10 +2128,11 @@ validated or saved and when its graph is compiled for a run, under its own budge
 | `FLOW_ANALYSIS_TIMEOUT_SECONDS` | `60` | Budget in seconds for one static-analysis job of a flow's rendered texts in its compute worker; must be above `0`. Past it the worker process is killed and the caller gets `TimeoutError`. |
 
 The state also holds `node_visits`: per node visit, the step a monitoring plugin recorded it
-as, for a holder what the visit did, and where in that step's record the node's result and
-its evaluated inputs sit. A value one step writes for another node — a branch handing its
+as, for a holder what the visit did, and
+where in that step's record the node's result and its evaluated inputs sit. A value one step writes for another node — a branch handing its
 target an input, a loop publishing its output — is listed under that node too, naming the
-step that wrote it. An On Error entry keeps the error and its context, not copies of the
+step that wrote it. A Model card or flow call inside a loop is listed too, once per finished
+pass, under the passes it ran in. An On Error entry keeps the error and its context, not copies of the
 run's channels; a loop's per-iteration results leave the state once its output is published.
 
 A run records the stored format it was written in and what it keeps. A resume is refused —
@@ -2145,10 +2207,10 @@ same bound counted from then.
 | `FLOW_CHECKPOINT_DURABILITY` | unset | LangGraph's durability mode for every graph invoke: `sync`, `async` or `exit`. Unset leaves LangGraph's default (`async`). |
 
 `sync` writes a step's checkpoint before the next step runs; `async` writes it while the
-next step runs. `exit` writes only when the graph stops — at a pause (a tool call, a tool
-that parks, a holder hand-over) or at the run's end. Under `exit` every step since the last
-pause is persisted only at the next pause or the end, so a crash in between re-runs all of
-those steps on recovery.
+next step runs. `exit` writes only when the graph stops — at a pause (a tool that declares it
+pauses, a holder hand-over) or at the run's end. A plain tool call is no pause: under `exit`
+every step and every tool call since the last pause is persisted only at the next pause or the
+end, so a crash in between makes those calls again on recovery.
 
 ## A Model card's memory across loops
 
