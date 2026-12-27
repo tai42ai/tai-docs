@@ -166,12 +166,13 @@ validate stops the boot, naming it.
 
 ### Rendered templates
 
-The platform also serves a template **rendered**: every program body (inline or a stored `id`)
-as jq text, a stored fragment as its schema, and the input programs in dependency order
-(`input_order`). The states facet serves it three ways — `get_rendered_template(name)`,
-`rendered_attachments(state)` (every attachment on a state with its rendered template), and
-`render_template(document)` for a candidate not yet stored. Each carries an opaque `version`
-that changes whenever anything the rendering read changes; compare it for equality only.
+The platform also serves a template **rendered**: every program body (inline or a stored `id`) as
+jq text (a `template_jq` program's is the text its save rendered), a stored fragment as its schema, and the input programs in
+dependency order (`input_order`). The states facet serves it three ways —
+`get_rendered_template(name)`, `rendered_attachments(state)` (every attachment on a state with its
+rendered template), and `render_template(document)` for a candidate not yet stored. Each carries
+an opaque `version` that changes whenever the rendered template changes; compare it for equality
+only.
 
 ### Template jq
 
@@ -204,15 +205,21 @@ that calls one hands it the variables above (`counted_add($input)`,
 `counted_at_least($params)`); the body is then a one-line call and the logic lives in the
 template's jq file.
 
-A body may also be a stored text, `{"id": "<stored id>"}`, rendered before it runs. A save
-renders and compiles every body — `declarations.check`, each `template_jq.<name>.jq`, each
-`reconcile.orphans|close|input.check` — and refuses a template whose body does not render or
-compile. The same compile guards the stored texts afterwards: a write of a text a saved
-template's body reads (the body's own id, or a text it includes, extends or imports at any
-depth) recompiles that template with the new text, as the writer, and is refused (`409`, naming
-the template and its sites) when it fails, and a delete of such a text is refused while the template holds
-it. See [Templates are stored resources](/concepts/storage-and-resources#templates-are-stored-resources)
-for the refusal's shape.
+While the template is attached, each of its `input` programs is also a function of the jq library,
+`tjq_<state>__<template>__<name>`; see
+[The functions of an attached template](/concepts/jq-library#the-functions-of-an-attached-template).
+
+A body may also be a stored text, `{"id": "<stored id>"}`. A save renders and compiles every body —
+`declarations.check`, each `template_jq.<name>.jq`, each `reconcile.orphans|close|input.check` —
+and refuses a template whose body does not render or compile. A `template_jq` program is rendered
+that once, as the user who saves the template, and the text it renders to is what runs for every
+user. `declarations.check` and the `reconcile` bodies render again each time they run. A write of a
+stored text a body reads compiles no template: a program takes the new text up at the template's
+next save, the other bodies at their next run. A library def a program calls can
+go missing later; the program then fails at its next run, naming the def. A delete of a stored
+text a body reads is refused while the template holds it. See [Templates are stored
+resources](/concepts/storage-and-resources#templates-are-stored-resources) for the refusal's
+shape.
 
 A program is named by reference, resolved by one rule wherever a reference is used — an
 evaluate or apply call over HTTP, MCP or the CLI, a binding validated or saved on a door or as
@@ -270,7 +277,12 @@ per-operation directives for the [reconcilers](#attach-reconciliation) and is ne
 The effective schema is the base schema with every attached fragment composed in. Composing
 two fragments at overlapping paths, attaching a second template at an already-occupied path,
 or attaching where the base schema already carries the property is a conflict (`409`) naming
-the colliding path.
+the colliding path. Attaching a template that would make a
+[function another attachment makes](/concepts/jq-library#the-functions-of-an-attached-template) is a
+`409` too. The root (`path: []`) overlaps every other path, so a template attached there
+leaves no room for a second one on that state. A path of the template's own name keeps templates
+apart: the Studio's attach form starts at it, and a binding that puts a template on a state
+attaches it there. A jq that reads the data by path reads it under that name.
 
 A fragment's local `$ref`s keep the fragment's meaning once it is placed: a pointer
 reference (`#` or `#/…`) is rebased to the attach path, so `#/$defs/t` in a fragment
@@ -416,17 +428,18 @@ reconcilers for THIS write only, **never stored or served back**.
 
 ### Detaching
 
-Detaching a template is guarded so a live reference is never stranded. The detach door
-consults every registered **detach referee** before it removes the attachment and refuses
-(`409`, listing the human-readable references each referee returns) while any binding still
-calls the template's [template jq](#template-jq). The platform's own binding holders are checked, and
-those of any consumer that registers a referee. Nothing is auto-detached — the author removes or
-rewrites the referencing bindings
-first, then detaches. A consumer registers a referee with `register_detach_referee`, beside
-`register_delete_referee` on the tools facet. A detach referee is a coroutine called with the
-state's name and the template's name; it answers a list of `ReferenceHolder` entries, each
-carrying the feature `tag` its holder lives under (see [Plugin
-referees](/concepts/presets#plugin-referees)).
+Detaching a template is guarded so a live reference is never stranded. The detach door consults
+every registered **detach referee** before it removes the attachment and refuses (`409`, listing
+the human-readable references each referee returns) while any binding still calls the template's
+[template jq](#template-jq). The platform's own binding holders are checked, and those of any
+consumer that registers a referee. Nothing is auto-detached — the author removes or rewrites the
+referencing bindings first, then detaches. A jq program that calls one of the template's
+[functions](/concepts/jq-library#the-functions-of-an-attached-template) by name does not hold the
+template: the detach goes through, and that program fails at its next run, naming the function. A
+consumer registers a referee with `register_detach_referee`, beside `register_delete_referee` on
+the tools facet. A detach referee is a coroutine called with the state's name and the template's
+name; it answers a list of `ReferenceHolder` entries, each carrying the feature `tag` its holder
+lives under (see [Plugin referees](/concepts/presets#plugin-referees)).
 
 The detach preview door (`GET /api/states/{name}/attachments/{template}/referees`,
 `tai states attachment-referees` on the CLI) runs the same gather and changes nothing. It
@@ -704,16 +717,17 @@ treated as an empty argument object, never a skipped injection.
 A binding is checked when the definition carrying it is **written**. Each such definition has
 one write service that the HTTP door and the
 [backup restore](/operate/backup-and-restore#restoring-stored-definitions) both run: it compiles
-the binding's jq slots, resolves each state's named template jqs in one `resolve_template_jq_batch`
-call, and **attaches** every named template (attach-on-use, idempotent) before the definition is
-stored. A refusal stores nothing.
+the binding's jq slots and resolves each state's named template jqs in one
+`resolve_template_jq_batch` call. A door also **attaches** every named template not yet on the
+state, at the path `[<template>]`, before the definition is stored. A refusal stores nothing, and a
+template the save attached is taken off again, unless a record already holds a value at its path.
 
 At a door, the refusal maps by its exact error type:
 
 | Refusal | Status |
 | --- | --- |
 | The binding names an undeclared state, a template that does not exist, or an unknown template jq | `404` |
-| A named template's attach path is already occupied | `409` |
+| A named template's attach path is already occupied, or the template would make a [function another attachment makes](/concepts/jq-library#the-functions-of-an-attached-template) | `409` |
 | A jq slot that does not compile, or binding content the store refuses | `400` |
 | The states store is unbound or fails | `500` — a store failure is never reported as a bad binding |
 
@@ -723,7 +737,9 @@ never an invalid verdict.
 
 In a backup restore the states and templates a restored binding names
 exist by the time its definition is written (see
-[Restore order](/operate/backup-and-restore#restore-order)).
+[Restore order](/operate/backup-and-restore#restore-order)). A restore attaches no template: a
+binding that names one not attached on its state is refused (`template 'counted' is not attached on
+state 'status'`). A slot that reads a stored text is compiled when the binding runs.
 
 ### The turn subject block
 
@@ -895,10 +911,9 @@ programs. Every declaration and template row carries a `version` drawn from one 
 on each write to it (an attachment write and an attached template's replace included), so a
 version never repeats for a name, even when the row is deleted and re-created. Each artifact is
 served only for the version read inside the statement that serves it, so a change made through
-any process is seen by every other on its next read. A rendered program also keys on the resource
-manager that rendered it, so a stored-resource upload, a cache eviction, or a reload re-renders;
-a rendered template's `version` also changes whenever a re-render (after the template cache's
-TTL, or on every read while that cache is off) produces different text.
+any process is seen by every other on its next read. A program's text is stored with its template at
+the save, so it changes only with a write of the template, a restore under `overwrite`
+included.
 
 ## Pending saves
 
