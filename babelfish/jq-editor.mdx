@@ -37,8 +37,9 @@ expression is about, and everything the platform adds beside it — the state
 documents, the run identity, the loop context — arrives as a named jq variable**
 ([the platform-wide rule](/concepts/jq-variables)). So each field names what `.` is
 at its site, and the editor's **Test** panel seeds a sample of that shape plus a
-skeleton for each variable the site binds; where the engine exposes a matching
-validator, the **Validate** action checks the same shape server-side:
+skeleton for each variable the site binds. Where the engine can run the site's jq, the
+panel's **Validate** action checks the expression over that sample on the server and says
+whether it is valid, or jq's error; **Run** shows the value:
 
 - a node **expression** and a **conditional** or **branch** condition see the **node
   envelope** — the run's inputs, the upstream nodes' outputs and, as `.branch_payload`,
@@ -54,12 +55,9 @@ validator, the **Validate** action checks the same shape server-side:
   `.upstream_inputs` is null when the flow-level On Error runs on the run's terminal
   failure. `.branch_payload` is what a branch handed the failing node, `null` when none did,
   on a map's item (read what a branch handed the map in its list expression) and when the
-  flow-level On Error runs for a failure no node carries. A read of a field off
-  `.upstream_outputs.<node>` in an On Error program, or in a Recovery node's expression where it runs as the handler, is refused at build
-  however the program spells it — a dotted path, a pipe, an `as` alias, a bracket key,
-  inside a string's `\(...)` interpolation. A `type == "array"` or `== null` test on the
-  entry narrows the branch it guards, so the spelled-out idiom below is read as the
-  latest output in both runs. A Recovery node that ordinary routing also reaches runs
+  flow-level On Error runs for a failure no node carries. A field read straight off
+  `.upstream_outputs.<node>` there fails when it runs, since the entry is a list. A Recovery
+  node that ordinary routing also reaches runs
   the same expression as a normal step too, where `.upstream_outputs.<node>` is the
   latest output itself; read it as
   `(.upstream_outputs.<node> | if type == "array" then .[-1] else . end)` to get the
@@ -69,8 +67,7 @@ validator, the **Validate** action checks the same shape server-side:
   the handler failed), and must return text or `null`
   ([the participant reply](/babelfish#the-participant-reply-on-a-failed-run));
 - a node's **return expression** sees the narrow **return namespace** — only
-  `.result`, `.outputs`, and `.flow_graph_kwargs`; here `.upstream_outputs` is a
-  **hard build error**, not a null;
+  `.result`, `.outputs`, and `.flow_graph_kwargs`; here `.upstream_outputs` reads `null`;
 - a binding's **update** jq runs after the node completes and reads the node's
   **output** as `.`: a template `update` picks a named update program and shapes its
   declared input through an **adapter** (`.` the node output, `$input` the node's input —
@@ -112,99 +109,66 @@ validator, the **Validate** action checks the same shape server-side:
 `.outputs.<node>` and `.inputs.<node>` hold a node's results in order, newest last, for
 each node some expression of the flow names there (in a return expression `.inputs` is
 empty, and in a Recovery handler run it holds the tool's arguments); the run state keeps no
-history of a node no expression reads that way (see [Run state](/babelfish#run-state)). A
-field read off that list (`.outputs.<node>.<field>`) is refused at build; read the latest
-result as `.outputs.<node>[-1].<field>`. A `type == "array"` or `== null` test on the entry
-narrows the branch it guards, so `if .outputs.<node> == null then … else
-.outputs.<node>[-1].<field> end` builds. A conditional's entry exists only when an On Error
+history of a node no expression reads that way (see [Run state](/babelfish#run-state)). The
+entry is a list, so read the latest result as `.outputs.<node>[-1].<field>`; a field read
+straight off the list (`.outputs.<node>.<field>`) fails when it runs. A conditional's entry exists only when an On Error
 handler may recover one of its branches (the branch's own, else the flow's On Error or
 `FLOW_DEFAULT_ON_ERROR`); it is read the same way.
-
-The build types every expression against the envelope of its field and refuses what jq is
-proven to get wrong there whenever the value is present: a field read on a node's stored output history; a
-comparison of a schema-typed field against a literal of a type or enum value it can never
-equal; a field read on a list the schema declares (read `.<list>[0].<field>` for one element
-or `.<list>[].<field>` for each); a number index on an object (in a node expression
-`.upstream_outputs.<node>` is the output itself, so `.upstream_outputs.<node>[-1]` raises);
-a number index on a string, a number or a boolean, one or several (`[0, 1]`), such as a field
-the schema declares a string (jq indexes a string only by a slice: read `.<string>[0:1]`); a slice of an object, a
-number or a boolean; an iteration (`[]`) of a string, a number, a boolean or a read that is
-`null` wherever it runs (iterate it as `(.<read> // [])[]`);
-a field read on a field the schema declares a string, a number or a boolean; and an `==` /
-`!=` between a list or an object and a scalar literal, which is always false (or always
-true). A read is refused only when nothing it may be other than `null` — after a `type` or
-`null` test narrows it, and on the right of a `//` where the left side's read is `null` or
-`false` — is a value the step can take. A `null` (an optional field left out, a node that has
-not run) never saves a read: a field the schema declares a string and leaves optional refuses
-`.<field>.x`, which raises on every run that stores it. A step is refused the same way inside a
-`try` body or under `?`, where jq swallows its raise and yields no output: the read is wrong
-there too, so write the read that holds rather than a `try` around one that fails. A comparison whose operand has a fallback that may equal
-the literal (`// "x"`, `else "x"`, `catch "x"`) is never refused. Nothing is refused where
-jq never runs: in a branch a literal condition never takes (the `then` of `if false` or
-`if null`, the `else` of any other literal, an `elif` condition there included); in the `else`
-of a condition whose every output is a number, a string, a list or an object (an array or
-object construction, an interpolated string, `length`); and on the right of a
-`//` whose left side always yields a value other than `null` or `false` — a literal such as
-`"x"` or `1`, an array construction, an object construction or an interpolated string whose
-parts all yield a value, `length`, a comma with such a side (`(.<read>, 1)`), a `//` whose
-fallback is such a value (`(.<read> // "x")`), or an `if` with an `else` whose every branch is
-one. After a read that may be `null`, an iteration, an `if` without `else` or an object whose
-entry may yield no output (`{k: empty}`), the right of the `//` runs, so it is checked.
-
-The same analysis decides which branches run and what each one reads:
-
-- Literal constants decide `==`, `!=`, truthiness and `IN(...)`: `if "a" == "b"` never takes
-  its `then`, and `select(.kind | IN("x", "y"))` passes only those two values. A number pair is
-  decided only when its exact and floating-point comparisons agree.
-- A condition narrows the read, variable or input it tests: in the `then` of
-  `if .x != null`, `.x` is not `null`. This holds across an `and` (`.x != null and .x.y > 1`)
-  and in the branches of a def's conditionals.
-- A pipe stage whose other branches are `empty` or `error` narrows the stages after it, and
-  `select(f)` reads as `if f then . else empty end`: after `select(.x != null)`, `.x` is not
-  `null`.
-- A recursive def reads what its body reaches, not its whole input.
-- `empty` and `error(msg)` read nothing of their input (the message reads what it reads); a
-  bare `error` raises its input and so reads it whole.
 
 A node an On Error handler may recover (its own, or that of the branch that routed to it)
 stores the handler's result as its output, so its `.upstream_outputs.<node>` entry, each
 element of `.outputs.<node>` and its `return_expr`'s `.result` may also be that result: an
-object an `expr` handler builds, or any value a handler tool returns. The schema does not
-describe that result, so a read of such a node is refused only when it fails on the
-handler's result too, such as comparing the output to a scalar when the handler is an `expr`.
+object an `expr` handler builds, or any value a handler tool returns.
 
 A holder with an [ask exit](/babelfish#the-ask-exit-and-sending-an-ask-up) (`on_ask`, with
 send-up off) stores `{"status": "asked", "asks": [...]}` as its output when its held call
-settles with caller asks, each ask a parked entry (`.id`, `.status`, ...). So its
-`.upstream_outputs.<node>` entry, each element of `.outputs.<node>` and its `return_expr`'s
-`.result` may also be that object: `.upstream_outputs.<node>.asks[0].id` and
-`.upstream_outputs.<node>.status == "asked"` build, and a read of such a holder is refused
-only when it fails on the asked object too.
+settles with caller asks, each ask a parked entry (`.id`, `.status`, ...). So the same reads of
+that holder may also find that object.
 
-An expression that reads `.outputs` or `.inputs` as a whole — `.outputs | keys`,
-`getpath(...)`, `..`, a key computed at run time (`.outputs[$name]`), a builtin over the
-channel — or that the engine cannot analyse (`label`, a destructuring alternative `?//`, a program that
-takes too many evaluation steps to analyse) makes the flow keep every node's full history;
-**Validate** reports it as a `state_read_unbounded` warning naming the expression and the
-reason, and the flow still saves and runs.
+## What a save checks
 
-At run time each expression receives only the entries it reads of each input channel —
-`.outputs`, `.inputs`, `.upstream_outputs`, `.upstream_inputs` and, when they are objects,
-`.branch_payload` and `.result` — and of every object-valued variable it or a template jq it
-calls reads (`$attachments`, `$input`, `$record`, `$run`, `$iterate`, …). `.flow_graph_kwargs` and
-`$states` are handed by declaration instead: the run-input keys the node lists in
-[`kwargs`](/babelfish#the-run-input-a-node-reads) and the states its binding lists in
-[`reads`](/babelfish#declaring-the-states-a-node-reads). A state-binding
-expression's `.` document (the subject's record, the node's input or output, the run input) is
-handed the same way, by the top-level entries it reads. A list or a scalar in a channel or a
-variable is handed whole where the expression reads it, and as `null` where it reads nothing of
-it; a state-binding document that is a list or a scalar is always handed whole. Where the engine
-cannot tell which entries an expression reads (a key computed at run time, a construct it
-cannot analyse, a program past its step budget), the expression receives that channel, variable or document whole: an entry the expression may read is never left out,
-so its result is the one the full data gives. Its evaluation's trace record shows what it
-received. Receiving a channel
-whole logs nothing at run time; the save-time warning above is how an expression that keeps
-`.outputs` or `.inputs` whole, or that the engine cannot analyse, is reported.
+A flow's save checks two things of its jq, and refuses the save naming the step and its field:
+
+- **The text renders.** One that includes a text that is not stored, for example, does not.
+- **Every function an expression calls exists**, in the [jq library](/concepts/jq-library), as a
+  [template function](/babelfish#template-functions) or in jq itself. A template picked in the
+  settings being saved counts, though it is attached only by that save. The refusal reads
+  `<step>: <field>: calls <name>/<arity>, which no library or template defines`.
+
+Everything else shows when the expression first runs:
+
+- **Text that is not valid jq**, or a read of a `$variable` the field does not bind, fails the
+  step with jq's message, naming the step.
+- **A function gone since the save** fails the step that calls it:
+  `<name>/<arity> is not defined`.
+- **A state the node does not [declare](/babelfish#declaring-the-states-a-node-reads)** stops
+  the step, naming the state.
+- **A field, node or run-input key that is not there** reads `null`, as jq reads any absent key.
+- **A comparison that can never hold**, such as a text against a number, gives the same answer
+  every time.
+
+Two kinds of jq are the exceptions. A
+[state binding](/babelfish#binding-a-node-to-a-state)'s own jq is compiled when the binding is
+saved, and one that does not compile refuses that save. An **Agent card**'s answer rule is not
+checked at a save: a text that does not render shows when the card runs, and any fault in its jq
+when the turn asks a question.
+
+## What an expression receives
+
+At run time each expression receives only the fields it names, as deep as it names them:
+`$states.account.profile.name` receives that one field of the record. This holds for each input channel —
+`.outputs`, `.inputs`, `.upstream_outputs`, `.upstream_inputs`, `.branch_payload` and
+`.result` — for a state-binding expression's `.` document, and for every
+variable it or a function it calls reads (`$states`, `$input`, `$record`, `$run`, `$iterate`, …).
+
+`.flow_graph_kwargs` and `$states` are first bounded by declaration: the run-input keys the node
+lists in [`kwargs`](/babelfish#the-run-input-a-node-reads) and the states its binding lists in
+[`reads`](/babelfish#declaring-the-states-a-node-reads).
+
+A value the expression uses whole is handed whole from there on: one it outputs, compares,
+merges, iterates or passes to a function that takes it whole. So is a list, a value read by a
+key computed at run time, and anything an expression the engine cannot follow may read. A field the expression may read is never left out, so its result is the
+one the full data gives.
 
 A wired **Recovery** node's expression also runs when an On Error dispatches it: there it
 reads the error envelope's `.upstream_outputs` (each node's history list plus the error
@@ -215,13 +179,6 @@ editor notes this on that node's expression field: on a node no ordinary routing
 node ordinary routing also reaches, *At a recovery target this expr also runs as the On
 Error handler*.
 
-The engine checks that expression in each envelope it runs in. On a node no ordinary routing
-reaches it is checked only in the error envelope, so a read of an error key such as
-`.upstream_outputs.error` builds. On a node ordinary routing also reaches it is checked in the
-node envelope too, where an `.upstream_outputs` key must name an upstream node, so the same read
-is a build error. Validation likewise reports a `state_read_unbounded` warning for each
-envelope in which the expression's reads cannot be bounded.
-
 ## The variables beside the input
 
 Beside `.`, every flow jq but an Agent card's answer rule binds the run's context as named
@@ -231,16 +188,15 @@ Test panel:
 
 | Variable | What it holds |
 | --- | --- |
-| `$states` | The states the node's binding [declares it reads](/babelfish#declaring-the-states-a-node-reads), read as `$states.<name>.<field>`; an empty object when the node declares none and on a stateless run. |
+| `$states` | The states the node's binding [declares it reads](/babelfish#declaring-the-states-a-node-reads), read as `$states.<name>.<field>`, or `$states.<name>.<template>.<field>` for the data of a template attached under its own name; an empty object when the node declares none and on a stateless run. |
 | `$run` | The current run's identity — `$run.id` the session id, `$run.epoch` the state-mint epoch (null before one is sealed). |
 | `$iteration` | The enclosing loop's zero-based position (0 outside a loop). In a loop's **`while` condition** it is that loop's own next round, counted from 0. |
 | `$iterate` | The enclosing loop context, or null outside a loop; inside a body `$iterate.item` is the current item and `$iterate.iteration` its position. |
-| `$attachments` | The attachment envelope the template `attachment(...)` locator reads. |
 | `$current_user` | The calling user's id, or null for an anonymous caller. |
 | `$public_base_url` | The deployment's public base URL (`TAI_PUBLIC_BASE_URL`), normalised with no trailing slash, so a path joins it directly; null while the deployment declares none. |
 
 An **On Error** condition, expression and Reply — and a Recovery node's expression when the
-On Error dispatches it — bind `$states`, `$run`, `$attachments`, `$current_user` and
+On Error dispatches it — bind `$states`, `$run`, `$current_user` and
 `$public_base_url` as above, with `$states` and `.flow_graph_kwargs` as the failing node
 declares them ([what an On Error reads](/babelfish#handling-a-nodes-error)), while `$iterate` is null and `$iteration` 0 there, even when the failure happened
 inside a loop body.
@@ -248,30 +204,16 @@ inside a loop body.
 A **holder** node's start, cancel, resume and warm-start jqs add `$parked` — the
 parked interactions on the held target, a list of `{id, status, …}`. A **state-binding** jq adds `$input` (the node's
 input: the arguments its tool ran with) and, on a custom update, `$record` (the subject's whole record, with this run's own writes not saved yet), each handed
-by the entries the jq reads. A read of
-an **undeclared** variable is a compile-time refusal at save, never a silent null. A
-call to a template jq (`tjq_<name>({…})`) is checked at save against the templates
-attached to the flow's bound states where the flow is validated by name (the editor's
-save, a route bind), and admitted on a preset write, which carries no environment; a
-run where the template is not attached refuses it loudly. The names the platform binds
-cannot be rebound with `... as $name`.
+by the fields the jq reads. Do not rebind a name the platform binds: after `... as $states`,
+`$states` is your value for the rest of the expression.
 
 ## Autocomplete from a state's template jq
 
 A jq field that can reach a bound state offers autocomplete from the
 [template jq](/babelfish#state-templates) of the templates attached to the states the
 flow binds. Typing offers each `purpose: "input"` template jq of each attachment and
-inserts the shortest call handle the engine defines for it (see
-[the template-jq prelude](/babelfish#the-template-jq-prelude)):
-
-- `tjq_<name>({…})` when only one attachment across the flow's states declares `<name>`;
-- else `tjq_<template>__<name>({…})` when that template is attached on one state only;
-- else the full `tjq_<state>__<template>__<name>({…})`.
-
-Each `-` in a state or template name is spelled `_` in the handle. A handle reads its
-own attachment, so an expression calls it with its `$params` object and pipes nothing
-into it, with no hand-written def. The suggestions come from the served
-[state-template document](/babelfish#state-templates)'s `template_jq` for the
+inserts a call of its [template function](/babelfish#template-functions). The suggestions come
+from the served [state-template document](/babelfish#state-templates)'s `template_jq` for the
 attached templates, so they track whatever each attachment declares.
 
 ## See also
