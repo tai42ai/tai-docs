@@ -47,7 +47,9 @@ With a `response_format`, the call picks how the model answers in that shape onc
 request:
 
 - **the provider's native grammar**, where the model declares native structured output, the
-  platform binds its provider natively, and the schema fits that provider's grammar;
+  platform binds its provider natively, and the schema fits that provider's grammar, except on
+  OpenAI's and xAI's chat-completions API in a call that has tools: there the native form would
+  make every tool strict, its optional arguments required;
 - else **a forced tool call** over the schema, where the model allows forced tool choice;
 - else the call is refused before any request, with the reason.
 
@@ -95,21 +97,18 @@ each under its own name or the provider's alias for it. The names each provider 
 refused. A google call that sets its own channel is refused in Vertex mode. Where the deployment's key
 belongs to a gateway, set `LLM_BASE_URL`.
 
-### Tools on demand
+### The tools the model gets
 
-The model does not see every tool's definition on every step. Its prompt lists each tool of its
-reach by name and one line, and the loop adds two tools of its own. `tool_search` finds tools by
-what they do, or by name, and answers the definition of each: its name, a one-line description
-and its arguments. `call_tool` calls a found tool by its name and takes those arguments as JSON
-text. The run's events, its recorded calls and its thread name the tool that was called, never
-`call_tool`; only a call that names no tool of the reach, or gives no object of arguments, stays a
-`call_tool` call, whose error the model reads.
+Every tool of the call's reach, and every entry of its `presets`, is handed to the model as a tool
+of its own name with its whole description and its arguments, however many there are; a preset's
+arguments are its base tool's without the fixed ones. The reach is sorted by name and the presets
+follow in the call's order, so every request carries the same tools and a provider that caches the
+start of a request keeps its cache.
 
-Every request carries the same tools, however many the model finds, so a provider that caches the
-start of a request keeps its cache when a tool is loaded. On a thread, a definition the model found
-stays in the history for the calls that continue it; once the history is shortened past it, the
-model searches again. A tool or preset of the reach named `tool_search` or `call_tool` is refused.
-`TAI_TOOLS_SEARCH_MAX_RESULTS` is `tool_search`'s default and ceiling.
+Nothing is added to `instructions`: the system prompt is the text the caller wrote. The tool
+itself checks the arguments the model gives; its refusal, which names the field, is the tool's
+answer, and the model reads it and goes on. A request a provider finds too large is the provider's
+refusal, the call's `502`.
 
 ### The answer
 
@@ -124,9 +123,9 @@ Arguments the call does not take are a `400` that names every one refused.
 
 A call that ends with neither an answer nor a pause is refused, never handed back as a value to
 inspect. Each such end is a typed refusal with its status and its text, declared in
-`tai42_skeleton/operations/model_call/errors.py`. An answer that breaks off inside a tool call,
-with no text and no whole tool call beside it, is one of them: a `422` whose code on
-[the stream](#the-stream) is `tool_call_cut_off`, never a success with an empty text.
+`tai42_skeleton/operations/model_call/errors.py`. An answer its length cut while it called a
+tool, with or without a text, is one of them: a `422` whose code on [the stream](#the-stream) is
+`tool_call_cut_off`, and none of its tools runs.
 
 On the tool each is the tool error of the same words. A tool's own failure inside the loop is not
 the call's: the model reads it as the tool's error and goes on.
@@ -152,9 +151,9 @@ worker; a call with no `thread` remembers nothing and leaves nothing.
 - **Whose it is.** A thread name is one principal's: two principals who name `notes` hold two
   threads. A route's turns, a schedule and a hook run as their record's key, so the thread is
   that key's principal's.
-- **What it holds.** Each input, each answer, each tool call and its result, and the tools the
-  model loaded. The system prompt is each call's own and never stored, so a call may change
-  `instructions`, the model, the tools or the schema and keep the conversation. Where the provider
+- **What it holds.** Each input, each answer, each tool call and its result. The system prompt is
+  each call's own and never stored, so a call may change `instructions`, the model, the tools or
+  the schema and keep the conversation. Where the provider
   refuses the call's first model request for what it holds (a `400`, `413` or `422`), the call's
   input is taken back out, so the next call is not refused for it; the `unseen` lines handed with
   it stay, the files of a `user` line then named in its text, as a line's file the platform refuses
@@ -249,9 +248,7 @@ a typed `TrimmingBudgetTooSmallError` naming the budget rather than answering fr
 alone. Raise the budget with `TRIMMING_MIDDLEWARE_MAX_TOKENS`.
 
 Any system message found in a thread's stored history is stripped before the model sees it, so
-the prompt holds only the call's own `instructions` and the list of
-[tools on demand](#tools-on-demand). The instructions count against the trimming budget; that list
-never does. A definition `tool_search` answered is history, and counts.
+the prompt holds only the call's own `instructions`, which count against the trimming budget.
 
 ### System-prompt caching
 
