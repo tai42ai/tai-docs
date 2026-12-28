@@ -88,11 +88,17 @@ of step are under [Steps a release can ask for](#steps-a-release-can-ask-for).
 ## Steps a release can ask for
 
 The release notes, with the pull request they link, say which of these a release needs and which
-settings it renamed or removed. Do the first two while the old version still runs.
+settings it renamed or removed. Do the first three while the old version still runs.
 
 - **Let waiting runs end.** A run that waits for an answer, and the reply a conversation is
   still owed, may not carry over. A checkpoint store reset removes every paused run, and the
   new version can drop such a late reply, with an error in the server's log.
+- **Let pending state saves land.** The new version may not read a
+  [pending save](/concepts/states#pending-saves) the old one wrote: it is not applied, and its
+  subjects cannot be read. Wait until
+  [`tai states pending-saves list`](/reference/cli/states) lists none, the writes held for a
+  reply's outcome included; retry or discard a failed one. A save listed with `--status parked`
+  waits for a person's answer and does not land by waiting: let the answer come, or discard it.
 - **Save a conversation route in a form both versions read.** A route the new version cannot
   read counts as `unreadable` in the route listing, and saving over it or deleting it fails too.
   Where a release changes the form of one field, such as the
@@ -101,6 +107,9 @@ settings it renamed or removed. Do the first two while the old version still run
   save of an `api` route with a callback URL makes a new callback secret.
 - **Recreate the states schema**, when its baseline was rewritten:
   [Recreate the states schema](#recreate-the-states-schema).
+- **Let the built-in roles follow the server**, an optional step for a server made by a version
+  whose `editor` and `viewer` did not:
+  [Let the built-in roles follow the server](#let-the-built-in-roles-follow-the-server).
 - **Reset the checkpoint store**, when its format changed:
   [Reset the store](/operate/checkpoints#reset-the-store).
 - **Delete the stored hook runs and questions**, when the new version cannot read them. With
@@ -265,6 +274,64 @@ schema changes among them. Their data is lost.
   </Step>
 </Steps>
 
+## Let the built-in roles follow the server
+
+The built-in `editor` and `viewer` roles follow the routes a server serves: a feature area or a
+self-service page that a plugin or an update brings opens for them at once. On a server made by
+a version before that, both roles hold what they reached at the server's first start, and
+each holder's policy has a copy of the role's condition. Nothing breaks if you leave them so: the
+holders keep the reach they have, and what comes later stays closed to them.
+
+To let the roles follow, do this once. It loses what an administrator changed in `editor` or
+`viewer` themselves, and the version history of both. Members, keys and your own roles stay.
+
+The statement runs on the database the `skeleton` component is bound to
+(`TAI_DB_BINDING_SKELETON`, the `default` database unless set; in the Compose bundle the
+`postgres` service).
+
+<Steps>
+  <Step title="Stop the app services">
+    ```bash
+    docker compose stop serve backend
+    ```
+  </Step>
+  <Step title="Remove the two roles">
+    ```bash
+    docker compose exec -T postgres psql -U "${POSTGRES_USER:-tai}" -d "${POSTGRES_DB:-tai}" -v ON_ERROR_STOP=1 <<'SQL'
+    DELETE FROM versioned_documents WHERE kind = 'role' AND name IN ('editor', 'viewer');
+    SQL
+    ```
+
+    psql prints `DELETE 2`.
+  </Step>
+  <Step title="Start the services">
+    ```bash
+    docker compose up -d
+    ```
+
+    The start makes both roles again.
+  </Step>
+  <Step title="Give each holder the role again">
+    Give the role again to every member and service principal who holds `editor` or `viewer`,
+    with the command:
+
+    ```bash
+    tai principals set-role <id> editor
+    ```
+
+    The keys a member owns need nothing.
+  </Step>
+</Steps>
+
+Two more copies stay as they are until you renew them, and nothing breaks in them either:
+
+- **The server's own account**, `deployment`, which holds `editor`. No page shows it; the same
+  command renews it: `tai principals set-role deployment editor`.
+- **A role you made** on an `editor` or `viewer` base tier. Its condition cannot be edited, so
+  delete the role and make it again: note its levels, give its holders another role first, since
+  a role in use cannot be deleted, then give them the new one. Its levels stay the ones you
+  set: a new feature area opens for it only when you grant it.
+
 ## The boot gate
 
 Each `serve` and `backend` container checks, at startup and on every reload, that
@@ -421,7 +488,7 @@ is serving once that reload lands. A package with compiled code, or one the imag
 provides a part of, [stays loaded until the process
 restarts](/marketplace/install#what-install-does); the server's log names it.
 
-The image pins its own core versions as a pip/uv constraints file at
+The image pins the version of every package it holds as a pip/uv constraints file at
 `/opt/tai/constraints.txt` and sets `PIP_CONSTRAINT`/`UV_CONSTRAINT` to it, so any
 install — a marketplace install, `python -m pip install` by hand, or a derived
 image's build step — that would move a package the image ships off the image's

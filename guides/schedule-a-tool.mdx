@@ -49,7 +49,7 @@ tai schedules add report --cron '0 9 * * *' --schedule-name morning-report
 
 With access control on, a schedule on a cadence also needs **`--runs-as KEY`** (`runs_as` over HTTP): the API key every fire runs as. With access control off, it is refused.
 
-With no cadence option the tool runs **once, now**. `--schedule-name` names a recurring schedule (its handle for `tai schedules delete`); it needs a cadence. Without it the server derives a name from the tool, its arguments and the cadence, so re-adding the same schedule updates it in place — pass `--schedule-name` when you want an explicit, stable handle.
+With no cadence option the tool runs **once, now**; for once at a later time, see [Run a tool once, later](#run-a-tool-once-later). `--schedule-name` names a recurring schedule (its handle for `tai schedules delete`); it needs a cadence. Without it the server derives a name from the tool, its arguments and the cadence, so re-adding the same schedule updates it in place — pass `--schedule-name` when you want an explicit, stable handle.
 
 ### The cadence
 
@@ -81,6 +81,36 @@ way a [preset body](/concepts/presets#every-stored-reference-is-checked-at-write
 every kind of tool: a tool a model call's `tools` names, a stored template id at a templated
 field, or a name a base tool's `tool_refs` extractor reports. Each miss is one line of the
 `400`, for example `composed tool 'ghost' at tool_kwargs > tools[0] is not a registered tool`.
+
+## Run a tool once, later
+
+A single run at a given time is a job the backend holds until then, not a schedule. This works on arq, on RQ and on Celery. Attach the backend's `async_task` extension to the tool:
+
+```yaml manifest.yml
+tools:
+  - title: my_tools
+    module: myapp.tools
+    include: [report]
+    extensions:
+      report: [async_task]
+```
+
+Then call `report_async_task` with the tool's own arguments and the time in `eta`, an ISO date and time with its offset (without one it is UTC):
+
+```bash
+tai tools run report_async_task --kw recipients='["alice"]' --kw eta=2027-03-01T09:00:00+01:00
+```
+
+To wait a number of seconds instead, give `countdown`: `--kw countdown=600`. Given both, `eta` wins. The answer comes at once and holds the job's `task_id`. The run starts at that time, or as soon after it as a worker is free. With access control on, it runs as the key that made the call.
+
+To take it back before it starts, cancel it by that id. `backend_scheduled_tasks` lists the jobs still held, each with its due time:
+
+```bash
+tai tools run backend_scheduled_tasks
+tai tools run backend_cancel_task --kw task_id=<task_id>
+```
+
+On Celery with a Redis broker, a job due in an hour or more needs a running beat (`tai backend beat`), as a schedule does: it runs once, when the beat sends it. With no beat running it waits until one starts. Such a job needs the address of the schedule store set, in `CELERY_REDBEAT_REDIS_URL` or `TAI_DEFAULT_REDIS_URL`; without one the call is refused.
 
 ## Schedule a session or an agent
 

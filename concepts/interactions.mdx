@@ -289,7 +289,7 @@ every consumer and channel:
 - **`data`** — a per-send overlay on the schema. `data.values` prefills top-level
   properties with known answers (keyed by property name), so the person confirms or
   edits rather than typing from scratch. `data.options` supplies per-send choice
-  lists (keyed by property name) that replace a string property's `enum` for this one
+  lists (keyed by property name) that replace a property's own list for this one
   send — each option a `value` (what the answer carries), an optional `label` (the
   text shown in its place), and an optional `description` (a second line drawn with
   the label) — so a variant needs no republished form.
@@ -356,8 +356,8 @@ each with its own second line — and the form reads as two steps. The same `dat
 
 Besides a scalar, a form property may be an **array of strings** — a
 **multiple-choice** field whose answer is the list of chosen values. Declare it as an
-`array` whose `items` are a `string`, optionally with an `items.enum` (or a per-send
-`data.options` list) for the choices:
+`array` whose `items` are a `string`, with its choices on the `items` (or in a per-send
+`data.options` list):
 
 ```json
 {
@@ -371,14 +371,47 @@ Besides a scalar, a form property may be an **array of strings** — a
 }
 ```
 
-A single-choice field stays a `string` with an `enum`. How a choice list renders is
-the surface's call, decided by the option count against one shared, documented
-threshold — `RADIO_OPTION_THRESHOLD` (**5**): a list **at or under** the threshold
-renders as a radio group (for a single-choice `string`+`enum`) or a checkbox group
-(for an array-of-strings), a longer one as a dropdown or multi-select. Every surface
-draws the same short list the same way. A [per-send `data.options`](#prefilling-per-send-options-and-pages)
-list replaces the choices for one send, for an array-of-strings field exactly as for
-a scalar `enum`.
+A single-choice field stays a `string` with a list of choices.
+
+**Names.** An `enum` shows each value as it is. To show a name in place of the value, write
+the list as `oneOf`, each member a string `const` with an optional `title` (the name shown)
+and an optional `description` (a second line). The answer carries the `const`:
+
+```json
+{
+  "type": "string",
+  "oneOf": [
+    {"const": "s", "title": "Small"},
+    {"const": "l", "title": "Large", "description": "Up to 20 items"}
+  ]
+}
+```
+
+A field takes an `enum` or a `oneOf`, never both. A [per-send `data.options`](#prefilling-per-send-options-and-pages)
+list replaces either for one send, for an array-of-strings field exactly as for a single choice.
+
+**How a list is drawn.** With no word from the author, the option count decides against one
+shared threshold, `RADIO_OPTION_THRESHOLD` (**5**): a list **at or under** it
+draws as radio buttons (a single choice) or checkboxes (an array of strings), a longer
+one as a dropdown or multi-select. A property's `control` says it instead:
+
+| `control` | On | Draws |
+|---|---|---|
+| `radio` | a `string` with choices | Radio buttons at any length |
+| `radio` | a `boolean` | Two radio buttons, *Yes* and *No* or the caller's `true_label` / `false_label`; when the field is required, one must be picked |
+| `dropdown` | a `string` with choices | A dropdown at any length |
+| `dropdown` | an array of strings with choices | A multi-select dropdown where the surface has one. The inbox, the web chat, the callback page and WhatsApp have none, and keep their checkboxes |
+| `chips` | a `string` or an array of strings with choices | A grid of chips |
+
+The web chat draws `radio` and `dropdown` from version 23.1.0 on.
+
+Where a medium holds fewer radio buttons than the list, the ask is refused, naming the number:
+the channel's [plugin page](/plugins) says how many it draws.
+
+**A list that comes with the send.** A field with `chips`, `dropdown` or `radio` may leave its list
+out of the schema and take it from `data.options`. A form asked with such a field and no list
+anywhere is refused, naming the field. A [reaction](#reaction-fed-choices) replaces a list; it does
+not stand for the first one.
 
 ### Date constraints
 
@@ -386,13 +419,20 @@ A date property — a `string` with `format` `date` or `date-time` — may carry
 platform date-constraint keys, validated when the form is built and **enforced on the
 answer at every door**:
 
-- **`minDate`** / **`maxDate`** — inclusive `YYYY-MM-DD` bounds.
-- **`unavailableDates`** — a list of excluded days, each a `YYYY-MM-DD` date or a
-  lowercase weekday name (`monday` … `sunday`) excluding that weekday.
+- **`minDate`** / **`maxDate`** — inclusive bounds, each a `YYYY-MM-DD` date, or a day counted
+  from the day the question is sent: `today`, `today+30`, `today-7`. A counted day is worked
+  out once, when the question is sent, in the question's [`time_zone`](#dates-times-and-the-time-zone)
+  (UTC without one), and a form answered days later is judged by that same date.
+- **`unavailableDates`** — a list of excluded days, each a `YYYY-MM-DD` date, a
+  lowercase weekday name (`monday` … `sunday`) excluding that weekday, or a closed period
+  given by its first and last day, both excluded. A period takes written dates only.
 
 ```json
-{"type": "string", "format": "date", "minDate": "2026-01-01", "maxDate": "2026-12-31", "unavailableDates": ["2026-07-04", "saturday", "sunday"]}
+{"type": "string", "format": "date", "minDate": "2026-01-01", "maxDate": "2026-12-31", "unavailableDates": ["2026-07-04", {"from": "2026-08-01", "to": "2026-08-15"}, "saturday", "sunday"]}
 ```
+
+A period whose `to` is before its `from` is refused when the form is built, naming the property.
+A period is written out into its single days when the form is sent.
 
 A **date range** is **two ordinary date fields**, never one combined value. The
 **end** field names its start field in `rangeStart` and carries the span bounds
@@ -463,6 +503,37 @@ form: an ask over a channel, an ask answered in the inbox, a `notify_user` form 
 conversation form part. Each key renders as the matching native control where a
 surface has one; where a surface cannot bound its date control, the bound is still enforced on submit.
 
+### Dates, times and the time zone
+
+A `format: date-time` field is answered with one instant, an RFC 3339 timestamp with its offset.
+A person picks a date and a time on their own clock:
+
+- The inbox, the callback page and, from version 23.1.0 on, the web chat draw the browser's
+  date and time picker, and the answer carries the browser's offset.
+- Slack draws its own picker, and the answer carries the person's own time zone, read from their
+  Slack account when the form opens. The app needs the `users:read` scope for it.
+- A channel's own form surface may read a clock time without knowing where the person is, as
+  WhatsApp does.
+
+An ask, or a notification that carries a form, may say where its people are with **`time_zone`**, an IANA
+name such as `Europe/Paris`. It is read only where a surface knows no better:
+
+- a date-time answered without an offset is read as a clock time in that zone;
+- a date-time picked on Slack is written in that zone when the person's own cannot be read, in UTC
+  without one;
+- a deadline written in a message is shown in that zone, UTC without one;
+- a bound counted from `today` counts from that zone's day.
+
+A form with a `date-time` field, asked over a channel that hands back a clock time without a
+zone, is refused when no `time_zone` is set.
+
+A `format: time` answer may leave out the leading zero (`9:30`); it is stored as `09:30`.
+
+### The direction of the text
+
+A form, a question and its answer are drawn left to right or right to left by what their own text says:
+a question in Hebrew or Arabic, and its form, reads from the right. There is nothing to set.
+
 ### Conditional fields
 
 A property may carry a **`visibleWhen`** predicate making its visibility depend on
@@ -483,10 +554,10 @@ exactly one operator per predicate:
 non-empty list, `notEmpty` (which must be `true`) when it is present and not an empty
 string / list / object. The named `field` must be another declared property.
 
-**The effective-answer rule.** Whether a field is part of the answer is decided by its
-predicate **evaluated on the submitted values**, at the single answer facet, so it
+**The effective-answer rule.** Whether a top-level field is part of the answer is
+decided by its predicate **evaluated on the submitted values** at the single answer facet, so it
 holds on **every** answer door — authenticated, callback, channel-forwarded, and the
-expiry path alike. A field hidden by that evaluation is **removed from the answer**
+expiry path alike. A top-level field hidden by that evaluation is **removed from the answer**
 the consumer receives: it is not required, not validated, and a value submitted for it
 — filled before it was hidden, or filled on a surface that degraded to drawing every
 field — is **dropped, never an error**.
@@ -530,7 +601,9 @@ name is unique across the form.
 A page is an **input** page (`kind: "input"`, the default) or a **review** page
 (`kind: "review"`): a terminal summary step that carries **no input fields** (its
 `elements` holds display blocks only). A surface renders a review page as a readback of
-the entered values alongside its display blocks and the confirm/submit control.
+the entered values, a pick by its name, alongside its display blocks and the confirm/submit
+control. WhatsApp draws each choice field of a review page as its own control again, greyed, with
+the picks marked.
 
 ## Media on a question
 
@@ -722,10 +795,11 @@ Because a channel form is answered on the server-rendered callback page, its
 before anything is stored. The root is `{"type": "object"}` with a non-empty
 `properties` map; every property is a scalar (`string`, `boolean`, `integer`, or
 `number`) **or an array whose `items` are strings** (a
-[multiple-choice](#multiple-choice-and-radio) field); an `enum` — a non-empty list of
-strings — is allowed on a `string` property or on an array's string `items`; and
+[multiple-choice](#multiple-choice-and-radio) field); a choice list — an `enum`, a non-empty
+list of strings, or a `oneOf` of named string `const`s — is allowed on a `string` property or on
+an array's string `items`; and
 `required`, when present, names only declared properties. A property that is neither a
-scalar nor an array-of-strings — a nested object, an array of non-strings, a bare
+scalar nor an array-of-strings — a nested object, an array of non-strings, any other
 `anyOf`/`oneOf`/`$ref`, a missing type — is refused with a `ValueError` naming the
 property, while an extra constraint keyword alongside a renderable `type` is not
 rendered but is enforced when the answer is validated. A date property may also carry
@@ -738,9 +812,10 @@ A `string` property may also carry a **`format`** of `date`, `time`, `date-time`
 `email`; any other `format` value, or a `format` on a non-string property, is refused,
 naming the property. The answer door validates the value's shape: `date` is `YYYY-MM-DD` (a
 real calendar date), `time` is `HH:MM` or `HH:MM:SS`, `date-time` is an RFC 3339
-timestamp (a mandatory `Z` or `±HH:MM` offset), and `email` is one `@`, a dot in the
-domain, and no whitespace (`^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$`). A `format` alongside an `enum` is
-allowed — the enum's choice control is rendered and the format is still validated on
+timestamp (its `Z` or `±HH:MM` offset mandatory where the question has no
+[`time_zone`](#dates-times-and-the-time-zone)), and `email` is one `@`, a dot in the
+domain, and no whitespace (`^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$`). A `format` alongside a choice list is
+allowed — the choice control is rendered and the format is still validated on
 the answer.
 
 Each surface renders a `format` string as its medium's native control where one
@@ -758,6 +833,21 @@ field before the submit leaves it. Whatever a surface does not check itself, the
 checks on submit, and it checks every shape again in any case: it refuses a broken answer with the
 platform's sentence for the first failing field, naming that field. What a channel checks inside
 its own form is on its [plugin page](/plugins).
+
+A required field left empty is not answered: it reads as a missing value. Left empty is a text with
+nothing in it but blanks (one typed and removed again too), a list with nothing picked or with blank
+entries alone, and an object with nothing filled in. A yes/no answered *no*, the number `0` and a
+`null` the schema takes are answers. A blank value the field itself lists as a choice
+(*No preference*) is an answer once it is picked, except in a WhatsApp form and in a dropdown of the
+callback page, which take it for nothing picked.
+
+The same holds at any depth: an object in which something is filled in is asked for its own required
+fields, and so is every row of a list in which something is filled in, a blank row too. A
+value the form does not describe stands as it came, also empty.
+
+An optional field left empty has
+no key in the answer when it was never touched; one that comes empty (`""`, `[]`, an object with
+nothing filled in) is checked against the field's shape as it came, and kept in the answer.
 
 The sender may set the sentence the person reads, in the person's own language:
 `wording.form.fields[<name>].invalid` for a shape error on that field, and
@@ -871,6 +961,9 @@ A channel plugin reads the platform's rules from their owners instead of copying
   `tai42_contract.interactions` and the per-format regexes in
   `tai42_kit.interactions.FORMAT_PATTERNS`, so a channel draws and checks a shape exactly as
   the door does.
+- **Dates with a time** — a channel whose form hands back an instant with its offset declares
+  `supports_form_date_time`; without it, a form with a `date-time` field needs the question's
+  `time_zone`. `ChannelDelivery.time_zone` carries that zone.
 - **Deadlines** — no expired-delivery check in `deliver`: the dispatcher never hands one.
 
 ### Form capabilities per channel
@@ -982,7 +1075,7 @@ reaches the surface:
 | Key | Fills | Validated |
 | --- | --- | --- |
 | `values` | field values to set; a `null` clears the field (its control shows empty; a required field so cleared is refused at submit) | declared fields only |
-| `options` | choice lists to replace | option-bearing fields (string-enum or array-of-strings) only |
+| `options` | choice lists to replace | option-bearing fields (a string with a choice list, or an array of strings) only |
 | `errors` | per-field error messages | declared fields only |
 | `display` | display-slot values | declared [display slots](#display-elements-and-a-review-page) only; a text slot takes a string, a boolean or a finite double-precision number, an image slot takes an image source string, and either takes `null` |
 
