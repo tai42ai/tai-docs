@@ -552,15 +552,36 @@ exactly one operator per predicate:
 
 `equals` is visible when the named field equals the value, `in` when it is one of a
 non-empty list, `notEmpty` (which must be `true`) when it is present and not an empty
-string / list / object. The named `field` must be another declared property.
+string / list / object. The named `field` must be another property declared beside it.
 
-**The effective-answer rule.** Whether a top-level field is part of the answer is
-decided by its predicate **evaluated on the submitted values** at the single answer facet, so it
-holds on **every** answer door — authenticated, callback, channel-forwarded, and the
-expiry path alike. A top-level field hidden by that evaluation is **removed from the answer**
-the consumer receives: it is not required, not validated, and a value submitted for it
-— filled before it was hidden, or filled on a surface that degraded to drawing every
-field — is **dropped, never an error**.
+For a `time` field, `equals` and `in` read `9:30` and `09:30` as the same time; for a
+`date-time` one, a value without an offset is read in the question's `time_zone`.
+
+**The effective-answer rule.** Whether a field is part of the answer is decided by its predicate
+**evaluated on the submitted values** at the single answer facet, so it holds on **every**
+answer door — authenticated, callback, channel-forwarded, and the expiry path alike. A field
+hidden by that evaluation, also one inside a group or a row, is **removed from the answer** the
+consumer receives: it is not required, not validated, and a value submitted for it — filled
+before it was hidden, or filled on a surface that degraded to drawing every field — is
+**dropped, never an error**. An [ask-less form](/concepts/notifications#ask-less-forms) follows
+the same rule when it enters the conversation: a hidden field is in neither its values nor its
+text.
+
+### Fields inside a group or a row
+
+A field's rules hold wherever the field stands: in the form itself, a group, a row, a list or a
+map, and through an `allOf` or a `$ref`. These are its date limits and closed days, its range
+and times, its choices, its condition, and the checks made when the form is asked. A field that
+names another (`rangeStart`, `timeOf`, `visibleWhen`) names one of its own group or row.
+
+Where a value may have one of several shapes (`anyOf`, `oneOf`), the shape it fits decides how a
+time is read, and a date is refused only when it breaks a date rule in every shape the value
+fits. Where the shapes leave open whether a value is a time or a text, it stays as entered. A
+field described any other way, such as under `if`/`then`, is held to its JSON Schema keywords
+alone.
+
+What is given by a field's name is for the form's own fields: prefilled values, per-send
+options, pages, reactions and wording.
 
 ### Display elements and a review page
 
@@ -602,8 +623,10 @@ A page is an **input** page (`kind: "input"`, the default) or a **review** page
 (`kind: "review"`): a terminal summary step that carries **no input fields** (its
 `elements` holds display blocks only). A surface renders a review page as a readback of
 the entered values, a pick by its name, alongside its display blocks and the confirm/submit
-control. WhatsApp draws each choice field of a review page as its own control again, greyed, with
-the picks marked.
+control. WhatsApp leaves a field that was not shown off the page, except where a very large page
+would pass the 100 components it takes: there it may draw such a field too. It reads a choice back
+as text naming the picks; in some forms without the data endpoint it draws the control again,
+greyed.
 
 ## Media on a question
 
@@ -818,6 +841,12 @@ domain, and no whitespace (`^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$`). A `format` alon
 allowed — the choice control is rendered and the format is still validated on
 the answer.
 
+The choices of a `time` or `date-time` field, its `default` and its prefill are read as times
+too: a listed `9:30` and `09:30` are one choice, named as the first was listed, and a date and
+time without an offset is read in the question's `time_zone`. The answer carries the full form:
+`09:30`, or the instant with its offset. The choices of a string without such a `format` stay as
+they are written.
+
 Each surface renders a `format` string as its medium's native control where one
 exists, and as a plain text input where none does; a channel's
 [plugin page](/plugins) says what it draws. Where the shape is checked is set out in
@@ -827,12 +856,22 @@ cannot display is refused when the form is built.
 
 ### Shapes are caught inside the form
 
-A field's declared shape — a required value, a pattern, a format, a bound, a date constraint — is
-checked inside the form wherever the surface can, so the person sees a plain sentence under the
-field before the submit leaves it. Whatever a surface does not check itself, the answer door
-checks on submit, and it checks every shape again in any case: it refuses a broken answer with the
-platform's sentence for the first failing field, naming that field. What a channel checks inside
-its own form is on its [plugin page](/plugins).
+A field's declared shape — a required value, a pattern, a format, a bound, a date constraint —
+is checked inside the form wherever the surface can, so the person sees a plain sentence under
+the field before the submit leaves it. Whatever a surface does not check itself, the answer door
+checks on submit, and it checks every shape again in any case: it refuses a broken answer with
+the platform's sentence for the first failing field, naming that field. In the in-app inbox the
+door's sentence is led by the field's title, or its name when it has none. In the inbox and over
+a channel, a sentence about an item of a list says first which item, counted from 1; in the
+inbox it reads *Item 2, Moment: Choose a date on or after 2027-01-04*. An item inside an item
+names both, the outer one first. For a list that is one of the form's own fields, the sender's
+`wording.form.fields[<name>].item_label` takes the place of *Item 2*. What a channel checks
+inside its own form is on its [plugin page](/plugins).
+
+In the inbox and, from version 23.2.0 on, the web chat, a date, a time or a number typed only in
+part (a day without its year, an hour without its minutes) holds the form until it is whole or
+emptied. The field reads *Enter a date*, *Enter a time*, *Enter a number* or, for a date and time,
+*Enter a date and a time*, or the sender's `invalid` sentence where one is set.
 
 A required field left empty is not answered: it reads as a missing value. Left empty is a text with
 nothing in it but blanks (one typed and removed again too), a list with nothing picked or with blank
@@ -845,15 +884,21 @@ The same holds at any depth: an object in which something is filled in is asked 
 fields, and so is every row of a list in which something is filled in, a blank row too. A
 value the form does not describe stands as it came, also empty.
 
-An optional field left empty has
-no key in the answer when it was never touched; one that comes empty (`""`, `[]`, an object with
-nothing filled in) is checked against the field's shape as it came, and kept in the answer.
+An optional field left empty has no key in the answer, also when it was filled in and emptied
+again: the inbox, the callback page, Slack, WhatsApp and, from version 23.2.0 on, the web chat
+leave it out. The callback page, Slack and WhatsApp keep an optional text of blanks alone. The
+inbox and the web chat keep one that another field needs to be shown. One that comes empty (`""`,
+`[]`, an object with nothing filled in) is checked against the field's shape as it came, and kept
+in the answer. In the inbox and the web chat, a key typed into a map counts as filled in, with an
+empty value too.
 
 The sender may set the sentence the person reads, in the person's own language:
 `wording.form.fields[<name>].invalid` for a shape error on that field, and
-`wording.form.fields[<name>].required` for a missing required value. A surface that shows its own
-form errors uses them in place of its own words. The door's own sentence is wrapped by the sender's
-`wording.answer.rejected` when set.
+`wording.form.fields[<name>].required` for a missing required value. A required field missing
+inside a group shows the `required` sentence of the form's own field that holds it; the door
+says *This field is required*. A surface that shows its own form errors uses them in place of
+its own words. The door's own sentence is wrapped by the sender's `wording.answer.rejected` when
+set.
 
 <Frame caption="The callback page showing the platform's sentence under a field whose value is not an email address.">
   <img src="/images/callback-page/form-field-error.png" alt="A callback form with an Email address field holding alice@ and the sentence Enter a valid email address under it." />
@@ -864,11 +909,11 @@ A number's `minimum`/`maximum` (or their exclusive forms) that no value lies wit
 `maxLength` and a `minItems` above `maxItems` are refused when the form is asked, naming the
 property, on every channel and for a form answered in the in-app inbox.
 
-A `visibleWhen` with no `field`, one whose `field` the form does not declare, and one whose
-`in` is not a list are refused in the same way. So is a list field whose choices are written as
-an `enum` on the field itself: they belong on its `items`. The in-app inbox still takes such a
-list where one of those choices is itself a list, or where the form names the field in
-[`reactions.choices`](#reaction-fed-choices).
+A `visibleWhen` with no `field`, one whose `field` is not declared beside it, and one whose `in`
+is not a list are refused in the same way. So is a list field whose choices are written as an
+`enum` on the field itself: they belong on its `items`. The in-app inbox still takes such a list
+where one of those choices is itself a list, or where it is one of the form's own fields and the
+form names it in [`reactions.choices`](#reaction-fed-choices).
 
 A form whose schema breaks the JSON Schema rules is refused when the form is asked, naming the
 property and where in it the value sits, on every channel and for a form answered in the
@@ -912,12 +957,12 @@ content and unevaluated vocabularies), or the name the reference itself points a
 to the name is accepted: draft-07, the 2020-12 validation vocabulary, or a pointer such as
 `https://json-schema.org/draft/2020-12/meta/core#/$defs/anchorString`.
 
-A form may not name a top-level property or a display slot `__proto__`: JavaScript reads that
-name as an object's prototype, so a form drawn in a browser cannot keep it. Such a form is
-refused wherever it enters: when it is asked (on every channel and for a form answered in the
-in-app inbox), when it is sent in a notification, and when it is carried in a conversation
-answer part. It is the only reserved name; `constructor`, `toString` and other names are
-allowed.
+A form may not name a property, also one inside a group or a row, or a display slot `__proto__`:
+JavaScript reads that name as an object's prototype, so a form drawn in a browser cannot keep
+it. Such a form is refused wherever it enters: when it is asked (on every channel and for a form
+answered in the in-app inbox), when it is sent in a notification, and when it is carried in a
+conversation answer part. It is the only reserved name; `constructor`, `toString` and other
+names are allowed.
 
 When you don't need to **wait** for the answer, send the form as a
 [notification](/concepts/notifications#ask-less-forms) instead: `notify_user` with a
@@ -1124,6 +1169,9 @@ an update naming a field or slot the form does not declare **surfaces loudly** �
 person sees the surface's error and the server logs it — never a stale or silently
 dropped value. The handler is cut three seconds before the deadline (at half of a deadline
 under six seconds), so its own failure handling still runs in the time that is left.
+The platform also fires [`interactions_reaction_failed`](/concepts/hooks#platform-events), at
+most once in ten minutes for one handler and one kind of failure, so a handler that fails at
+every change of a field does not flood its hooks. The event never carries a value from the form.
 A reaction is **stateless for the durable record**: it never records an answer, never
 resolves the interaction, and never rewrites the stored request. The
 half-filled form lives on the surface until submission; the `submitted` event is where
