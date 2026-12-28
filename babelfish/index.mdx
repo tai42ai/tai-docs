@@ -32,7 +32,8 @@ Babelfish Flows ships as one installable plugin carrying two halves:
   `found: false` lapses within 60 seconds and never aborts a later resume.
 - **A flow editor in the Studio.** A front-end bundle the runtime serves to the
   [Studio](/studio) through its integrity-pinned import map, contributing a
-  top-level **Babelfish Flows** page and its sidebar entry; the states a flow binds
+  top-level **Babelfish Flows** page and its sidebar entry (shown to everyone whose role
+  reads presets; a flow shared with a person opens read-only for them); the states a flow binds
   live on the platform [States screen](/studio/screens#states). On the canvas, nodes can be gathered
   into named, collapsible groups — a collapsed group renders as one card that hides
   its members and reroutes their boundary edges, and expanding it reveals them
@@ -92,25 +93,35 @@ deployment's manifest serves the interactions builtin module
 **Addressing can be wired to the conversation.** A send or ask step dropped from the
 palette, or picked as a Flow Call's **Held flow**, is not addressed: until you address it,
 its messages go to the notifications inbox. To address the person of the current
-conversation on their own channel, add `channel` and `sender` to the step's [**Flow input
+conversation on their own channel, add `channel` and `turn` to the step's [**Flow input
 keys**](/babelfish/studio#the-node-edit-panel) and write this in its **Start**:
 
 ```jq
-{channel: .flow_graph_kwargs.channel, recipient: (if .flow_graph_kwargs.channel != null then .flow_graph_kwargs.sender else null end)} | with_entries(select(.value != null))
+{channel: .flow_graph_kwargs.channel, recipient: (if .flow_graph_kwargs.channel != null then .flow_graph_kwargs.turn.address else null end)} | with_entries(select(.value != null))
 ```
 
 Picking the send or ask tool on an [On Error](#handling-a-nodes-error), a node's or a
 route's, fills its empty Expression with this same wiring. Every node that On Error can run
-for must then list `channel` and `sender` among its Flow input keys; for a route's On Error,
+for must then list `channel` and `turn` among its Flow input keys; for a route's On Error,
 its **Router** too.
+
+A route with its own `start_expr` must forward both keys. For a flow preset that declares an
+`input_schema`, it gives `{channel: .channel, turn: .turn, …}`, and the schema admits both; an
+`input_map`, where the preset has one, hands them on under `flow_graph_kwargs`. For a preset
+with no `input_schema`, it gives `{flow_graph_kwargs: {channel: .channel, turn: .turn, …}}`.
+
+An upgrade of the plugin changes neither the send and ask tools an installation already has
+nor the steps already saved: where a filled Expression, or a Start you wrote, reads `sender`,
+write `turn.address` in its place and list `turn` among the Flow input keys.
 
 The wiring is a **visible, editable jq expression** (shown in
 the [visual jq editor](#the-visual-jq-editor)), never a hidden default: it reads the
-participant's own `{channel, sender}` off the conversation-routed flow's inputs, and the node's own literal addressing merges under
-it. Off a conversation route those inputs are absent, and the expression is written to
-drop its empty values, so it **contributes nothing** — the node falls back to whatever
-you address it to by hand. A reply that rides the route itself needs no addressing at
-all.
+conversation-routed flow's `channel` and the participant's address, `turn.address`, which the
+turn carries on a message turn and an [event turn](/reference/conversation-bridge#the-event-door)
+alike, and the node's own literal addressing merges under it. Off a conversation route those
+inputs are absent, and the expression is written to drop its empty values, so it **contributes
+nothing** — the node falls back to whatever you address it to by hand. A reply that rides the
+route itself needs no addressing at all.
 
 A conversation-routed flow also reads **`.flow_graph_kwargs.turn`** — the turn the
 inbound entered as — and, on an [event turn](/reference/conversation-bridge#the-event-door),
@@ -319,7 +330,8 @@ worker:
   A stopped, aborted or errored run is the read's value, never raised. A run that has not
   ended (running, waiting for the client, orphaned or not found) is refused as a conflict:
   `Session '<id>' has no result yet: its run is <state>, not ended.`. The read records no
-  `flow:result` step.
+  `flow:result` step. The result reads as the run returned it: its `$current_user` is the
+  account the run acted as, whoever reads it and whatever became of that account or its key.
 
 A tool that returns a park signal without declaring `tai42/pauses` fails its node: a node
 failure of source `app` the node's On Error sees, with `.upstream_outputs.error_type`
@@ -782,7 +794,10 @@ that could rewrite them at run time. The check uses the platform's own question 
 those arguments, so an off-set answer is refused (`warm-start answer for node '<id>' does
 not fit its question format: answer must be one of […]`), and arguments the ask itself
 refuses are refused too (`warm-start cannot check node '<id>': …`). A node whose format is
-built or overridable at run time is filled unchecked.
+built or overridable at run time is filled unchecked. A checked answer is handed on as the
+check returns it. For a form, a date and time without an offset is read in the ask's
+`time_zone`, and the fields the form hides are left out; a field inside another field gets
+neither.
 
 <Frame caption="The holder panel's warm-start rows.">
   <img className="block dark:hidden" src="/images/studio/warm-start-light.png" alt="The holder panel's warm-start rows." />
@@ -1220,7 +1235,9 @@ The node has no output and no place in the rest of the flow, so the engine refus
   `on_error`, and `on: "outcome"` on a node that is not `after_reply`;
 - an edge out of it, a node naming it in `inputs`, or the node anywhere inside an iterate body;
 - an On Error, a step's, a branch's or the flow's, naming it as its Recovery;
-- a state binding with updates on it.
+- a state binding with updates on it. It is refused when the binding is saved, when a version of
+  the flow turns the step to `after_reply` while its stored binding updates a state, and, for a
+  flow restored in that state, at the run's start.
 
 A failed call — one whose tool raises, its own `CancelledError` included, or answers an error
 result — is not reported to the flow: the run has already answered. A transient failure
@@ -2178,6 +2195,18 @@ It installs like any other plugin: it registers its **Flows** page and the API
 behind it under its own route mount, and integrates with the Studio the same way
 every plugin does.
 
+A server manifest written by hand lists the plugin's routers in `routers_modules`, before
+`tai42_skeleton.routers.plugins`:
+
+- `tai42_babelfish_flows.authoring.routes` serves the checks the flow editor asks before a save.
+  Without it the editor saves no flow, and says so.
+- `tai42_babelfish_flows.run_lifecycle.routes` lets the person who started a run follow it, answer
+  what it asks and stop it, from the editor's Run view. Without it the Flows page offers no Run,
+  and a flow still runs from the Tools screen.
+- `tai42_babelfish_flows.states.routes` serves a step's own state settings, and needs its database
+  binding. Without the router or the binding the editor can neither show nor store them; without
+  the router the page's **Upload** is refused too.
+
 The bundle is committed inside the distribution, so installing it needs no
 JavaScript toolchain on the server. The plugin ships its own HTTP API under its own
 route mount and claims no backend — see [Studio plugins](/studio/plugins) for how the
@@ -2202,15 +2231,17 @@ that overlay directly:
   history inspector show it with the raw name in parentheses.
 - **List or card view.** A toggle switches between a compact list and a card grid;
   the choice persists per browser.
-- **Per-flow editing.** A flow row edits its display name, tags, and folder in
-  place. Hiding a tool is centralized on the [Studio Tools
+- **Per-flow editing.** The flow's owner edits its display name, tags, and folder
+  in place on its row, and alone shares the flow, with **Share…** on the row's menu or
+  in the editor's toolbar. Hiding a tool is centralized on the [Studio Tools
   screen](/studio/screens), not here — the Flows page manages everything except
   visibility.
 
 The Flows page derives its entire view state — the open flow, the current folder,
 open dialogs, and the active filters — from the URL, so a flow is bookmarkable and
-shareable and the browser's back button works. A link to a flow that no longer
-exists renders a loud not-found card rather than a blank editor.
+shareable and the browser's back button works. A link to a flow that does not
+exist, or is not yours or shared with you, renders a loud not-found card rather than a blank
+editor.
 
 ### Renaming and deleting a flow
 
