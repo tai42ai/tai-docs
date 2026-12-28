@@ -1593,7 +1593,9 @@ downstream.
 A **Classifier** card judges its input and hands the judgment downstream — one card
 instead of a Model card wired into a hand-built conditional. It lowers to a single
 [runnable](#inputs-and-results) that calls the [`classify`](/concepts/classifiers)
-tool: you declare a set of **typed questions**, and the card returns one answer per question, keyed by the question's
+tool, or a [saved classifier
+call](/babelfish/studio#the-classifier-card-over-a-saved-classifier-call): you give it a set of
+**typed questions**, and the card returns one answer per question, keyed by the question's
 name, carrying a probability. The card is authored on the
 [Classifier card](/babelfish/studio#the-classifier-card) in the Studio; the
 question kinds and the answer shapes are covered on the
@@ -1601,7 +1603,25 @@ question kinds and the answer shapes are covered on the
 
 The card's **input expression** is the runnable's input jq: it must return an object
 with a `state` key — what the classifier reads. Left empty, the whole upstream input
-is judged.
+is judged; over a saved classifier call, an empty one adds nothing to the call.
+
+The questions are typed on the card, or returned by the same expression under a `questions` key,
+beside `state`: an object of question name → question, each in the shape the
+[`classify`](/concepts/classifiers#the-three-question-kinds) tool takes. Return them when
+the questions depend on the data. This expression asks a yes/no question about each item an earlier step
+`fetch` returned, named by the item's id:
+
+```
+{
+  state: .upstream_outputs.fetch,
+  questions: (.upstream_outputs.fetch.items
+    | map({key: .id, value: {type: "noul", instructions: {ask: "Does the event concern this item?", item: .}}})
+    | from_entries)
+}
+```
+
+Question names and choice labels returned this way are free text. Questions the `classify` tool
+does not accept, or none at all, fail the card's node.
 
 A downstream condition reads an answer at `.upstream_outputs.<node>.answers.<key>`,
 where `<node>` is the card's name and `<key>` is the question's name. A Yes/No answer
@@ -1612,7 +1632,15 @@ with a question keyed `urgent`:
 ((.upstream_outputs.judge.answers.urgent.noul) // 0) >= 0.5
 ```
 
-Every answer stays inside what the card declares: the platform refuses a response outside
+A name that is not an identifier is read in brackets, `.upstream_outputs.judge.answers["item 42"].noul`.
+A step that does not know the names goes over all the answers; this gives the names of the yes/no
+questions answered at 0.5 or more:
+
+```
+.upstream_outputs.judge.answers | to_entries | map(select(.value.noul >= 0.5) | .key)
+```
+
+Every answer stays inside what the questions declare: the platform refuses a response outside
 it, so the card's node fails, its [On Error](#handling-a-nodes-error) runs, or the flow
 fails when none is set (see [Answers stay inside what the request declares](/concepts/classifiers#answers-stay-inside-what-the-request-declares)).
 A condition never needs to check that an answer is present or that a picked label is one
