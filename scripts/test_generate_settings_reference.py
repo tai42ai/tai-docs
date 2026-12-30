@@ -22,6 +22,8 @@ The guarantees asserted are:
   section and renders an em dash for a field with no default-namespace mapping,
   and the rendered table carries the Fallback and Reload columns (an unflagged
   field's reload class defaulting to ``hot``);
+* a field a thing may set its own value for says so once in its Description cell,
+  and an unmarked field does not;
 * the page's summary sentence carries each row count in its own slot, so
   swapping two of the interpolated values fails instead of rendering plausible
   prose, and each noun is singular or plural to match the count beside it;
@@ -188,6 +190,20 @@ def test_render_table_carries_the_fallback_and_reload_columns() -> None:
         "[`TAI_DEFAULT_REDIS_URL`](/concepts/config-and-secrets#default-connection-namespace) | "
         "Optional | `hot` | — |"
     ) in page
+
+
+def test_render_says_once_per_marked_field_that_a_thing_may_set_its_own() -> None:
+    fields = [
+        {"name": "size", "env_var": "OWN_SIZE", "type": "integer", "description": "The size.", "own_of": "widget"},
+        {"name": "color", "env_var": "OWN_COLOR", "type": "string", "own_of": "widget"},
+        {"name": "shape", "env_var": "OWN_SHAPE", "type": "string", "description": "The shape.", "own_of": None},
+    ]
+    page = generate_settings_reference.render([{"name": "OwnSettings", "module": "pkg.own", "fields": fields}])
+    rows = {row.split("`")[1]: row for row in page.splitlines() if row.startswith("| `OWN_")}
+    assert rows["OWN_SIZE"].endswith("| The size. Each widget may set its own. |")
+    assert rows["OWN_COLOR"].endswith("| Each widget may set its own. |")
+    assert rows["OWN_SHAPE"].endswith("| The shape. |")
+    assert page.count("may set its own") == 2
 
 
 def test_duplicate_group_names_get_disambiguated_headings() -> None:
@@ -402,6 +418,7 @@ def main() -> int:
     test_render_fallback_links_a_mapped_field_to_its_default_var()
     test_render_fallback_em_dash_for_an_unmapped_field()
     test_render_table_carries_the_fallback_and_reload_columns()
+    test_render_says_once_per_marked_field_that_a_thing_may_set_its_own()
     test_duplicate_group_names_get_disambiguated_headings()
     test_nested_group_link_follows_disambiguation()
     test_render_summary_sentence_reports_each_count_in_its_own_slot()

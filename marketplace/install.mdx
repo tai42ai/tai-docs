@@ -67,7 +67,11 @@ HTTP API all drive the same flow.
 3. Patches the server [manifest](/concepts/manifest) once per provided item — a
    tool module lands under `tools`, an extension module under
    `extensions_modules`, and so on, exactly as the plugin's
-   `tai-plugin.yml` declares.
+   `tai-plugin.yml` declares. A [connector](/concepts/connectors) an item ships lands
+   under `connectors`; its MCP servers mount from there and get no entry under `mcp`.
+   A connector or an MCP server whose name is already on the [one list of tools' and
+   connectors' names](/concepts/ownership#names) refuses the install before anything
+   changes, with a `409` that reads `<name> is taken by <holder>`.
 4. Reloads the server, records the marketplace ref and version locally, and
    deletes the builds no longer in use.
 
@@ -117,8 +121,11 @@ computes the listing's `required_env` — each variable as `{name, secret}` — 
 `missing_env` still absent from this server's environment. Every surface reads that one
 server-computed answer; none of them re-derives it.
 
-A plugin can also read settings of its own that the preview does not list, such as a
-channel's bot token. An install or an update takes env values for **any** plugin, listed
+A plugin can also read settings of its own that the preview does not list, such as the
+webhook secret of a channel. A channel's settings describe the deployment and its vendor app; its
+numbers and bots are [connections](/concepts/connectors#channels), made after the install.
+
+An install or an update takes env values for **any** plugin, listed
 or not, and stores them in the same step as the plugin, so the plugin starts with them.
 The plugin's page names its settings.
 
@@ -182,7 +189,8 @@ curl -X POST https://<your-server>/api/marketplace/install/preview \
 </CodeGroup>
 
 The preview resolves each route to its full `/api/...` path, flags which are public,
-and lists any collision with a route the core or an already-installed plugin owns.
+and lists any collision: with a route the core or an already-installed plugin owns, with
+another route of the same plugin, or, for a public route, with a reserved prefix.
 `--dry-run` prints that table and exits non-zero if anything collides.
 
 **Remap the base.** Every route-carrying item mounts under a default `base`; move it
@@ -237,24 +245,38 @@ of the mount. Keep the install record and manifest on
 [persistent storage](/self-hosted/quickstart#the-persistent-mounts) so a recreated
 container does not lose them.
 
-## Install an MCP server by its address
+## Add an MCP server by its URL
 
-An MCP server that no listing carries installs by its `https` address, as an item with
-a [connector](/concepts/connectors) of its own. `tai marketplace discover` looks the
-server up and changes nothing: it shows where the server signs in, and refuses a server
-that publishes no sign-in, which you [mount in the manifest](/guides/bring-an-mcp-server)
-instead. `--name` names the item and its connector, and is the name
-`tai marketplace uninstall` takes; leave it out to get one made from the host:
+An MCP server that no listing carries is not installed. You add it by its `https` URL as a
+**custom connector**: a [connector](/concepts/connectors) of your own, which takes no
+administrator and writes nothing to the manifest.
 
 ```bash
-tai marketplace discover https://mcp.example.com/mcp
-tai marketplace install https://mcp.example.com/mcp --name team_tools
-tai connections connect team_tools
+tai connectors discover https://mcp.example.com/mcp
+tai connectors add team_tools --type mcp-url --display-name 'Team tools' \
+  --set url=https://mcp.example.com/mcp --oauth
+tai connections connect team_tools --way signin
 ```
 
-Where the server's sign-in service neither registers clients itself nor accepts the
-deployment's client document, the connect is refused until an administrator
-[stores the vendor app](/guides/connect-an-oauth-provider#register-the-vendor-app).
+`discover` looks the server up and changes nothing: it shows the sign-in the server
+publishes, if it publishes one. `add` then says what a person gives to connect:
+
+- **`--oauth`** — they sign in at the server's sign-in service. Where that service takes no
+  client by itself, register an app there with the redirect URLs `discover` prints and pass
+  its `--client-id` and `--client-secret-file`.
+- **`--field`** — they enter a value, such as an API key, sent as the header you name.
+- **`--no-credential`** — they give nothing.
+
+The connector's name starts its tools' names: a `search` tool of `team_tools` is served as
+`team_tools__search`. The name follows the rule for [every name on the
+list](/concepts/ownership#names), so a taken one is refused.
+
+The connector is yours and [private until you share it](/concepts/ownership#private-until-shared).
+`tai connectors edit` changes it and `tai connectors remove` deletes it. An edit of the URL or
+of what a person gives to connect, and the delete, revoke the connections made with it.
+
+A server the whole deployment runs with one configuration is an administrator's to
+[mount in the manifest](/guides/bring-an-mcp-server) instead.
 
 ## Update
 
@@ -263,13 +285,31 @@ tai marketplace update tai42/toolbox
 ```
 
 `tai marketplace installed` shows update availability per plugin; update resolves
-the new version and runs the same install flow. Pin a target with `--version`,
-or omit it for the latest. An update keeps each MCP entry's `include` / `exclude`
-(the tool selection) and replaces every other key of the entry with the new
-version's.
+the new version and runs the same install flow.
+
+With no `--version`, an update moves to the newest version compatible with the running
+core, and only when that is newer than the installed one. Where there is none, it is
+refused with a `409` and nothing changes: `<ref> has no newer version to update to:
+<reason>`. The reason names a newer version the running core does not support, if one is
+published. To move to an older version, name it with `--version`.
+
+An update keeps what you set on the plugin's manifest entries and takes every other key
+from the new version:
+
+| Entry | What an update keeps |
+|---|---|
+| `tools` | `include`, `exclude` and `extensions` |
+| `agents` | `include` and `exclude` |
+| `mcp` | `include` and `exclude` |
+
+So a tool you switched off stays off, and an extension you put on a tool stays on it. A
+`tools` or `agents` entry is matched by its `module` and an `mcp` entry by its `title`; an
+entry the new version names differently starts without them. The tool selection and the
+extensions of a connector's MCP servers are not in the manifest, and an update leaves them
+as they are.
 
 To move the whole installed roster onto versions compatible with the running
-core in one step — the flow after a [self-hosted image upgrade](/self-hosted/upgrades#runtime-installed-plugins):
+core in one step, each plugin by these same rules — the flow after a [self-hosted image upgrade](/self-hosted/upgrades#runtime-installed-plugins):
 
 ```bash
 tai marketplace upgrade --all
@@ -285,16 +325,29 @@ Uninstall works from the local install record alone, with no registry call. For 
 packaged plugin it first switches to an environment without the plugin — the
 plugin layer rebuilt without it, or, for an `mcp-server` package, its environment
 withdrawn. It then strips the plugin's entries from the manifest and reloads the
-fleet onto the stripped manifest, deletes the install record, and finally deletes
-the builds no longer in use (a server package's whole environment). A failed
-reload or record delete switches the environment back and raises; a manifest
-change that already landed stays, and re-running uninstall completes the removal.
+fleet onto the stripped manifest, ends the connectors the plugin shipped, deletes the
+install record, and finally deletes the builds no longer in use (a server package's
+whole environment). A failure at one of these steps switches the environment back and
+raises; a manifest change that already landed stays, a connection already revoked stays
+revoked, and re-running uninstall completes the removal.
 An unknown ref refuses with `<ref> is not installed`. The receipt's
 `manifest_written` says whether the manifest was written.
 
+**A plugin that ships a [connector](/concepts/connectors) takes its connections with it.**
+Uninstalling it revokes every connection made with that connector, whoever made it. The
+command first says how many that is and how many are other people's, and asks; `--yes`
+answers for you.
+
+Each of those connections then reads `<connector> does not exist (deleted)`, and its
+credential is revoked at the service in the background, where the service takes that. The
+connector's vendor app, and what was set on its MCP servers' tools, are deleted too. The
+receipt's `connectors_ended` gives each connector and how many of its connections were
+revoked.
+
 With `--offline`, uninstall runs on the deployment host with no server, and the
-next server start loads the result. It is the way out when a plugin keeps the
-server from starting — see
+next server start loads the result. It says how many connections it revokes and asks, as
+above, and returns once each connected service has answered. It is the way out when a plugin keeps
+the server from starting — see
 [A plugin that blocks the upgrade](/self-hosted/upgrades#a-plugin-that-blocks-the-upgrade).
 
 A plugin whose skill files are stored cannot be uninstalled offline: what holds a stored file is read only by a running server, so the command refuses with `stored files cannot be deleted here: what holds them is read only by a running server` and removes nothing. Drop the plugin's entries from the manifest, start the server, then uninstall it through the server.
@@ -313,11 +366,17 @@ tai marketplace uninstall tai42/toolbox --offline
 ## From the Studio
 
 The Marketplace screen's plugin detail offers the same install, update, and
-uninstall actions with progress surfaced in place. Each
-result shows the fleet report and the worker recycle report. Installing, updating,
+uninstall actions with progress surfaced in place. An installed plugin that is no longer
+in the marketplace still shows its installed version and can be uninstalled. Each
+result shows the fleet report and the worker recycle report. Before an uninstall, the dialog
+says how many connections of each of the plugin's connectors it revokes, and how many are
+other people's; the result says how many it revoked. Installing, updating,
 uninstalling and upgrading all need an administrator: any other session sees a line
-naming the route in place of the button. The [Connections](/studio/screens#connections)
-screen's **Install and connect** installs a listing as its first step.
+naming the route in place of the button.
+
+The [Connectors](/studio/screens#connectors) screen's **Install and connect** installs a
+listing that ships a connector, then connects your account to it. **Add custom connector**, on
+the same screen, [adds a server by its URL](/studio/screens#adding-a-custom-connector).
 
 ## See also
 

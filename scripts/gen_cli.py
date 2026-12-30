@@ -23,6 +23,7 @@ exits non-zero, or the tree is empty, this exits non-zero and writes no pages.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -83,10 +84,13 @@ def validate_tree(tree: object) -> dict:
 
 # --- MDX rendering ---------------------------------------------------------
 
+# A backslash that is itself escaped continues no line.
+_SHELL_LINE_BREAK = re.compile(r"[ \t]*(?<!\\)\\\n[ \t]*")
 
-def _markdown_literals(text: str) -> str:
-    """Help text's double-backtick literals as single-backtick Markdown code spans."""
-    return (text or "").replace("``", "`")
+
+def _help_markdown(text: str) -> str:
+    """Help text as Markdown: a shell line break joins its lines, a double-backtick literal is a code span."""
+    return _SHELL_LINE_BREAK.sub(" ", text or "").replace("``", "`")
 
 
 def _flat(text: str) -> str:
@@ -101,12 +105,12 @@ def _default_text(default: str | int | float | bool) -> str:
 
 def _description_cell(help_text: str, note: str) -> str:
     """A parameter's Markdown help as one table cell, followed by its Markdown ``note``."""
-    cell = mdx_table_cell(_markdown_literals(help_text))
+    cell = mdx_table_cell(_help_markdown(help_text))
     return " ".join(part for part in (cell, note) if part)
 
 
 def _frontmatter(title: str, description: str) -> str:
-    return frontmatter(title, _flat(_markdown_literals(description)) or f"Reference for {title}.", "terminal")
+    return frontmatter(title, _flat(_help_markdown(description)) or f"Reference for {title}.", "terminal")
 
 
 def _usage_line(node: dict) -> str:
@@ -155,7 +159,7 @@ def _render_node(node: dict, level: int) -> list[str]:
         lines.append("")
     if node["help"]:
         for para in node["help"].split("\n\n"):
-            lines.append(escape_mdx_text(_markdown_literals(para.strip())))
+            lines.append(escape_mdx_text(_help_markdown(para.strip())))
             lines.append("")
     elif level == 1 and node["commands"]:
         lines.append(f"Commands under {mdx_code_span(' '.join(node['path']))}.")

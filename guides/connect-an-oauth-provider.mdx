@@ -1,69 +1,76 @@
 ---
 title: "Connect an account"
-description: "Install a service that carries a connector, connect your account to it, and manage the connection."
+description: "Install a service that carries a connector or add your own, connect your account to it, and manage the connection."
 icon: "key"
 ---
 
-Connect your account at an outside service to a service installed on the server, so the service's tools act as you.
+Connect your account at an outside service, so the service's tools act as you.
 
-A [connector](/concepts/connectors) is the recipe an installed item ships for making a connection: the ways to connect it offers and the sub-services a connection reaches. Two acts make a connection usable. An administrator **installs** the item once per deployment; then a principal whose role may write connections **connects** an account to it, and the result is a **connection** — a record owned by the principal who made it.
+A [connector](/concepts/connectors) is the recipe for making a connection: the ways to connect it offers and the sub-services a connection reaches. Two acts make a connection usable. An administrator **installs** an item that ships the connector, once per deployment, or a member [makes a custom one](/concepts/connectors#a-custom-connector) for a server no listing carries. Then a principal whose role may write connections **connects** an account to it, and the result is a **connection** — a record owned by the principal who made it.
 
 ## Install the service
 
-The marketplace is the one install door. An administrator installs the plugin whose item carries the connector:
+An administrator installs the plugin whose item carries the connector:
 
 ```bash
 tai marketplace install acme/example
 ```
 
-The install writes the item's connector into the manifest's `connectors` list, with the item's name, its display and its cardinality; you do not write that entry by hand. List the installed services that carry a connector:
+The install writes the item's connector into the manifest's `connectors` list, with the item's name, its display and its cardinality; you do not write that entry by hand. List the connectors you can connect:
 
 ```bash
-tai connections connectors
+tai connectors list
 ```
 
-Each row names the connector's `id` (what a connect names) and its cardinality: `one` (one connection per principal) for every item kind but a channel, `many` for a channel. The `--json` form adds each connector's ways and sub-services.
+Each row names the connector's `id` and name, either of which a command takes, the ids of its ways, and its cardinality: `one` (one connection per principal), or `many` for a channel's connector. `client_credentials` reads `set` or `not set` on a connector with an OAuth way.
 
 ## Register the vendor app
 
-A connector that connects through an OAuth sign-in uses a client registered at the vendor. Where the sign-in service registers clients itself, or accepts the deployment's client document, the server gets one with no administrator step; otherwise an administrator registers a vendor app — its client id and client secret — and stores it. The vendor app is a setting of the deployment, stored for the installed item's connector through the marketplace; the connector names no client and reads no client environment variable.
+An OAuth sign-in uses a client registered at the sign-in service. Some services give the server one by themselves. For the others an administrator registers an app at the service, the connector's **vendor app**, and stores its client id and secret on the connector. A connector whose ways are all forms needs none.
 
 <Steps>
-  <Step title="Read the redirect URI">
-    Ask for the sign-in services the connector uses and the redirect URI the vendor app must allow:
+  <Step title="Read the redirect URLs">
+    Ask how the connector signs in:
 
     ```bash
-    curl .../api/marketplace/items/{item}/connectors/{connector}/vendor-app/discovery
+    tai connectors vendor-app discover acme
     ```
 
-    The answer carries `authorization_servers`, `redirect_uri` and `client_set` — whether a client is already available, a vendor app stored here or one the sign-in service gives automatically. With `client_set` true, the next step is optional.
+    The answer carries:
+
+    - `authorization_servers` — the sign-in services the app can belong to.
+    - `redirect_uris` — the addresses the app must allow, one for each origin in `CONNECTORS_REDIRECT_URI_ALLOWLIST`.
+    - `client_set` — whether a vendor app is stored already.
+    - `automatic_client` — the client a sign-in gets with no vendor app: `document` or `dynamic`, or `none`. With `none`, the next step is needed.
   </Step>
   <Step title="Store the client">
-    Register the app at the vendor with that redirect URI, then store its client:
+    Register the app at the service with those redirect URLs, then store its client. The secret is read from a file, or from stdin with `-`:
 
     ```bash
-    curl -X PUT .../api/marketplace/items/{item}/connectors/{connector}/vendor-app \
-      -d '{"client_id": "...", "client_secret": "...", "issuer": "..."}'
+    tai connectors vendor-app set acme --client-id <id> --client-secret-file secret.txt \
+      --issuer https://auth.example.com
     ```
 
-    `issuer` names the sign-in service the client belongs to, one of the `authorization_servers` above: a connector that discovers its sign-in from its server refuses the first store without it, and a connector that declares its sign-in service accepts only that one or none. The body may also name `token_endpoint_auth_method`. The secret goes to the sealed client store only, and `GET` on the same path answers whether a secret is set, never the secret itself. `DELETE` removes the vendor app; the connections already made stay.
+    `--issuer` names the sign-in service the app belongs to, one of the `authorization_servers` above. The first store needs it where the connector finds its sign-in at its server; a connector that declares its sign-in service needs none. `--auth-method` names how the client authenticates, and is chosen for you without it.
   </Step>
 </Steps>
 
-These routes are administrator-only. A connector whose ways are all forms needs no vendor app.
+`tai connectors vendor-app get acme` says whether a secret is set, never the secret itself. `tai connectors vendor-app remove acme` removes the vendor app. The connections already made stay, but one that signed in with the removed app fails at its next renewal. Its owner can then reconnect it; where `automatic_client` is `none`, only after an administrator stores a vendor app again.
+
+These commands and their routes, `/api/connectors/{connector_id}/vendor-app`, are an administrator's. The client of a custom connector is not a vendor app: its owner stores it on the connector (see [Client credentials](/concepts/connectors#client-credentials)).
 
 ## Connect your account
 
 <Steps>
   <Step title="Start the connection">
-    Name the connector. A connector that offers one way needs no `--way`; one that offers several takes the way's id with it. A form way takes its fields with `--field`:
+    Name the connector and one of its ways. A form way takes its fields with `--field`, or with `--field-file` to keep a secret off the command line:
 
     ```bash
-    tai connections connect acme
-    tai connections connect acme --way token --field api_key=...
+    tai connections connect acme --way signin
+    tai connections connect acme --way token --field-file api_key=key.txt
     ```
 
-    An OAuth way prints the authorize URL; a form way validates its fields and prints the connection it made. Every sub-service of the connector starts enabled.
+    An OAuth way prints the authorize URL; a form way validates its fields and prints the connection it made. Where the connector's server runs in your sandbox, the command first says what that means and asks. Every sub-service of the connector starts enabled.
   </Step>
   <Step title="Authorize">
     For an OAuth way, open the printed authorize URL in a browser and grant consent. The vendor redirects back to the server, which stores the grant on your connection.
@@ -80,7 +87,7 @@ These routes are administrator-only. A connector whose ways are all forms needs 
   </Step>
 </Steps>
 
-For a `one` connector you hold one private connection: a second connect is refused with `you already have a connection for <connector_id>; reconnect or disconnect it`.
+For a `one` connector you hold one private connection: a second connect is refused with `you already have a connection for <service>: reconnect it`.
 
 ## Change or remove a connection
 
@@ -90,7 +97,7 @@ Change which sub-services a connection exposes; a sub-service whose scopes the g
 tai connections sub-services <id> --enable mail --enable files
 ```
 
-Re-run a connection's own way with `tai connections reconnect <id>`, or re-make it under another of the connector's ways with `--way`; the connection keeps its id. Remove a connection with `tai connections disconnect <id>`, which revokes its grant at the vendor.
+Re-run a connection's own way with `tai connections reconnect <id>`, or re-make it under another of the connector's ways with `--way`; the connection keeps its id. Where a service offers new tools, `tai connections list-tools <id>` lists them again. Remove a connection with `tai connections disconnect <id>`, which revokes its grant at the vendor where the vendor takes a revocation.
 
 ## See also
 

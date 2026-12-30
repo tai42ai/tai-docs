@@ -57,7 +57,9 @@ provider gives the handle the same lifetime:
   interactive write after the stdin is closed or the command has exited raises
   `SandboxError` as well.
 - **The deadline.** Both `exec` and `exec_start` require `timeout_seconds`, fixed
-  as the command starts. A command still running at its deadline is killed then,
+  as the command starts. `exec` takes a number; `exec_start` also takes `None`, which
+  starts a command with no deadline: it runs until it exits, is killed, or its session's
+  compute ends. A command still running at its deadline is killed then,
   whether or not anything reads its output, and the call (or the next read of an
   interactive `output`) raises `SandboxExecTimeoutError`. The error carries the
   stdout and stderr byte counts, never the content: when the output ended with the
@@ -117,9 +119,22 @@ disk in silence.
 
 `destroy_session` ends the compute and every command still running in it; with
 `remove_workspace` it removes both disks, without it keeps them (the reaper's form).
-`remove_workspace` removes the kept disks of a key no session holds. A session's
-`ttl_seconds` is its reap deadline when it is a number; `null` leaves its lifetime to the
-consumer that owns it, and the reaper never touches it.
+`remove_workspace` removes the kept disks of a key no session holds.
+
+### When a session is idle
+
+A session's `ttl_seconds`, when it is a number, is its idle time. The reaper ends a running
+session that has stood unused for that long: a persistent one sleeps, an ephemeral one is
+destroyed. `null` leaves the session's lifetime to the consumer that owns it, and the reaper
+never touches it.
+
+- **A touch** starts the idle time again.
+- **A command with a deadline** is never ended as idle. The idle time starts at the latest
+  moment the command may run to, even when the command ends sooner.
+- **A command with no deadline** does not keep its session awake. A consumer that runs one
+  touches the session each time it uses the command.
+
+None of these brings a later end nearer.
 
 There is no platform "git tier": taking data off-box for backup is a consumer's own
 action with its own credentials. The deployment side of durability lives on
@@ -183,7 +198,8 @@ names once it has gone unused for `TAI_SANDBOX_PREPARED_ENVIRONMENT_RETENTION_SE
 Every provider holds the same bounds at the exec seam: how much output one exec may produce,
 how large a file transfer into a session may be, and how long a transfer may take. An exec
 past its output bound ends, its result marked `output_truncated`; a transfer past its size is
-refused before it starts. The settings and their defaults are in the
+refused before it starts. The output of a command started with no deadline is under no bound.
+The settings and their defaults are in the
 [settings reference](/reference/settings#sandboxsettings).
 
 ## Security is configuration
@@ -203,10 +219,10 @@ it. Tighten `sandbox_egress` and choose the provider deliberately.
 
 ## Running code as a named tool (`sandbox_exec`) {#running-code-as-a-named-tool}
 
-`sandbox_exec` is a generic base tool that ships in the skeleton. It runs a
-command in a sandbox session acquired through `require_sandbox()`, with a durable
-workspace when the preset asks for one. It is domain-agnostic: a delivery turns
-concrete named tools into [presets](/concepts/presets) over it.
+`sandbox_exec` is the administrator's base tool that runs a command in a sandbox session. The
+session is acquired through `require_sandbox()`, with a durable workspace when the preset asks
+for one. Concrete named tools are [presets](/concepts/presets) over it. A member who wants to
+serve Python functions of their own makes a [code tool](#code-tools) instead.
 
 Two generic preset mechanisms make that possible, both consulted at the shared
 preset chokepoint so every authoring door is covered:
@@ -220,21 +236,14 @@ preset chokepoint so every authoring door is covered:
   tier, which fences both authoring a preset over it (the shared preset chokepoint,
   every authoring door: HTTP, MCP, CLI, manifest-apply) and running it (the shared
   tool-run chokepoint, every run door), never one route. A preset over it inherits
-  the fence at run time. Registering and running a runnable code tool is an admin
-  act. See [fenced tools](/guides/build-a-tool#fenced-tools) and
+  the fence at run time, so making one and running it are both an administrator's
+  acts. See [fenced tools](/guides/build-a-tool#fenced-tools) and
   [presets](/concepts/presets#admin-registration-tier).
 
 <Warning>
-The code a `sandbox_exec` preset runs holds the credentials the operator injects
-into the session and, under the default open egress, reaches the internet. That
-is deliberate — the delivery's own code is trusted with its own credentials — and
-it is why authoring one is admin-fenced.
-
-Contrast this with the posture a [session](/concepts/sessions) gets: its platform tools
-run **outside** the sandbox, through the tool bridge, as the session's owner, with no
-credential or endpoint exposed to the code, whereas `sandbox_exec` code runs **inside**
-the sandbox with the injected credentials in hand. Two deliberate trust models over one
-sandbox seam.
+The command a `sandbox_exec` preset runs holds no credential and no environment of the
+platform's: it is given its arguments, and the `payload` as JSON on its standard input. Under
+the default open egress it reaches the internet, with whatever the image and the payload hold.
 </Warning>
 
 ### Preset network portability across providers
@@ -244,10 +253,269 @@ base tool's schema default) means the same on every provider, and a provider tha
 honour it refuses the session at its create: a loud rejection, never a silent failure. See
 [Network reach](#network-reach).
 
+## Sandbox profiles
+
+A sandbox profile is a named record that holds a sandbox's limits. An
+[agent](/concepts/agents#an-agent-in-a-session) and a
+[custom connector](/concepts/connectors#a-custom-connector) whose server runs in a sandbox each
+name one, and one that names none runs under the profile `default`.
+
+| Field | What it sets | Left out |
+| --- | --- | --- |
+| `name` | the profile's name: letters, digits, `_` and `-`, at most 64; it never changes | required |
+| `description` | one line on what the profile is for | empty |
+| `network` | the [network tier](#network-reach): `none`, `internal` or `egress` | the most the person's [network reach](/concepts/sessions#the-network-reach) allows |
+| `cpu` | CPU cores, above 0 | the provider's default |
+| `memory_mb` | memory in MiB, above 0 | the provider's default |
+| `disk_class` | the class of the saved disks, one the provider's page names | the provider's default |
+| `idle_seconds` | how long the sandbox may stand [idle](#when-a-session-is-idle), above 0 | required |
+
+A network above the deployment's ceiling is refused at the save:
+`network egress is above the deployment ceiling internal`.
+
+A profile may set only what the installed provider enforces. A sandbox whose profile sets more is
+refused when it is created:
+
+- **CPU or memory**, on a provider that caps neither, such as `sandbox-local`:
+  `this provider does not enforce the resource caps cpu, memory_mb`, naming the ones the profile
+  sets.
+- **A disk class**, on a provider that has none to choose from:
+  `this provider runs one disk class; a disk class is not a facet it can honour`.
+
+**`default`** belongs to the deployment and is shared with everyone. It starts with an idle time of
+1800 seconds and every other limit left out. An administrator edits its values; nobody shares,
+disables, transfers or deletes it.
+
+**Who does what.** An administrator makes a profile and edits its values, whoever owns it. The
+profile is a [team thing](/concepts/ownership#private-until-shared): private to the administrator
+who made it until they share it, and theirs alone to delete. Anyone picks among the profiles in
+their reach. A record that names another is refused at its save:
+`sandbox_profile <name> is not yours or does not exist`.
+
+```bash
+tai sandbox profiles list
+tai sandbox profiles create small --cpu 0.5 --memory-mb 512 --idle-seconds 900
+tai sandbox profiles edit small --memory-mb 1024 --unset cpu
+tai sandbox profiles share small --with <principal>
+```
+
+In the Studio they are the **Sandbox profiles** tab of **Settings**. Every command is in the
+[CLI reference](/reference/cli/sandbox).
+
+**What runs under one:**
+
+- **An agent's session** takes the profile's limits when it opens and keeps them until it closes.
+- **A connector's server** runs in the sandbox made from the connector's profile, whoever calls it.
+  See [Command servers](#command-servers) and [Code tools](#code-tools).
+
+The profile is read with the right of the agent's or the connector's owner, so a person they are
+shared with needs no share of the profile. The network is held to the reach of the person whose
+sandbox it is: a profile that asks for more is refused when the sandbox starts.
+
+**A change** of a profile's values reaches the sessions opened after it, and a connector's sandbox
+when it is next created or woken. An agent or a connector that is pointed at another profile uses
+it from the next open or call; the files a server saved stay in the sandbox of the former one.
+
+**A profile its record can no longer use** stops the next open or start with the reason:
+
+| Refusal | Why |
+| --- | --- |
+| `sandbox profile <name> is not yours or does not exist` | it is no longer shared with the record's owner |
+| `sandbox profile <name> is disabled` | an administrator disabled it |
+| `sandbox profile <name> does not exist (deleted)` | it was deleted |
+
+In a [backup](/operate/backup-and-restore) the profiles are the section `sandbox_profiles`,
+restored before the connectors and the agents that name them.
+
+## Command servers
+
+A command server is a [connector](/concepts/connectors)'s MCP server that the platform starts
+with a command inside a sandbox session: its launch type is `sandbox`. It never runs outside
+one.
+
+**Whose sandbox.** A person has one persistent session per
+[sandbox profile](#sandbox-profiles). A server runs in the session of the owner of the connection
+the call uses, whoever makes the call. A [code tool](#code-tools) runs in the session of the
+connector's own owner instead. A connector that names no profile runs under the one named
+`default`.
+
+<Warning>
+Every server a person runs under one profile shares one session. Each can read the others'
+files and environment, the credentials given to them included, and both disks whole.
+</Warning>
+
+**Its network** is the profile's, and never more than the person's own
+[network reach](/concepts/sessions#the-network-reach): a profile that asks for more is refused
+when the session is created or woken. A profile that names no network gets the most that reach
+allows.
+
+**Its processes.** The first call starts the server, and later calls on the same worker use
+the same process. Each worker runs a process of its own per connection, or one for a server
+that runs in its connector's owner's session. A changed credential starts a new process at the
+next call.
+
+**Its idle time** is the profile's. Each call touches the session as it starts; a session no
+call reaches for the idle time sleeps, its processes ended and its disks kept, and the next
+call wakes it. Set an idle time longer than the longest call: a call that runs past it can
+lose its session midway.
+
+**Its end.** Removing a person's account ends their command sessions and removes the disks.
+Disabling the account does neither.
+
+A deployment offers command servers in two cases:
+
+- its sandbox provider isolates sessions (`container` or `vm`), and
+  [`CONNECTORS_COMMAND_IMAGE`](/reference/settings#commandserversettings) names the image
+  they run in, by digest (`<name>@sha256:<64 hex>`). The home of the image's user is
+  `/home/sandbox`.
+- its provider does not isolate, and the deployment has one member. The servers then run on
+  the host, and no image is needed. Once a second member is enabled, no server is started.
+
+What they cost is on [operate/sandbox](/operate/sandbox#what-it-costs).
+
+## Code tools
+
+A code tool is a Python module you write in the platform, whose functions are served to agents as
+tools. It is a [custom connector](/concepts/connectors#a-custom-connector) of the type
+`code-python`: any member who may add a connector makes one, it is private until its owner shares
+it, and each person connects to it once, with nothing to fill. It is offered wherever
+[command servers](#command-servers) are.
+
+[Write a code tool](/guides/write-a-code-tool) walks through making one.
+
+```python
+def word_count(text: str) -> dict[str, int]:
+    """Count the words of a text.
+
+    Args:
+        text: The text to count.
+    """
+    return {"words": len(text.split())}
+```
+
+### What it is made of
+
+| Field | What it holds |
+| --- | --- |
+| `code` | the module, as you typed it; required |
+| `packages` | the packages it imports, one per line, each pinned: `httpx==0.28.1` |
+| `connections` | the connectors whose accounts the code uses; one that holds several accounts per person cannot be named |
+| `variables` | the [variables](/concepts/variables) the code reads |
+
+Beside them the connector holds its [sandbox profile](#sandbox-profiles) and the key its calls into
+the platform run as, both optional.
+
+### Which functions are tools
+
+Every top-level function the module defines is a tool, unless its name starts with `_`. An imported
+function is not one. It is served as `<connector name>__<function>`: `word_count__word_count` for
+the function above on the connector `word_count`.
+
+- **The description** is the first paragraph of the docstring.
+- **The input** is the parameters. A type hint is the parameter's schema, a default makes it
+  optional, a line under `Args:` describes it, and a parameter with no hint takes any value. An
+  argument the function does not name is refused.
+- **The result** is the return value: a `dict`, a dataclass or a model is an object, and a value of
+  any other hinted type stays what it is. With no return hint, or `Any`, a text that is JSON is read
+  as JSON, so `"90210"` comes back as a number: hint `-> str` to keep it a text. A function that
+  returns nothing gives `[]`.
+- **An error** is the exception's type and message, with the innermost line of your module it passed
+  through: `LookupError: no such thing (tool.py line 18 in find)`.
+
+A function may be `async`.
+
+### What the code is given
+
+The module imports what a call carries from `tai42_code_tool`. All of it is the owner's, whoever
+calls, and nothing of the caller's enters but the arguments.
+
+| Import | What it is |
+| --- | --- |
+| `connections` | the owner's own account at each connector the tool names, by the connector's id |
+| `variables` | the value of each variable the tool names, by its name: see [Variables](/concepts/variables) |
+| `call` | runs a tool of the platform and returns its result |
+| `ToolError` | what a refused or failed `call` raises, with the platform's text |
+
+`connections["<connector id>"]` has an `access_token`, where the connection holds one, or else its
+`fields`, the values by their key. The deployment's shared connection is never given to the code: the
+owner connects their own account. A connector that has none to give fails the call before the function
+runs: `<tool> cannot use <connector id>: <owner> has no usable connection for it`.
+
+The accounts and the values are there inside a call and nowhere else, so read them in a function and
+not at the top of the module. They are in no file and in no environment variable.
+
+### Calls into the platform
+
+`call("<tool>", **arguments)` runs any tool in the reach of the key set as the connector's **Runs as**,
+one of the owner's own keys. The call runs as that key whoever called the code tool, an
+administrator included, and is a run of its own under the door `code`. It is also listed among the
+calls of the run that carried it.
+
+- **With no key**, a `call` is refused: `the code door's identity cannot be bound: it names no key`.
+  A tool that calls nothing needs none.
+- **A question** the called tool asks goes to the code tool's owner, and the call waits for the
+  answer.
+- **A tool that pauses its run** to be resumed later is refused:
+  `<tool> paused: a code tool's call is not resumed`.
+- **A call ends** at the latest when the call that carries it ends.
+
+### Where it runs
+
+The code runs in its owner's sandbox of the connector's profile, beside everything else the owner runs
+under that profile, whoever calls it. Each worker keeps one process of it for as long as it is called
+within the profile's idle time, and each call runs in a child of that process. So calls run side by
+side, and what one leaves in the module's variables is gone when it ends.
+
+Its environment holds no key, no address and no identity of the platform's. What it prints goes to the
+server's log.
+
+The working directory is the tool's own and lasts as long as the sandbox's disks. A function that
+keeps something between calls keeps it in a file there:
+[Keep a file between calls](/guides/write-a-code-tool#keep-a-file-between-calls).
+
+### The save starts the code
+
+A save that makes the tool, or changes its code, packages or connections, starts the code in the
+owner's sandbox and lists its tools before anything is written. Where that fails, nothing is saved and
+the refusal gives the cause: `<display name> did not start: <cause>`. A tool that stands goes on as
+it was.
+
+The save also fixes the version of every package, the ones your packages depend on included. Every
+later start runs on those versions, until a save changes the code, the packages or the connections
+again.
+
+Any other edit starts nothing. A change of the variables, the key or the profile holds from the next
+call, and a rename serves the tools under their new names. No edit ends a connection to the tool.
+
+### Its bounds
+
+| Bound | Set by | Past it |
+| --- | --- | --- |
+| a call's time | the server's [own call timeout](/guides/bring-an-mcp-server#a-servers-own-timeouts-and-schema-depth), else [`TAI_MCP_CALL_TIMEOUT_SECONDS`](/reference/settings#mcpdispatchsettings) | the call fails and what it was running is ended |
+| a result's size | [`TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES`](/reference/settings#sandboxsettings) | the call fails: `the result is <n> bytes; the bound is <max>` |
+| network, CPU, memory, disk, idle time | the [sandbox profile](#sandbox-profiles) | as for every sandbox under it |
+
+A call that dies, for want of memory for one, fails with `<function> ended before it answered`. The next
+call runs as usual.
+
+### What it costs
+
+A code tool has no sandbox of its own: it is one process on each worker that calls it, in a sandbox its
+owner's other servers share, and one child for each call. The process ends at the profile's idle time.
+The first call after that wakes the sandbox and starts the process again. The first start after a save
+fetches the packages the sandbox does not hold yet, and later ones reuse them.
+
+### When it changes owner
+
+The tool moves whole and runs at once, in the new owner's sandbox. The connectors, the variables and the
+profile it names are read with the new owner's right from then on. It runs as no key until the new owner
+sets one of theirs. See [Ownership](/concepts/ownership#who-an-act-runs-as).
+
 ## See also
 
 - [Backends](/concepts/backends) — the sister execution seam for queued work.
 - [Presets](/concepts/presets) — the spine `sandbox_exec` named tools ride on.
+- [Write a code tool](/guides/write-a-code-tool) — serve your own Python functions as tools.
 - [operate/sandbox](/operate/sandbox) — install a provider and wire the engine.
 - [Use the ready-made agents](/guides/use-the-ready-made-agents) — the shipped
   `claude_code` kind, whose sessions run in the sandbox.

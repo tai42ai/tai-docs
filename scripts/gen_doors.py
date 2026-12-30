@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Generate the Doors page (``concepts/doors.mdx``) from the door registry.
 
-Runs ``tai doors export`` in the tai42 e2e environment -- the core and every
-first-party plugin installed -- which reads the registry as the core and every
-installed plugin declare it, without booting a server, database, or Redis, so
-this runs offline in CI. The page is written whole: the fixed prose on doors and
-the identity rule, and one table row per declared door, in the registry's order.
+Runs ``tai doors export`` in the tai42 e2e environment -- the core, every
+first-party plugin and the e2e suite's own fake items installed -- which reads the
+registry as the core and every installed plugin declare it, without booting a
+server, database, or Redis, so this runs offline in CI. The page is written whole:
+the fixed prose on doors and the identity rule, and one table row per door the core
+or a first-party plugin declares, in the registry's order.
 
 Run it where the tai42 workspace resolves (the tai42-skeleton virtualenv)::
 
@@ -32,6 +33,10 @@ PAGE = DOCS_ROOT / "concepts" / "doors.mdx"
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from mdx_escape import mdx_code_cell  # noqa: E402
+
+# The owners of the e2e suite's fake items. The export's environment has them installed, but no
+# reader can install one, so the page leaves their doors out.
+FAKE_ITEM_OWNER_PREFIX = "tai42/e2e-"
 
 DOOR_FIELDS = ("name", "identity", "thread", "may_start", "studio_page", "owner")
 
@@ -194,6 +199,11 @@ def validate_registry(text: str) -> list[dict]:
     return doors
 
 
+def without_fake_items(doors: list[dict]) -> list[dict]:
+    """The doors the core and the plugins a reader can install declare."""
+    return [door for door in doors if not door["owner"].startswith(FAKE_ITEM_OWNER_PREFIX)]
+
+
 def render_table(doors: list[dict]) -> str:
     """One row per door, in the registry's order."""
     rows = [
@@ -230,7 +240,7 @@ def main() -> int:
         staged = Path(tmp) / "doors.json"
         try:
             export_registry(staged)
-            doors = validate_registry(staged.read_text(encoding="utf-8"))
+            doors = without_fake_items(validate_registry(staged.read_text(encoding="utf-8")))
         except GenerationError as exc:
             print(f"gen_doors: FAILED -- {exc}", file=sys.stderr)
             print(f"gen_doors: {PAGE.relative_to(DOCS_ROOT)} left untouched", file=sys.stderr)

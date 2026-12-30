@@ -70,7 +70,7 @@ provides:
             kind: oauth
             # Leave ``endpoints`` and ``issuer`` out to have the engine read them from the MCP
             # server's own metadata at connect time. The OAuth client is the connector's vendor
-            # app, set by an administrator in the marketplace once the item is installed.
+            # app, set by an administrator (tai connectors vendor-app set) once it is installed.
             oauth:
               endpoints:
                 authorize: https://example.invalid/oauth/authorize
@@ -98,10 +98,132 @@ A few rules the model enforces, loud on validation:
 - **`icon` is an `https://` URL.** The catalog serves the brand mark verbatim; there is
   no bundled asset to host, and a non-https URL is refused.
 - **The connector names no client.** Its OAuth client is the connector's vendor app, a
-  setting of the deployment an administrator stores through the marketplace once the
-  item is installed (see [Connect an account](/guides/connect-an-oauth-provider)).
+  setting of the deployment an administrator stores with `tai connectors vendor-app set`
+  once the item is installed (see [Connect an account](/guides/connect-an-oauth-provider)).
 - **A server's deployment-wide credentials are `!ENV` markers.** Declare them in the
   server's block; the install asks for each required one.
+
+### The `connector` block
+
+The block is a [ConnectorDescriptor](/reference/python-sdk/contract-connectors): the
+connector's `id`, the ways to connect it, and the sub-services a connection reaches. An
+unknown key is refused by name. What to decide in it:
+
+- **The ids.** The connector's and each sub-service's `id` start with a lowercase letter
+  and hold lowercase letters, digits and underscores, with no double underscore and none
+  at the end.
+- **Each way's credential kind.** `oauth`, `form`, `none` or `external`; what each holds
+  is in [the connector](/concepts/connectors#the-connector). A connector has at least one
+  way and at most one `oauth` way.
+- **An `oauth` way's scopes.** They stand on the sub-services. A connect asks for the
+  scopes of every sub-service at once, so list only what the tools need. A way that
+  declares its `endpoints` needs scopes on each sub-service, and its service must return
+  a refresh token at the first connect, which is refused without one.
+- **A `form` way's fields.** Each field's `target` is `header` for an `http` server and
+  `env` for a launched one; `name` and `prefix` shape the header or variable it is sent
+  as, and `secret` masks it.
+- **A way only some deployments offer.** `setting` names a setting the item declares; the
+  way is offered while the deployment sets it.
+- **`session_ttl`.** How long a connection lasts without being used, in seconds or as an
+  ISO-8601 duration such as `P30D`. Leave it out to use the deployment's
+  `CONNECTORS_MAX_SESSION_TTL`; see
+  [How long a connection lasts](/concepts/connectors#how-long-a-connection-lasts).
+- **`noun`.** The word for one of the connector's connections and for many, used in the
+  texts a person reads.
+
+### Connection steps
+
+A connector whose plugin ships code can take part as a connection is made and let go of.
+A step is an async function, and each is optional but `exchange`, which an `external` way
+needs:
+
+| Step | Runs | May |
+| --- | --- | --- |
+| `verify` | at a connect or reconnect of a `form` way, once the fields are validated | name the account, or refuse |
+| `exchange` | when the page of an `external` way ends its flow | answer the credential and its account, or refuse |
+| `after_connect` | at every connect and reconnect, before the connection is written | add to the connection's details, or refuse |
+| `revoke` | when the platform lets go of a connection's credential, as at a disconnect | let go of it at the vendor, or answer `skipped` |
+
+A step refuses by raising `StepRefusal` with the text the person reads, and nothing is
+written. A `revoke` that raises is recorded as `failed` and stops nothing; with no
+`revoke` step, an `oauth` grant is revoked at the way's `revoke` endpoint where it
+declares one.
+
+Register the steps at import, in a module the plugin's item loads, once per connector:
+
+```python
+from collections.abc import Mapping
+
+from pydantic import SecretStr
+from tai42_contract.app import tai42_app
+from tai42_contract.connectors import Account, ConnectionSteps, StepRefusal
+
+
+async def verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
+    if not fields["token"].get_secret_value().startswith("acme_"):
+        raise StepRefusal("this is not an Acme token")
+    return Account(identity=fields["account"].get_secret_value())
+
+
+tai42_app.connectors.register_connection_steps("acme", ConnectionSteps(verify=verify))
+```
+
+A descriptor-only plugin has no module, so it registers none. An `external` way needs
+both an `exchange` step and a page its item serves under its own
+[declared routes](/concepts/marketplace#declared-http-routes), so it belongs to a plugin
+with a package, on a `channel` item.
+
+### A connection's own settings
+
+A plugin that ships code can let each connection set
+[values of its own](/concepts/connectors#a-connections-own-settings) for some of the plugin's
+settings. Derive their shape from the plugin's settings class with `own_model_of`, naming the
+fields a connection may set, and register it with the connector's steps:
+
+```python
+from tai42_contract.app import tai42_app
+from tai42_contract.connectors import ConnectionSteps, ResolvedConnection
+from tai42_kit.settings import TaiBaseSettings, own_model_of, own_over, settings_cache
+
+
+class AcmeSettings(TaiBaseSettings):
+    reply_window_hours: int = 24
+    http_timeout_seconds: float = 30
+
+
+@settings_cache
+def acme_settings() -> AcmeSettings:
+    return AcmeSettings()
+
+
+class AcmeConnectionOwn(own_model_of(AcmeSettings, fields=("reply_window_hours",))):
+    """What an Acme connection sets for itself."""
+
+
+def connection_settings(connection: ResolvedConnection) -> AcmeSettings:
+    return own_over(acme_settings(), AcmeConnectionOwn.model_validate(connection.settings))
+
+
+tai42_app.connectors.register_connection_steps(
+    "acme", ConnectionSteps(connection_settings=AcmeConnectionOwn)
+)
+```
+
+- **The shape.** Each field keeps its type, constraints and description, and is optional. The
+  platform validates a write against it and refuses an unknown name. The Studio draws the
+  connection's form from it.
+- **The read.** `own_over` lays what the connection sets over the deployment's values. Read
+  these fields only through such a function, so the connection's value wins everywhere.
+- **A rule the shape cannot hold**, such as one between the connection's value and the
+  deployment's: give `ConnectionSteps` a `check_connection_settings` too. It takes the
+  validated settings at each write and refuses by raising `ValueError` with the text the
+  person reads.
+
+A connector takes one registration, so its steps and its settings go in the same
+`ConnectionSteps`. With no module, a descriptor-only plugin's connections have no settings of
+their own.
+
+### The operator notes
 
 Then write the operator notes in `docs/index.mdx` — the vendor app the administrator
 registers with the provider, which scopes it needs, and the redirect URI to allow.
@@ -137,9 +259,12 @@ the descriptor with no code on the box:
 tai marketplace install acme/example-server
 ```
 
-The install writes the item's MCP entry and its connector into the manifest. Each
-user then connects their own account by one of the connector's ways, and every request
-to the server carries the calling user's connection. See [Installing a descriptor-only
+The install writes the item's connector into the manifest, and the server mounts each of
+the connector's sub-services from it. An item that declares an `mcp` block gets an
+`mcp` entry. Each user then connects their own account by one of the connector's ways, and
+every request to the server carries the calling user's connection. Its tools are served as
+`<connector>__<tool>`, or `<connector>_<sub_service>__<tool>` where it has several
+sub-services (see [The tools a connection mounts](/concepts/connectors#the-tools-a-connection-mounts)). See [Installing a descriptor-only
 plugin](/concepts/marketplace#installing-a-descriptor-only-plugin) for what the server
 does with it.
 

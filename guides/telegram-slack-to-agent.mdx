@@ -9,31 +9,115 @@ agent turn and the answer comes back in the same chat. The bridge is identical t
 the [WhatsApp guide](/guides/whatsapp-to-agent) — only the channel plugin, its env
 group, and the webhook wiring differ.
 
+Each bot is a [connection](/concepts/connectors#channels): you connect it once, and a route
+names the connection it answers from.
+
 Every route still runs its turn **as** a least-privilege `runs_as` key — mint and
 bind one exactly as in [WhatsApp to an agent](/guides/whatsapp-to-agent#prerequisite-mint-and-bind-a-least-privilege-execution-key)
 before creating the route.
 
 ## Pick a channel and wire it
 
-The channel package and its env group, the webhook wiring, and the `our_identity`
-format live on the plugin page:
+The channel plugin's settings describe the deployment, never a bot. Each plugin page lists
+them:
 
 <CardGroup cols={2}>
   <Card title="channel-telegram" icon="telegram" href="/plugins/tai42/channel-telegram">
-    Its settings, webhook registration and `our_identity`.
+    Its settings, media and rich messages.
   </Card>
   <Card title="channel-slack" icon="slack" href="/plugins/tai42/channel-slack">
-    Its settings, Events API wiring and `our_identity`.
+    Its settings, files and form questions.
   </Card>
 </CardGroup>
 
-Once the channel is configured, create the route binding the bot to the agent:
+### Connect a Telegram bot
+
+<Steps>
+  <Step title="Set the deployment's settings">
+    Set `CHANNEL_TELEGRAM_WEBHOOK_SECRET`, 1–256 characters of `A-Z a-z 0-9 _ -`: the server
+    does not boot without it. Set `TAI_PUBLIC_BASE_URL`, the public HTTPS address a bot's
+    webhook is built from, and a Redis, `CHANNEL_TELEGRAM_REDIS_URL` or the shared
+    `TAI_DEFAULT_REDIS_URL`, which every message needs.
+  </Step>
+  <Step title="Connect the bot">
+    Connect **telegram** on the Studio's Connectors screen. **Enter the values yourself** takes
+    the token [@BotFather](https://t.me/BotFather) gives a bot. From the CLI, the token is read
+    from stdin:
+
+    ```bash
+    tai connections connect telegram --way paste --field-file bot_token=-
+    ```
+
+    **Create a bot here** makes a new bot in Telegram. It is offered where an administrator set
+    `CHANNEL_TELEGRAM_MANAGER_BOT_TOKEN`, the token of the deployment's manager bot.
+  </Step>
+</Steps>
+
+The connect sets the bot's webhook, so there is nothing to wire by hand. After a change of the
+public address or of the webhook secret, reconnect each bot.
+
+### Connect a Slack bot
+
+The Slack app is the deployment's: an administrator sets it up once, in the app's settings at
+Slack.
+
+<Steps>
+  <Step title="Set the signing secret">
+    Copy the app's signing secret into `CHANNEL_SLACK_SIGNING_SECRET` and start the server, so
+    that Slack's check of the addresses below succeeds.
+  </Step>
+  <Step title="Give the bot token its scopes">
+    Under **OAuth & Permissions**, add:
+
+    | Scope | Needed for |
+    | --- | --- |
+    | `chat:write` | sending every message |
+    | `users:read` | a person's time zone in a form |
+    | `files:read` | receiving the files people share |
+    | `channels:history`, `groups:history`, `im:history`, `mpim:history` | reading public channels, private channels, direct messages and group direct messages: add the ones the bot is to hear |
+  </Step>
+  <Step title="Subscribe to events">
+    Under **Event Subscriptions**, set the Request URL to
+    `{public base URL}/api/channels/slack/inbound`. Subscribe to the bot events
+    `message.channels`, `message.groups`, `message.im` and `message.mpim` that match the history
+    scopes, and to `tokens_revoked`.
+  </Step>
+  <Step title="Turn on interactivity">
+    Under **Interactivity & Shortcuts**, set the second Request URL to
+    `{public base URL}/api/channels/slack/interactive`. Buttons and forms need it.
+  </Step>
+  <Step title="Install the app and connect its bot">
+    Install the app to the workspace and copy its **Bot User OAuth Token**. Connect **Slack
+    bot** with it on the Studio's Connectors screen, or from the CLI:
+
+    ```bash
+    tai connections connect slack_bot --way paste --field-file bot_token=-
+    ```
+
+    Then invite the bot to every channel it is to read or post in.
+  </Step>
+</Steps>
+
+A workspace connects once on a deployment.
+
+### Create the route
+
+Find the connection's id with `tai connections list`, then create the route binding the bot to
+the agent:
 
 ```bash
 tai conversations create <route-name> \
   --door channel:<telegram|slack> --target-name chat --runs-as chat-bot \
-  --identity <our_identity>
+  --connection <connection id>
 ```
+
+The connection is one of the route owner's own or a shared one, and the server writes the
+route's `our_identity` from it. See
+[the route's connection](/reference/conversation-bridge#routes-crud-and-cli) for every rule.
+
+A session's agent can also ask its owner for a bot, with the connector `telegram` or
+`slack_bot`, and the route is written as the bot is connected: see
+[Let a session ask for the number](/guides/whatsapp-to-agent#let-a-session-ask-for-the-number).
 
 ## Test it and add more
 
@@ -43,8 +127,8 @@ Message the bot and watch the agent reply in the same chat. Read a record with
 [control mode and operator
 messages](/concepts/client-conversations#control-mode-and-operator-messages).
 
-More bots or workspaces are more rows — one route per `(channel, our_identity)`
-pair.
+More bots or workspaces are more connections, each with its own route. One bot answers
+through one route.
 
 ## See also
 

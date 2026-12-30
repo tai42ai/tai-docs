@@ -6,7 +6,8 @@ Runnable inside the tai42-skeleton virtualenv::
     cd tai42/core/skeleton && uv run pytest ../../../tai-docs/scripts/test_gen_doors.py
 
 Guarantees: the page carries one table row per exported door in the registry's
-order, each field in its column; an empty, malformed or incomplete registry is a
+order, each field in its column, and none for a door of the e2e suite's fake
+items; an empty, malformed or incomplete registry is a
 loud failure; a failed export leaves the page untouched.
 """
 
@@ -51,6 +52,26 @@ def test_page_has_one_row_per_door_in_registry_order() -> None:
         "| `api:tools` | `caller` | `one-shot` | `tool-run`, `model-call` | `tools` | `core.module` |",
         "| `schedule` | `record` | `session` | — | — | `tai42/scheduling` |",
     ]
+
+
+def test_page_leaves_out_the_doors_of_the_e2e_suites_fake_items(tmp_path, monkeypatch) -> None:
+    page = tmp_path / "doors.mdx"
+    monkeypatch.setattr(gen_doors, "PAGE", page)
+    monkeypatch.setattr(gen_doors, "DOCS_ROOT", tmp_path)
+    doors = [
+        _door("api:tools"),
+        _door("plugin:tai42/e2e-fake:public", owner="tai42/e2e-fake"),
+        _door("schedule", owner="tai42/scheduling"),
+    ]
+    monkeypatch.setattr(
+        gen_doors, "export_registry", lambda dest: dest.write_text(json.dumps({"doors": doors}), encoding="utf-8")
+    )
+
+    assert gen_doors.main() == 0
+    written = page.read_text(encoding="utf-8")
+    assert "tai42/e2e-fake" not in written
+    assert "| `api:tools` |" in written
+    assert "| `schedule` |" in written
 
 
 @pytest.mark.parametrize(

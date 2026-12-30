@@ -8,6 +8,11 @@ Mount an existing external MCP server so its tools appear in your running server
 
 The runtime mounts other MCP servers and re-presents their tools as its own. You declare each server in the manifest's `mcp` section; the runtime probes it at startup and binds its tools alongside your local ones.
 
+These are the deployment's own servers, and an administrator writes them: everyone uses a server under the one credential its entry holds. For a server each person connects to with their own account, no entry is needed:
+
+- [Add an MCP server by its URL](/marketplace/install#add-an-mcp-server-by-its-url) makes a [custom connector](/concepts/connectors#a-custom-connector), which any member allowed to may do.
+- An installed [connector](/concepts/connectors#the-tools-a-connection-mounts) has its servers mounted beside the manifest's own.
+
 ## Declare a server in the manifest
 
 Each `mcp` entry names one server. Set exactly one transport per entry — the runtime infers the transport from whichever field you set, such as `url` for a remote server or `command` for a stdio server the runtime launches. The entry's fields are in the [manifest contract](/reference/python-sdk/contract-manifest).
@@ -48,7 +53,41 @@ of its own console scripts as its `command`: the install builds the package into
 environment and refuses, with a `409`, a `command` the package does not declare or that
 another installed server package already exposes.
 
-Use `include` / `exclude` on an entry to expose only a subset of the mounted server's tools.
+### The names its tools get
+
+A tool is served as `<title>__<tool>`: the entry's title, two underscores, and the server's own name for it, lower-cased with `-` as `_`. The tool `events-list` of the entry `example-http` is `example_http__events_list`. A tool whose served name is longer than 64 characters, or is taken by another tool, is skipped and the rest of the server's tools bind.
+
+Use `include` / `exclude` on an entry to expose only a subset of the mounted server's tools, by their served names.
+
+### A server's own timeouts and schema depth
+
+An entry may set its own value for three of the installation's settings. A value it leaves out is the installation's.
+
+```yaml manifest.yml
+mcp:
+  - title: example-http
+    call_timeout_seconds: 600
+    probe_timeout_seconds: 60
+    schema_max_depth: 80
+    config:
+      url: https://mcp.example.com/mcp
+```
+
+| Key | What it bounds | The installation's value |
+| --- | --- | --- |
+| `call_timeout_seconds` | Seconds one call to a tool of this server may take before it fails. | [`TAI_MCP_CALL_TIMEOUT_SECONDS`](/reference/settings#mcpdispatchsettings) |
+| `probe_timeout_seconds` | Seconds this server's start (connect and list its tools) may take before it is stopped and the server is marked unavailable; a call's own connect has a second limit, below. | [`TAI_MCP_MCP_PROBE_TIMEOUT`](/reference/settings#coresettings) |
+| `schema_max_depth` | Deepest nesting accepted in the input or output schema of this server's tools; a tool with a deeper schema is skipped. | [`TAI_MCP_SCHEMA_MAX_DEPTH`](/reference/settings#mcpdispatchsettings) |
+
+The start timeout bounds the start that lists the tools. A call that connects afresh is cut by the installation's [`MCP_CLIENT_CONNECT_TIMEOUT_SECONDS`](/reference/settings#mcpclientsettings), 30 seconds by default. A server that takes longer to connect, as the 60 seconds above allow, needs that raised too, or its tools are listed and calls to them fail. A [command server in a sandbox](/concepts/sandbox#command-servers) is excepted.
+
+`tai mcp settings` sets the three on a server by its title and hot-reloads it, with no edit of the entry's JSON. It writes all three at once: a value you do not give is unset, and the installation's applies.
+
+```bash
+tai mcp settings example-http --call-timeout-seconds 600
+```
+
+The command takes the title of a [connector's server](/concepts/connectors#the-tools-a-connection-mounts) too, which has no entry in the manifest.
 
 ## Inspect and reload
 
@@ -60,13 +99,21 @@ Use `include` / `exclude` on an entry to expose only a subset of the mounted ser
     tai mcp status
     ```
 
-    `bound` maps each attached server's title to the tool names it serves, `failed` lists the servers that were skipped, each with the reason, and `health` reports each server's most recent tool-dispatch outcome, keyed by title. The [HTTP API reference](/reference/api/index) has the payload's schema, under `GET /api/mcp-status`.
+    Each part is keyed by the server's title, `failed` aside, which is a list:
+
+    - `bound` — the served names of each attached server's tools.
+    - `failed` — the servers that were skipped, each with the reason.
+    - `skipped` — the tools of an attached server that were not bound, each with the reason.
+    - `health` — each server's most recent tool-dispatch outcome.
+    - `custom_connectors` — for a server a custom connector mounts, the connector's display name and its owner's.
+
+    A connector's servers are listed too, to those who may use the connector. The [HTTP API reference](/reference/api/index) has the payload's schema, under `GET /api/mcp-status`.
 
     ```json
     {
       "bound": {
-        "example-http": ["events_get", "events_list"],
-        "example-stdio": ["status_check"]
+        "example-http": ["example_http__events_get", "example_http__events_list"],
+        "example-stdio": ["example_stdio__status_check"]
       },
       "failed": [
         {
@@ -77,6 +124,11 @@ Use `include` / `exclude` on an entry to expose only a subset of the mounted ser
           "http_status": 401
         }
       ],
+      "skipped": {
+        "example-stdio": [
+          { "name": "example_stdio__status_export", "reason": "unusable_schema" }
+        ]
+      },
       "health": {
         "example-http": {
           "last_success": "2026-01-04T09:12:03.481221+00:00",
@@ -94,13 +146,14 @@ Use `include` / `exclude` on an entry to expose only a subset of the mounted ser
           "last_success": "2026-01-04T08:55:10.204118+00:00",
           "last_error": {
             "type": "ClientDisconnectedError",
-            "message": "Client disconnected and was removed from the cache. Retry the operation to create a new client. (Original error: Server session was closed unexpectedly)",
+            "message": "Client disconnected and was removed from the cache. The next use creates a new client. (Original error: Server session was closed unexpectedly)",
             "at": "2026-01-04T09:14:22.017090+00:00"
           },
           "consecutive_failures": 3,
           "failing_since": "2026-01-04T09:13:47.902551+00:00"
         }
-      }
+      },
+      "custom_connectors": {}
     }
     ```
 
@@ -113,7 +166,7 @@ Use `include` / `exclude` on an entry to expose only a subset of the mounted ser
     tai mcp tools example-http
     ```
 
-    The command reads `GET /api/mcp-status/{title}/advertised-tools`, a read-tier route: the answering worker answers from the listing it bound the server from, and never starts the server or connects to it. Each row says whether the selection picks the tool and whether the live binding carries it, and a picked tool that is not bound says why. A name the entry's `include` (or else `exclude`) list carries that the server no longer advertises follows as a `not advertised` row (`unadvertised` in the JSON).
+    The command reads `GET /api/mcp-status/{title}/advertised-tools`, a read-tier route: the answering worker answers from the listing it bound the server from, and never starts the server or connects to it. Each row says whether the selection picks the tool and whether the live binding carries it, and a picked tool that is not bound says why. A name the entry's `include` (or else `exclude`) list carries that the server no longer advertises follows as a `not advertised` row (`unadvertised` in the JSON). The JSON also carries the server's [own timeouts and schema depth](#a-servers-own-timeouts-and-schema-depth).
 
     With no listing held, the read refuses with the reason, for example `503` with `code` `mcp-server-starting` while the server's start is in progress. An unknown title is a `404`.
   </Step>
@@ -161,13 +214,21 @@ A mounted tool takes the arguments its input schema declares, and it keeps the o
 
 The call sends the arguments the caller supplied, as validated, and nothing else. An omitted argument stays off the wire, so the server fills it; a value the caller passes reaches the server even when it equals the schema default. The mounted tool advertises each optional property with its authored type: a property that does not admit `null` gains no `null` member, and an explicit `null` for it is refused, while a property whose type admits `null` passes an explicit `null` through to the server. An authored default the property's own type refuses (a server that advertises `null` as the default of a string) is not advertised and is never filled in. The same holds for a call through a [preset](/concepts/presets): an omitted argument stays off the wire, and the preset fills in only a default its own `input_schema` states.
 
-Under a trace, each call records one tool span named `mcp-call:<tool>`, where `<tool>` is the server's own tool name. The span's input is the arguments as sent, with every [secret value](/concepts/secret-values) shown by its mark, never revealed; the server receives the revealed values. The span's output is the tool's output, or, when the server returns an error, the span is marked as an error with the error text. A call made outside a trace records no span.
+Under a trace, each call records one tool span named `mcp-call:<tool>`, where `<tool>` is the server's own tool name. The span's input is the arguments as sent, with every [secret value](/concepts/secret-values) shown by its mark, never revealed, and every argument the server's own schema marks a secret, with `"format": "password"` or `"writeOnly": true`, shown as `[secret]`; the server receives the real values. The span's output is the tool's output, or, when the server returns an error, the span is marked as an error with the error text. A call made outside a trace records no span.
 
 ## When a mounted server's tools fail
 
-A tool call against a mounted server whose connection has dropped gets one automatic reconnect attempt. If the reconnect succeeds the call runs on the fresh session. If the server is still unavailable, the call returns a structured error whose `code` is `upstream_mcp_unavailable`, with a message that names the entry by its configured title. The raw disconnect detail never reaches that message — it is logged at the dispatch seam, not surfaced to the caller. A dispatch that fails for another reason — a transport error, a timeout, or an output-schema mismatch — returns a structured error whose `code` is `mcp_dispatch_failed`, naming the tool and the server rather than a generic `500`; the raw detail is logged and recorded on that server's `health` entry. The structured error also carries an `error_kind`, such as `unavailable` for `upstream_mcp_unavailable`.
+A tool call that loses its connection to the server is sent again once, on a fresh connection, only where it is known that the server did not run it:
 
-A mounted entry that carries a connection's reference but whose `url` is not the server its provider defines for that sub-service is refused before any credential is sent: the call fails with a message that names the entry and both repairs. Reconnecting the account (or, for a provider without sign-in, saving the connection's services again) rewrites the entry the connector wrote for that connection. Any other entry that carries the reference is not the connector's own, so a reconnect leaves it as it is and it keeps being refused until the reference is removed from it.
+- the connection was gone before the call went out;
+- the server refused the call because it no longer holds the session, as after a restart;
+- no connection to the server could be opened, and the call has time left to connect.
+
+A call that went out and lost its answer may have been run, so it is not sent again: a payment or a message could be made twice. Check at the service whether it took effect before you repeat it.
+
+A call that is not sent again, or that loses its connection the second time too, returns a structured error whose `code` is `upstream_mcp_unavailable`, with a message that names the entry by its configured title. The raw disconnect detail never reaches that message — it is logged at the dispatch seam, not surfaced to the caller. A dispatch that fails for another reason — a transport error, a call that outlasts the server's [call timeout](#a-servers-own-timeouts-and-schema-depth), or an output-schema mismatch — returns a structured error whose `code` is `mcp_dispatch_failed`, naming the tool and the server rather than a generic `500`; the raw detail is logged and recorded on that server's `health` entry. The structured error also carries an `error_kind`, such as `unavailable` for `upstream_mcp_unavailable`.
+
+A mounted entry that carries a connector's reference but whose `url` is not the server the connector declares for that sub-service is refused before any credential is sent: the call fails with a message that names the entry. Remove the reference from the entry, and it is called as any other server, with no credential of the connector.
 
 ## See also
 

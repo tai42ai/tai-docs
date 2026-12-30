@@ -1,6 +1,6 @@
 ---
 title: "Sessions"
-description: "A person's live run of an agent template: its record, its doors, its limits, its network reach, its environment reach, its disk class and the kinds that run it."
+description: "A person's live run of an agent template: its record, its doors, its sandbox profile, its limits, its network reach, its environment reach and the kinds that run it."
 icon: "terminal"
 ---
 
@@ -19,8 +19,10 @@ and the session is theirs, built with their own home and connections.
 
 A version names the installed [kind](#what-a-kind-is) that runs it, and says what the
 sessions built from it are given: the instructions, the [environment](#the-environment-reach),
-the [skills](#a-templates-skills), the platform tools the engine may call. A template that
-names no tools takes the deployment's default. Its fields are those of
+the [skills](#a-templates-skills), the platform tools the engine may call, the
+[sandbox profile](#a-templates-sandbox-profile) they run under. A template that
+names no tools takes the deployment's default. A version may also set how long its ended
+sessions are [kept](#how-long-an-ended-session-is-kept). Its fields are those of
 the `POST /api/agents/{name}/versions` body, in the [HTTP API reference](/reference/api/index).
 
 A session is built from the version pinned at its open. Its owner may move it to another
@@ -41,6 +43,26 @@ template names each skill one of two ways:
   available to every template and puts it into no session.
 
 `tai agents skills` lists the installed skills.
+
+### A template's sandbox profile
+
+`sandbox_profile` names the [sandbox profile](/concepts/sandbox#sandbox-profiles) whose
+network, CPU, memory, disk class and idle time the template's sessions run with. A template
+that names none runs under the deployment's profile, `default`.
+
+The profile is one the template's owner may use, whoever opens the session. A save naming
+another is refused, `400 sandbox_profile <name> is not yours or does not exist`. An open or a
+fork reads the profile again, and is refused where the owner may no longer use it:
+
+| Refusal | Meaning |
+| --- | --- |
+| `404 sandbox profile <name> is not yours or does not exist` | the profile is not shared with the template's owner |
+| `404 sandbox profile <name> does not exist (deleted)` | the profile was deleted |
+| `409 sandbox profile <name> is disabled` | an administrator disabled the profile |
+
+A session takes the profile's values when it is opened or forked and keeps them until it
+closes. An edit of the profile reaches the sessions opened or forked after it, and a session
+moved to another version of its template keeps the values it has.
 
 ## The doors of a session
 
@@ -69,8 +91,17 @@ A turn ends when the kind says the model's answer is complete. Work a turn start
 background — a background command, a subagent run in the background — reports into the
 session's log with its result whether or not anyone is attached, and the engine stays up
 while work is open. Without open work, the engine stays up between turns only where
-`keep_running` asks for it; an idle session sleeps — its compute stopped, its disks kept
-— and the next input wakes it.
+`keep_running` asks for it; a session idle for longer than its
+[sandbox profile](#a-templates-sandbox-profile)'s idle time sleeps — its compute stopped, its
+disks kept — and the next input wakes it.
+
+### How long an ended session is kept
+
+A session that was closed or has expired is kept for a while, then removed. Its template
+version says how long with `retention_seconds`, a whole number of seconds above `0`, longer or
+shorter than the deployment's `TAI_SESSIONS_RETENTION_SECONDS`; a version that sets none takes
+the deployment's. The version is the one the session is on when it ends, and the time of the
+removal is set then; closing a session that has expired sets it again, from the close.
 
 ### Asks inside a session
 
@@ -94,11 +125,15 @@ refused. The ones that say what a person may reach are below.
 ### The network reach
 
 A person's network reach (`TAI_SESSIONS_NETWORK_REACH`) is `open` or `tools-only`. Under `open`,
-a session runs at the
-tier its template asks for, under the deployment's ceiling. Under `tools-only`, it runs at
+a session runs at the tier its [sandbox profile](#a-templates-sandbox-profile) names, or at the
+deployment's ceiling where the profile names none. Under `tools-only`, it runs at
 `none`: it reaches the deployment's engine hosts, its own way hosts and the platform's
-tools through the tool bridge, and nothing else; a template asking another tier is
-refused at the open. See [the sandbox's network reach](/concepts/sandbox#network-reach).
+tools through the tool bridge, and nothing else.
+
+A profile naming a tier the person's reach does not allow is refused at the open,
+`400 your network reach is platform tools only; agent <name> asks for network <tier>`, and one
+above the ceiling, `400 network <tier> is above the deployment ceiling <ceiling>`. See
+[the sandbox's network reach](/concepts/sandbox#network-reach).
 
 ### The environment reach
 
@@ -124,21 +159,8 @@ the field `environment`. A rollback to a version they would refuse is refused th
 A stored version they would refuse is refused with the same text when a person opens a
 session of it, forks a session of it, or moves a session to it. The open, the fork and the
 move read the acting person's reach and the deployment's images as they are then. A shared
-template opens for a person whose reach allows its environment, as a template's tier opens
-under the opener's network reach.
-
-### The disk class
-
-A person's disk class (`TAI_SESSIONS_DISK_CLASS`) is the name of a class the installed sandbox
-provider gives the
-saved disks — the workspace and the home — of the sessions the person opens from then on;
-unset, the provider's own default. The platform never reads the name: the provider does,
-at the session's first create, and a name the provider's storage does not know fails that
-create with the provider's reason. A session keeps the class it was opened with; a later
-override reaches the sessions the person opens after it. A provider that offers no disk
-classes refuses the open of a session for a person with one:
-`create_refused: this provider runs one disk class; a disk class is not a facet it can honour`.
-See [the disks](/operate/sandbox#disks-and-the-disk-marker) for which providers offer one.
+template opens for a person whose reach allows its environment, as its profile's network is
+read under the opener's network reach.
 
 ## What a kind is
 

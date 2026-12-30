@@ -27,8 +27,10 @@ From the command line it is [`tai model call`](/reference/cli/model); the walk i
 
 ### What a call takes
 
-A call carries the input the model reads, and may name its instructions, its tools, an answer
-schema, a provider and its settings, a step bound, and a [thread](#the-thread) to continue. The
+A call carries the input the model reads, and may name its instructions, its tools, the tools
+that [end its turn](#stop-after-a-tool), an answer schema, a provider and its settings, a step
+bound, and a [thread](#the-thread) to continue. It may also set its own value for
+[some of the deployment's settings](#a-calls-own-settings). The
 fields are the body of `POST /api/model-call` in the
 [HTTP API reference](/reference/api/index); the command's options are
 [`tai model call`](/reference/cli/model)'s.
@@ -39,7 +41,20 @@ field is checked before anything is written or run, so the route and the tool re
 The model's reach is `tools` intersected with what the caller may call, computed once at the
 call's start; every tool call the model then makes runs under the caller's identity, checked
 again at the call. A step is one model request and the tool calls it asks for; the call ends
-when the model answers with no tool call, at its step bound, on an error, or on a pause.
+when the model answers with no tool call, after a [stop tool](#stop-after-a-tool), at its step
+bound, on an error, or on a pause.
+
+### Stop after a tool
+
+`stop_after_tools` names tools or presets of the call, as the model calls them, after which the
+turn ends: such a tool has already given the person everything, so the model is asked nothing more.
+The turn ends where every tool call of a step is to a stop tool and every one succeeded. Where
+one failed, or the step also called another tool, the model reads the results and goes on.
+
+The answer of such a run is `null`, and the tool's result stays in the thread, where the next call
+reads it. A stop tool that [pauses](#a-pause) the run ends the turn when its answer comes. A name
+that is no tool or preset of the call is refused, and so is the list beside a `response_format`:
+a turn that ends on a tool has no answer to shape.
 
 ### A structured answer
 
@@ -49,7 +64,9 @@ request:
 - **the provider's native grammar**, where the model declares native structured output, the
   platform binds its provider natively, and the schema fits that provider's grammar, except on
   OpenAI's and xAI's chat-completions API in a call that has tools: there the native form would
-  make every tool strict, its optional arguments required;
+  make every tool strict, its optional arguments required; and except on a Gemini model whose
+  name gives a series below 3 (`gemini-2.5-flash`) in a call that has tools: Google takes the
+  two together only from Gemini 3 on;
 - else **a forced tool call** over the schema, where the model allows forced tool choice;
 - else the call is refused before any request, with the reason.
 
@@ -68,8 +85,9 @@ after it that makes a name no other variant has.
 
 Every answer that ends the loop is checked against the schema as its author wrote it. A
 structured answer that does not parse or does not validate, and a final answer with none, goes
-back to the model with the reason and is asked again, up to `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES` re-prompts over the whole call;
-past them the call fails with the `422` [below](#the-answer). A failed attempt never reaches the
+back to the model with the reason and is asked again, up to the call's
+`structured_output_retries`, else `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES`, re-prompts over the whole
+call; past them the call fails with the `422` [below](#the-answer). A failed attempt never reaches the
 call's messages or its stream. An answer its length cut that still fits the schema is not asked
 again: the call fails at once.
 
@@ -114,7 +132,8 @@ refusal, the call's `502`.
 ### The answer
 
 The route answers `200 {run_id, answer, usage}`: `answer` is the model's final text, or the
-validated structured object where `response_format` was given; `usage` is
+validated structured object where `response_format` was given, or `null` where the turn ended on a
+[stop tool](#stop-after-a-tool); `usage` is
 `{input_tokens, output_tokens, cost_usd}`, its `cost_usd` always `null`: the call reports no
 cost. The tool returns `answer` alone. Each call is one row
 of the runs index, kind `model-call`, with the tools the model called, their results and the
@@ -122,7 +141,7 @@ figures.
 
 Arguments the call does not take are a `400` that names every one refused.
 
-A call that ends with neither an answer nor a pause is refused, never handed back as a value to
+A call that ends with no answer, no stop tool and no pause is refused, never handed back as a value to
 inspect. Each such end is a typed refusal with its status and its text, declared in
 `tai42_skeleton/operations/model_call/errors.py`. An answer its length cut while it called a
 tool, with or without a text, is one of them: a `422` whose code on [the stream](#the-stream) is
@@ -139,6 +158,9 @@ frame `event: <name>` and `data: <json>`: the text and the reasoning as they are
 tool call and its result, and the figures. One frame ends the stream: `result`, the JSON form's
 object, or `error {code, message}`, its code the one the refusal declares. A refusal of the input
 is its HTTP status, before any frame.
+
+A turn that ended on a [stop tool](#stop-after-a-tool) sends no `message.final`: the tool's
+`tool.result` is followed by the figures and a `result` whose `answer` is `null`.
 
 With a `response_format`, a model step reaches the stream whole when it ends, and the structured
 answer's own tool call is never a frame. A client that leaves the stream before its last frame
@@ -172,7 +194,9 @@ worker; a call with no `thread` remembers nothing and leaves nothing.
 - **Where it lives.** In the checkpoint store of `checkpoint_provider`, else the deployment's
   (`LLM_PROVIDER_CHECKPOINT`); the same name on another provider is another thread.
 - **Its life.** It is kept `LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES` after its last
-  write; a call that names a thread past its retention starts it again, empty.
+  write, or the shorter `thread_retention` the call sets
+  ([a thread's own retention](/operate/checkpoints#a-threads-own-retention)); a call that names a
+  thread past its retention starts it again, empty.
 
 ### A pause
 
@@ -247,10 +271,13 @@ and drops what lies between.
 The newest human message is never discarded: when the budget cannot hold the call's own
 `instructions` plus the current turn (the newest human message and what follows it), the run raises
 a typed `TrimmingBudgetTooSmallError` naming the budget rather than answering from the instructions
-alone. Raise the budget with `TRIMMING_MIDDLEWARE_MAX_TOKENS`.
+alone. Raise the trimming's `max_tokens`: `TRIMMING_MIDDLEWARE_MAX_TOKENS`, or the call's own.
 
 Any system message found in a thread's stored history is stripped before the model sees it, so
 the prompt holds only the call's own `instructions`, which count against the trimming budget.
+
+A call may set its own strategy and its own values for it in `context_overflow`
+([a call's own settings](#a-calls-own-settings)).
 
 ### System-prompt caching
 
@@ -262,13 +289,31 @@ none.
 
 A call overrides the default with `system_content_kwargs`: leave it unset to take the default,
 pass `{}` for no mark, or pass a mark of your own. `user_content_kwargs` merges onto the input's
-text block; on a thread only the newest input's mark is sent, so per-call marking stays within a
-provider's per-request breakpoint cap.
+text block; on a thread only the newest marked message keeps its mark, also where the newest
+input has none, whichever key it is under (`cache_control` or `prompt_cache_breakpoint`) and on
+every provider, so per-call marking stays within a provider's per-request breakpoint cap.
+
+### A call's own settings
+
+A call may set its own value for the deployment's settings below. A value it sets wins; a value it
+leaves out is the deployment's.
+
+| Field | What it sets | The deployment's value |
+|---|---|---|
+| `context_overflow` | How a long conversation is shortened: `methods`, and the values of `trimming`, `summarization` and `context_editing` | [ContextOverflowSettings](/reference/settings#contextoverflowsettings), [TrimmingMiddlewareSettings](/reference/settings#trimmingmiddlewaresettings), [SummarizationMiddlewareSettings](/reference/settings#summarizationmiddlewaresettings), [ContextEditingSettings](/reference/settings#contexteditingsettings) |
+| `structured_output_retries` | How many times a structured answer that does not match is asked for again | `LLM_LOOP_STRUCTURED_OUTPUT_RETRIES` |
+| `thread_retention` | How long the thread is kept: `waiting_minutes` after its last write, `finished_minutes` after the run's end where the call names no `thread` | `LLM_PROVIDER_CHECKPOINT_RETENTION_WAITING_MINUTES`, `LLM_PROVIDER_CHECKPOINT_RETENTION_FINISHED_MINUTES` |
+
+`thread_retention` alone has a ceiling: it may shorten the deployment's values, never lengthen
+them, and an unset `finished_minutes` is never longer than the call's own waiting. A value over
+it is a `400` naming both, and so is a combination the settings themselves refuse, such as
+`trimming` beside another method. A pause keeps the call's own values, and the resumed run goes
+on with them.
 
 ### Settings
 
-The call's own settings are [ModelCallSettings](/reference/settings#modelcallsettings), the loop's
-are [LLMLoopSettings](/reference/settings#llmloopsettings), and the Redis of the pause index and of
+The settings of the model call itself are
+[ModelCallSettings](/reference/settings#modelcallsettings), the loop's are [LLMLoopSettings](/reference/settings#llmloopsettings), and the Redis of the pause index and of
 the hold on a thread is [ModelCallRedisSettings](/reference/settings#modelcallredissettings). With
 no Redis a run cannot pause, and a thread on a deployment with more than one worker is refused.
 A thread's store and its life are the `LLM_PROVIDER_CHECKPOINT*` settings of
@@ -279,7 +324,8 @@ A thread's store and its life are the `LLM_PROVIDER_CHECKPOINT*` settings of
 A long-running engine runs inside a [session](/concepts/sessions): a person's live run of an
 agent template, with a sandbox, a workspace and turns. An **agent** is a versioned
 [template](/concepts/sessions#the-agent-template) of what a session is made of: its
-instructions, skills, tools, environment and network tier. A person opens a session from a
+instructions, skills, tools, environment and
+[sandbox profile](/concepts/sandbox#sandbox-profiles). A person opens a session from a
 template, and the session runs on the **agent kind** the template's `kind` field names.
 
 ### Agent kinds

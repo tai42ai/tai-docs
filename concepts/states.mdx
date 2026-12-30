@@ -68,7 +68,10 @@ subject resolves to:
   [Doors](#doors)).
 - `schema` is any valid, object-rooted JSON Schema (draft 2020-12). It may be a bare
   `{"type": "object"}` when the state's fields come from attached templates: a template
-  attached at `path: []` merges its properties into that root.
+  attached at `path: []` merges its properties into that root. It may also name a
+  [stored text](/concepts/storage-and-resources#templates-are-stored-resources),
+  `{"id": "<stored id>"}`, which renders in the right of the state's owner wherever the schema is
+  composed, whoever asks.
 - `retention_days` is optional: a positive integer, or unset to keep records
   forever.
 - A state `name` matches `^[a-z0-9][a-z0-9_-]*$` — no colon, because the write
@@ -80,10 +83,39 @@ and `regimes` (the absolute write-regime rules composed over the attachments). A
 that supplies a non-null value for either on a write is refused — neither can be
 forged across the wire.
 
+### Whose a state is
+
+A state belongs to the principal who declares it and is private until its owner shares it, as
+every [team thing](/concepts/ownership#private-until-shared) is. The ownership covers the
+declaration and everything under the state's name: its attachments and every subject's record.
+
+| Act | Who |
+|---|---|
+| read the declaration, the attachments, the migration history, the statistics and the [holders](#a-states-holders) | the owner and whoever the state is shared with |
+| read and write the records of every subject, and run [template jq](#template-jq) on them | the owner and whoever the state is shared with |
+| re-declare, attach, change an attachment's declarations, detach, delete, share | the owner |
+
+```bash
+tai states share status --with <principal id>
+tai states unshare status
+```
+
+- **Out of reach** is a `404` in the same words as a state that does not exist: `state status is
+  not yours or does not exist`. A declare under a name another principal's state holds is refused
+  so too.
+- **Disabled**, a state refuses every use of its records, its owner's included (`409`,
+  `state status is disabled`). Its owner still reads the declaration, and the records stay.
+- **A binding** uses its states in the right of whoever owns the preset, hook, schedule or route
+  that carries it, not of whoever starts the run. Once the state is unshared from that owner, the
+  next run is refused with the `404` above.
+
+Whoever reads a state reads each attachment with its template's name, owner and description, and
+the names and parameters of its programs. The programs' text is never in the answer.
+
 ### Re-declaring
 
-Once records exist, a re-declare is accepted only when its new effective schema is
-**compatible** with the stored one and every stored record fits it:
+Only the state's owner re-declares it. Once records exist, a re-declare is accepted only when its
+new effective schema is **compatible** with the stored one and every stored record fits it:
 
 - **Accepted**: an added optional field, an added choice value, a loosened limit or
   type, a reworded `title` or `description`.
@@ -119,7 +151,8 @@ current one while records exist, send a migration beside it: see
 ## Templates and attachments
 
 A **state template** is a reusable schema fragment, with the programs and the rules that give
-the records under it their meaning. It is a document the platform owns:
+the records under it their meaning. It is one document, with an
+[owner](#whose-a-template-is) of its own:
 
 ```json
 {
@@ -141,8 +174,11 @@ A template installs with `PUT /api/state-templates/{name}`, whose body is
 call by name; it joins the [jq library](/concepts/jq-library#a-state-templates-jq-file), is
 checked with it before anything is written, and is deleted with the template.
 `GET /api/state-templates/{name}` answers the same shape, `{"document": …, "jq": …}`, with `jq`
-`null` when the template has no jq file. A plugin writes a template through the states facet,
-`tai42_app.states.put_template(doc, replace=…, jq=…)` and `delete_template(name)`, which run the
+`null` when the template has no jq file. The template's owner reads the jq file as they typed it;
+everyone else reads the rendered copy the library runs.
+
+A plugin writes a template through the states facet,
+`tai42_app.states.put_template(doc, replace=…, jq=…)` and `delete_template(name)`. They run the
 same checks as the doors: `jq=None` stores no file, and a replace without one removes the file the
 template had.
 
@@ -163,6 +199,25 @@ in the [HTTP API reference](/reference/api/index).
 
 A shipped default template (a seed) is validated exactly like an upload; a seed that does not
 validate stops the boot, naming it.
+
+### Whose a template is
+
+A template belongs to the principal who installs it and is private until its owner shares it
+(`tai state-templates share <name> --with <principal id>`, `tai state-templates unshare <name>`).
+Whoever it is shared with reads it and attaches it on their own states; only its owner replaces,
+deletes or shares it. A shipped default template is the deployment's, shared with everyone.
+
+A template can be attached on states its owner does not own. The owner is told of those states by
+a count, never by name:
+
+- **A replace** changes the schema of every attached state. When states of others refuse it, it is
+  a `409` and nothing changes: `state template utilities cannot be replaced: 2 state(s) of others
+  refuse it`. A state of the owner's own that refuses is named, with its reason.
+- **A delete** is refused (`409`) while the template is attached anywhere: `state template
+  utilities is attached on your state(s) status and on 2 state(s) of others — detach yours; their
+  owners detach theirs`.
+- **The list**, `GET /api/state-templates`, counts the caller's own attached states and those of
+  others in `attached_to_own` and `attached_to_others`.
 
 ### Rendered templates
 
@@ -212,10 +267,14 @@ While the template is attached, each of its `input` programs is also a function 
 A body may also be a stored text, `{"id": "<stored id>"}`. A save renders and compiles every body —
 `declarations.check`, each `template_jq.<name>.jq`, each `reconcile.orphans|close|input.check` —
 and refuses a template whose body does not render or compile. A `template_jq` program is rendered
-that once, as the user who saves the template, and the text it renders to is what runs for every
-user. `declarations.check` and the `reconcile` bodies render again each time they run. A write of a
-stored text a body reads compiles no template: a program takes the new text up at the template's
-next save, the other bodies at their next run. A library def a program calls can
+that once, and the text it renders to is what runs for every user. `declarations.check`, the
+`reconcile` bodies and a `schema` given by a stored `id` render again at each use. Every render is
+in the right of the template's owner, whoever uses the state: a sharee needs no access to the
+stored texts a template reads. The programs call the defs of the jq library in the owner's view
+too.
+
+A write of a stored text a body reads compiles no template: a program takes the new text up at the
+template's next save, the other bodies at their next run. A library def a program calls can
 go missing later; the program then fails at its next run, naming the def. A delete of a stored
 text a body reads is refused while the template holds it. See [Templates are stored
 resources](/concepts/storage-and-resources#templates-are-stored-resources) for the refusal's
@@ -264,9 +323,9 @@ unit. The atomicity is automatic; nothing configures it.
 
 ### Attaching
 
-**Attaching** a template places its fragment at a path in a state's document. The template is
-named in the URL segment (`PUT …/attachments/{template}`), never in the body; the body carries
-only the keys of the `AttachBody` schema, and any other is refused. `options` carries
+**Attaching** a template places its fragment at a path in a state's document. The state's owner
+attaches, with a template of their own or one shared with them. The template is named in the URL
+segment (`PUT …/attachments/{template}`), never in the body; the body carries only the keys of the `AttachBody` schema, and any other is refused. `options` carries
 per-operation directives for the [reconcilers](#attach-reconciliation) and is never stored; for
 `migration`, see [Changing a state's shape](#changing-a-states-shape). For example:
 
@@ -281,8 +340,35 @@ the colliding path. Attaching a template that would make a
 [function another attachment makes](/concepts/jq-library#the-functions-of-an-attached-template) is a
 `409` too. The root (`path: []`) overlaps every other path, so a template attached there
 leaves no room for a second one on that state. A path of the template's own name keeps templates
-apart: the Studio's attach form starts at it, and a binding that puts a template on a state
-attaches it there. A jq that reads the data by path reads it under that name.
+apart: the Studio's attach form offers it and the root, and starts at it, and a binding that puts
+a template on a state attaches it there. A jq that reads the data by path reads it under that name.
+
+**Parameters** are stored as the attach gives them. A parameter it leaves out is not stored: the
+template's default applies at each read, so a default a template replace changes reaches every
+attachment that left it out. A parameter with no default must be given. A replace that drops a
+parameter an attachment gives a value for is refused.
+
+**Checking an attach** asks for its verdict without the write. It takes the attach's own body:
+
+```bash
+POST /api/states/{name}/attachments/{template}/check
+tai states check-attach status utilities --data '{"path": ["extras"]}'
+```
+
+An attach that would be admitted answers `{"state": "status", "template": "utilities",
+"admitted": true}`; any other gets the attach's own refusal, with its status, code and message.
+The check judges the path, the parameters, the declarations, the composed schema, the attach
+validators and whether a `migration` program compiles. While the state holds records, a schema
+that narrows is refused as the attach refuses it, unless the body carries a `migration`. Whether
+each stored record fits, and what a migration makes of it, is judged by the attach alone.
+
+**A stored schema that does not read** — a state's or a template's `schema` given by a stored `id`
+whose text cannot be rendered, or does not render to a JSON object — is a `422` naming the state or
+the template and the file, at every door that composes it:
+
+```text
+template 'utilities' schema: its stored id 'schemas/items.json' did not render to valid JSON: …
+```
 
 A fragment's local `$ref`s keep the fragment's meaning once it is placed: a pointer
 reference (`#` or `#/…`) is rebased to the attach path, so `#/$defs/t` in a fragment
@@ -445,8 +531,9 @@ The detach preview door (`GET /api/states/{name}/attachments/{template}/referees
 `tai states attachment-referees` on the CLI) runs the same gather and changes nothing. It
 answers `{"action": "detach", "holders": [...]}`, one entry per holder, so a UI can link each one to the
 place that fixes it. The preview and the refusal show the caller's view: the holders under a
-tag the caller's role cannot read come back as one count per kind and tag (see [Holders a
-role cannot read](/concepts/presets#holders-a-role-cannot-read)).
+tag the caller's role cannot read, and the records of others the caller may not read, come back
+as one count per kind and tag (see [Holders a role cannot
+read](/concepts/presets#holders-a-role-cannot-read)).
 
 Beside the referees, a consumer that keeps rows keyed on a tool name registers a **rename
 cascade** with `register_rename_cascade` and a **delete cascade** with
@@ -455,6 +542,49 @@ cascade is called once for each tool a preset rename moves or a preset delete re
 preset and each extension branch tool bound off it — after every veto has passed: the rename
 cascade re-keys the rows onto the new name before the old name is torn down, the delete
 cascade removes them before the record is removed.
+
+### A state's holders
+
+A state is held by every record that names it, in one of two ways:
+
+- its [binding](#a-bindings-subject-and-scope) names the state: a preset's active version, a
+  conversation target's config, a hook, a schedule, or a record of a plugin that binds states, such
+  as a [Babelfish](/babelfish#binding-a-node-to-a-state) flow node;
+- it is a preset, a hook or a schedule over one of the [builtin state tools](#the-builtin-tools)
+  with the state's name fixed in its arguments.
+
+`GET /api/states/{name}/consumers` (`tai states consumers <name>`) lists them, one entry per
+holder with its kind, its name and a `summary`, such as `preset 'digest' binds state 'status'` or
+`hook 'nightly' runs 'state_read' with state 'status'`. The holders the caller may not read come
+back as [one count per kind](/concepts/presets#holders-a-role-cannot-read).
+
+Deleting a state is refused (`409`) while anything holds it, with the same list. A hook that
+targets the state's subject kind names no state, so it holds none.
+
+### A template the state's owner cannot use
+
+A state uses its attached templates in the right of its own owner. The owner loses that use when a
+template is unshared from them or disabled, or when it is deleted with its owner's
+[account](/concepts/ownership#an-accounts-end). The attachment stays on the state, and each act
+that uses the template is refused, whoever asks:
+
+| The template | The refusal |
+|---|---|
+| is not shared with the state's owner | `404`, `state template utilities is not yours or does not exist` |
+| is disabled | `409`, `state template utilities is disabled` |
+| is deleted | `404`, `state template utilities does not exist (deleted)` |
+
+- **Refused**: a record's write, erase and fold, a run of [template jq](#template-jq), the two
+  [record checks](#checking-records) at the doors, a change of the attachment's declarations, the
+  retry of a [pending save](#pending-saves), and the save of a binding that attaches the template or
+  calls a program of it.
+- **Not refused**: reading the state, its records and their audit trail, discarding a pending save,
+  re-declaring, attaching or detaching another template, sharing and deleting the state, and
+  detaching this one.
+
+A deleted template has no fragment left to compose, so the next change of the state's schema loses
+the fields it placed. While records exist that is a narrowing, and it needs a
+[migration](#changing-a-states-shape).
 
 ### Regimes
 
@@ -719,14 +849,17 @@ one write service that the HTTP door and the
 [backup restore](/operate/backup-and-restore#restoring-stored-definitions) both run: it compiles
 the binding's jq slots and resolves each state's named template jqs in one
 `resolve_template_jq_batch` call. A door also **attaches** every named template not yet on the
-state, at the path `[<template>]`, before the definition is stored. A refusal stores nothing, and a
-template the save attached is taken off again, unless a record already holds a value at its path.
+state, at the path `[<template>]`, before the definition is stored. The writer must be able to use
+every state the binding names, and must own a state the save attaches a template on. A refusal
+stores nothing, and a template the save attached is taken off again, unless a record already holds
+a value at its path.
 
 At a door, the refusal maps by its exact error type:
 
 | Refusal | Status |
 | --- | --- |
-| The binding names an undeclared state, a template that does not exist, or an unknown template jq | `404` |
+| The binding names a state or a template that does not exist or is out of reach, or an unknown template jq | `404` |
+| A state or a template the binding uses is disabled | `409` |
 | A named template's attach path is already occupied, or the template would make a [function another attachment makes](/concepts/jq-library#the-functions-of-an-attached-template) | `409` |
 | A jq slot that does not compile, or binding content the store refuses | `400` |
 | The states store is unbound or fails | `500` — a store failure is never reported as a bad binding |
@@ -1202,7 +1335,8 @@ state literally named `templates` stays reachable at `GET /api/states/templates`
 `GET /api/state-templates` lists templates.
 
 The routes, their bodies and their answers are in the
-[HTTP API reference](/reference/api/index). A record route names its subject in four path
+[HTTP API reference](/reference/api/index), the share and unshare of a state and of a template and
+the check of an attach among them. A record route names its subject in four path
 segments, `/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}`. On its
 `template-jq/{program}` the method selects the purpose: a `GET` evaluates an `input` program and a
 `POST` applies an `update` one, and either on the other's program refuses loudly.
@@ -1216,7 +1350,8 @@ The errors the store raises, each with the status it maps to, are declared in
 
 Two command groups mirror the HTTP surface: [`tai states`](/reference/cli/states) manages
 declarations, attachments, subjects, records, and the audit trail, and
-[`tai state-templates`](/reference/cli/state-templates) manages template documents.
+[`tai state-templates`](/reference/cli/state-templates) manages template documents. Each has a
+`share` and an `unshare`.
 
 ## Enabling the store
 

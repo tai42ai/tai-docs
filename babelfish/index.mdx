@@ -297,6 +297,12 @@ node calls declares its own; the parent's never crosses the call.
 {"config": {"entry_points": ["fetch"], "checkpoint_retention": {"waiting_minutes": 10, "finished_minutes": 5}}}
 ```
 
+`config.checkpoint_durability` (`sync`, `async` or `exit`) sets when this flow's runs write
+their checkpoints. A set value wins over the installation's `FLOW_CHECKPOINT_DURABILITY`;
+unset, the installation's applies (see
+[Checkpoint retention and durability](#checkpoint-retention-and-durability)). A child flow a
+node calls declares its own; the parent's never crosses the call.
+
 With `config.entry_points` declared, the run starts at those nodes alone, so every other
 node must be reached some other way: an edge, a conditional's branch path, a
 holder's ask exit (`on_ask`), an iterate body, or an On Error that names it as its Recovery.
@@ -310,8 +316,9 @@ A node's `inputs` say what it reads and waits for, not when it runs. So a node t
 inputs while nothing leads to it is refused, with or without entry points: draw the line into it.
 A node whose `min_input_count` is `0` waits for nothing and is not refused.
 
-In the editor the declaration is the Start node's "Checkpoint retention (this flow)" group
-(the Sub-Flow Start form carries the same group for a sub-flow). Empty inputs keep the
+In the editor both declarations are on the Start node's form (the Sub-Flow Start form carries
+the same for a sub-flow). "Checkpoint durability (this flow)" is a select; `platform` keeps the
+platform's value. "Checkpoint retention (this flow)" is a group; empty inputs keep the
 platform's values; the form itself refuses a finished run longer than the waiting run, and the
 save gate's banner carries the engine's refusal of a value above the platform's.
 
@@ -357,12 +364,17 @@ who started the flow and who waits:
 
 A run keeps a copy of the flow it was started with, written into its checkpoint at its
 start. Every read and every continuation of the run (an answer, a `flow_step`, an abort's
-kill) uses that copy, so editing, re-saving or deleting the flow never changes a run already
+kill) uses that copy, so editing or re-saving the flow never changes a run already
 started. A `flow_step` continuation may still hand the flow as `flow_graph` (inline or a
 stored flow's id); one that differs from the run's copy is refused as a conflict
 (`RunGraphMismatchError`, naming the stored flow that changed since the run started). A run
 whose checkpoint holds no copy, because it never reached its first step, can be neither
 continued nor read (`RunGraphMissingError`).
+
+A waiting run goes on only while the flow stands under the name the run was started by. After
+the flow is deleted or renamed, the run's next answer ends it as failed before any step runs,
+with `preset <name> does not exist (deleted)`, and no On Error runs. Until that answer the run
+waits, and it can be read and aborted like any other. A run that has ended is read as before.
 
 These tools read a run by its `session_id` (and an optional `checkpoint_provider`), from any
 worker:
@@ -385,6 +397,8 @@ worker:
   `Session '<id>' has no result yet: its run is <state>, not ended.`. The read records no
   `flow:result` step. The result reads as the run returned it: its `$current_user` is the
   account the run acted as, whoever reads it and whatever became of that account or its key.
+  Its jq calls the functions of the [jq library](#template-functions) that the flow's owner, as
+  of the run's last start or resume, can use at the time of the read.
 
 A tool that returns a park signal without declaring `tai42/pauses` fails its node: a node
 failure of source `app` the node's On Error sees, with `.upstream_outputs.error_type`
@@ -435,8 +449,9 @@ Without it the parent keeps reading its mint-time snapshot — a silent stale re
 A subflow reads only the states **its own** bindings
 [declare](#declaring-the-states-a-node-reads), fresh at its own start: a state the parent
 declares never covers a read the subflow does not declare. A save also checks every saved
-flow the flow calls by name: a function that flow calls and nothing defines, or a state it
-refreshes and does not bind, is a warning on the node that leads to it, naming that flow.
+flow the flow calls by name: a function that flow calls and nothing defines, or a state one of
+its nodes is set to refresh and neither attaches nor reads, is a warning on the node that leads
+to it, naming that flow.
 For all such flows you may not open there is one warning, which names none.
 </Warning>
 
@@ -885,6 +900,15 @@ page, before the flow is imported, or the engine rejects a flow that calls its f
 bindings are not attached here: open the new flow and import the file there to attach them."
 See [Template functions](#template-functions).
 
+## Stop after a tool of a Model card
+
+A **Model Tool** card carries a checkbox, **Stop after this tool**. Ticked, the Model card's turn
+ends once that tool has answered, for a tool that has already given the person everything: the
+model adds nothing, and the card's output is `null`. If the tool fails, or the model called an
+unticked tool beside it, the model goes on. The rule is the model call's own
+([Stop after a tool](/concepts/agents#stop-after-a-tool)): a card with a ticked tool and a
+**Structured output** schema is refused when it runs.
+
 ## Structured output of a Model card
 
 A Model card can be constrained to return a validated object instead of free text.
@@ -897,8 +921,9 @@ validated object.
 
 An answer that does not match the schema is sent back to the model to try again, up to
 [`LLM_LOOP_STRUCTURED_OUTPUT_RETRIES`](/reference/settings#llmloopsettings) times
-in one call. Past that the card fails with `the model produced no output matching
-response_format after <n> attempts`, a failure [handled like any node's](#handling-a-nodes-error).
+in one call, or the `structured_output_retries` the card's call sets for itself. Past
+that the card fails with `the model produced no output matching response_format after <n> attempts`,
+a failure [handled like any node's](#handling-a-nodes-error).
 
 A finished run mirrors that declared shape onto the **actual** result: the value reads
 against the schema rather than as a raw tree, and the mirror never hides data that
@@ -1153,8 +1178,9 @@ route's or branch's On Error receives them, nor the flow-level On Error where a 
 inside the graph (below), no loop collects them as an item's failure, and no step goes on from
 them. A run past its graph step bound is one, a
 [loop's failure it cannot contain](#when-a-loops-failure-reaches-the-flows-on-error) is
-another, and so is a question to the caller that the platform refuses because the door the run
-started from has no way back for it. A loop inside another loop is the one exception: the
+another, so is a question to the caller that the platform refuses because the door the run
+started from has no way back for it, and so is a refused save of the run's own state writes
+(below). A loop inside another loop is the one exception: the
 enclosing loop records the inner loop's failure it cannot contain as its own iteration's
 failure. The flow-level On Error then runs as the failed run's last step and recovers nothing;
 when its own handler asks the caller and is refused, that is the handler's fault, recorded in `.upstream_outputs.additional.handler_error` as every fault of it is.
@@ -1168,6 +1194,16 @@ refused question is recorded in `handler_error`.
 
 A run [cut for time](#handling-a-nodes-error) reaches the flow-level On Error alone too:
 the cut ends the whole run and not one node.
+
+A run saves its state writes when it ends and when it pauses. The platform refuses the save when
+a state it writes was deleted since, and the run fails with the platform's text,
+`state <name> does not exist (deleted)`. The flow-level On Error runs, its
+[Reply](#the-participant-reply-on-a-failed-run) included.
+
+A save made inside a node, before the model call or the flow it calls pauses, is that node's
+failure when it is refused, and reaches the node's On Error. Even when the node recovers, the run
+fails at its next write or at its end. A called flow that shares its caller's save and writes
+nothing more ends as it would, and the caller's run fails.
 
 **Whether it is retried — the error kind.** A tool that opts into the platform's retries is
 retried on the error kinds the platform treats as retryable. A transport error carries a
@@ -1720,15 +1756,23 @@ condition, return expression and On Error, and its binding's updates. The bindin
 `subject_expr` and `scope_expr` are evaluated as the run starts and get no `$states`; a
 save refuses a read of it there.
 
+A node can take its reads from another node: **`reads_as`** holds that node's id, and the node's
+jq is handed the states the named node's binding declares, or none when the named node has no
+binding. The editor sets it when it saves a card as several nodes. The body step of a
+[Map](#looping-over-a-list), and the hidden conditional and the loops of a
+[Router](#routing-on-a-verdict), name the card's main node, so what the card declares covers all
+of its jq. Only reads are shared: a node refreshes and updates the states of its own binding
+alone.
+
 A node that reads a state its binding does not declare stops the first time it runs, with an
 error naming the state. No save checks for such a read. `$states` read as a whole holds the
 declared states alone.
 
-A `refresh_states` naming a state the flow does not bind stays a **warning**
-(`state_refresh_unbound`). When the node runs, a `refresh_states` list naming a state the
-node neither attaches nor reads is a loud drift error: *"node 'n' refresh_states names state(s)
-['x'], which the node neither attaches nor reads; it attaches or reads […]."* A state the
-node's `scope_expr` left out of the run is skipped.
+A `refresh_states` list naming a state the node's own binding neither attaches nor reads is a
+**warning** (`state_refresh_unbound`) when the flow is checked. A node with no binding refreshes
+nothing and is not warned about. When the node runs, such a list is a loud drift error: *"node
+'n' refresh_states names state(s) ['x'], which the node neither attaches nor reads; it attaches or
+reads […]."* A state the node's `scope_expr` left out of the run is skipped.
 
 The run's start checks the bindings before any state is read. It refuses the run, naming the
 flow, when:
@@ -1759,14 +1803,14 @@ its tools or in a saved model call's presets, is not judged.
 A flow's save refuses a call of a function that nothing defines, with a `jq_undefined_call`
 error ([What a save checks](/babelfish/jq-editor#what-a-save-checks)). It is fixed by attaching
 the template to its state, uploading the library file, or changing the call. The function must
-exist, whether or not the flow binds its state; a node that calls the function of a state its
-binding does not declare it reads stops when it runs.
+be one the [flow's owner can use](#template-functions), whether or not the flow binds its state; a
+node that calls the function of a state its binding does not declare it reads stops when it runs.
 
-Binding is refused at the bind door for a state, attached or read, that is **not
-declared** (*"state 'x' is not declared"*), for a `subject_expr` that is present but empty
-(omit it to bind the run's context instead), and for any jq of the binding that does not
-compile. The bind door also refuses a save or a delete that leaves a declared read with no
-binding attaching its state (see [Binding a node to a state](#binding-a-node-to-a-state)).
+Binding is refused at the bind door for a state, attached or read, that does not exist or that
+the person saving may not use (*"state x is not yours or does not exist"*), for a `subject_expr`
+that is present but empty (omit it to bind the run's context instead), and for any jq of the
+binding that does not compile. The bind door also refuses a save or a delete that leaves a
+declared read with no binding attaching its state (see [Binding a node to a state](#binding-a-node-to-a-state)).
 
 ### Cross-flow state writers
 
@@ -1837,7 +1881,7 @@ The node's own control decides:
 
 | Node setting | Effect |
 | --- | --- |
-| *unset* | Inherit the flow's default. |
+| *unset* | Inherit the flow's default: re-read those of its states the node attaches or reads. |
 | *off* | Never refresh — an explicit per-node off-switch that **beats** a flow default. |
 | *on* (or a named subset) | Re-read every state the node attaches or reads, or just the named ones. |
 
@@ -1847,6 +1891,9 @@ setting on each card. A node that sets its own value always wins — including t
 explicit off, which is why the control is three-state: "off" and "not configured"
 are different answers once a flow default exists. With no flow default and no node
 setting, a node reads the mint-time snapshot.
+
+A node that inherits a default listing some states re-reads the listed ones it attaches or reads
+and passes over the others. One that binds none of them re-reads nothing.
 
 The default is scoped to the flow that declares it. A subflow dispatched as a tool
 compiles from its own graph and resolves against its own config, so a parent's
@@ -1873,13 +1920,14 @@ states as its subset options — never the parent's.
   the arguments the tool actually received on the first drive.
 - **Stateless bypass.** On an unbound run — a raw-graph surface, or a flow imported to an
   environment where it is unbound — the re-read is a silent no-op, the same shape as the
-  binding's writes. But naming, in the subset, a state this node neither attaches nor reads is a
-  loud binding error naming the states it does, whenever bindings do load.
+  binding's writes, and so it is on a node with no binding. But a node's own subset naming a state
+  its binding neither attaches nor reads is a loud binding error naming the states it does,
+  whenever bindings do load.
 
 In the Studio the control sits on the node's State/Settings surface beside the wait
-knobs, and a refresh lands in the run's [state-change trace](#flow-states) as a
-"refreshed" marker carrying no new writes. The marker holds the document the node read when
-the run's trace does not record it yet (a write from outside this run), and no document when it
+knobs and offers the states the node attaches or reads. A refresh lands in the run's
+[state-change trace](#flow-states) as a "refreshed" marker carrying no new writes. The
+marker holds the document the node read when the run's trace does not record it yet (a write from outside this run), and no document when it
 does — a node of this run, a subflow of this run or an earlier drive of this run wrote it; the
 node's records reference that record.
 
@@ -1918,7 +1966,7 @@ A **state template** gives a state a *declared structure* — a reusable schema 
 per-path writer regimes, a declarations section, a set of **template jq** programs, and a
 trace switch — written in **template-relative** names that attaching translates to concrete
 paths once. The template is a platform document (`kind: "state-template"`) the platform
-[state store](/concepts/states#templates-and-attachments) owns; declaring it, attaching it on
+[state store](/concepts/states#templates-and-attachments) keeps; declaring it, attaching it on
 a state, its [template jq](/concepts/states#template-jq), and the effective schema an
 attachment composes into are all platform operations. A template is data and the runtime is
 generic: nothing in a template is a use-case feature — it is a mechanism any state can reuse.
@@ -1952,6 +2000,22 @@ itself, with paths from the record's root.
   program without `status` on `"outcome"`. Its adapter builds every other declared key and
   leaves `status` out — a run whose adapter writes it is refused. An [`after_reply` call](#run-after-the-reply) takes the
   same flag on its node.
+
+A **loop** (an Iterate, or a [Map](#looping-over-a-list)) applies its updates once, at its end,
+and not per item: `.` is the loop's output, the list with one entry per iteration, and `$input`
+holds the outputs of the nodes before the loop, by node name. A loop its run condition skipped
+applies none.
+
+Two kinds of node have no output and take no update:
+
+- a node that calls its tool [after the reply](#run-after-the-reply);
+- a condition: a Conditional, or a [Router](#routing-on-a-verdict) with no kinds and no turn-level
+  fields that does not loop.
+
+An update on one is refused when the binding is saved, when a version of the flow turns the node
+into one while its stored binding updates a state, and, for a flow restored in that state, at the
+run's start: `node <id> is a condition; it has no output to update a state from`, or
+`node <id> calls its tool after the reply; it has no output to update a state from`.
 
 A template the binding names that is not on the state yet is attached when the binding is
 saved, under its own name: its data sits at `<template>` in the record, so a node's jq reads a
@@ -2054,9 +2118,16 @@ attachment's declarations and parameters. A program may call a sibling of the sa
 
 A template function may call a def of the [jq library](/concepts/jq-library) by name.
 
+A flow's jq calls the template functions and library defs that the **flow's owner** can use: those
+of the states, templates and library files they own and of those shared with them. Who runs the
+flow changes nothing, and a flow it calls uses its own owner's. In a run of a graph that is no
+saved flow, the owner is the stored template's when the graph was given by one, and otherwise the
+account the run acts as. A run reads what the owner can use when it starts, and again each time it
+resumes.
+
 A change to the template functions or to the library does not check the saved flows again. A node
-that calls a function since renamed or taken off fails the next time it runs, with jq's own
-message, for example
+that calls a function since renamed or taken off, or one the flow's owner can no longer use, fails
+the next time it runs, with jq's own message, for example
 `tjq_account__tally__total/1 is not defined`, and its [On Error](#handling-a-nodes-error)
 handles it like any failure. Until the call is changed or the function is back, the flow's next
 save is refused, and so is taking the flow back to an earlier version that calls it. A template
@@ -2131,7 +2202,8 @@ The engine learns what the expressions read before a flow's first step: one job 
 process's [compute pool](/operate/deploy#cpu-bound-jobs-and-the-compute-pool) reads the names
 of the fields in all the flow's jq, following the functions it calls, and compiles nothing. The
 server keeps the names, never data, so a later run of the flow reads none again. The job runs
-again after a restart, and after the jq library or a template changes. When it fails, the run
+again after a restart, and after a change to the jq library or a template, or to
+[what the flow's owner can use](#template-functions) of them. When it fails, the run
 fails at its start, naming the flow.
 
 | Variable | Default | Effect |
@@ -2217,7 +2289,7 @@ same bound counted from then.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `FLOW_CHECKPOINT_DURABILITY` | unset | LangGraph's durability mode for every graph invoke: `sync`, `async` or `exit`. Unset leaves LangGraph's default (`async`). |
+| `FLOW_CHECKPOINT_DURABILITY` | unset | LangGraph's durability mode for every graph invoke where checkpointing is on: `sync`, `async` or `exit`. Unset leaves LangGraph's default (`async`). A flow may set its own (`config.checkpoint_durability`). |
 
 `sync` writes a step's checkpoint before the next step runs; `async` writes it while the
 next step runs. `exit` writes only when the graph stops — at a pause (a tool that declares it

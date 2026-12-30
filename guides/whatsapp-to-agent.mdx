@@ -7,7 +7,10 @@ icon: "whatsapp"
 Bridge a WhatsApp number to an agent so a client's message runs an agent turn and
 the answer comes back on WhatsApp. The number is reached through **Twilio** or the
 **Meta Cloud API**. The bridge is the same for both — only the channel plugin, its
-env group, and the webhook wiring differ.
+env group, the webhook wiring, and what you enter to connect the number differ.
+
+Each number is a [connection](/concepts/connectors#channels): you connect it once, and a
+route names the connection it answers from.
 
 See [client conversations](/concepts/client-conversations) for the model this guide
 configures.
@@ -30,11 +33,10 @@ not the client who texted. Scope that key to exactly what the agent needs and no
     ```
   </Step>
   <Step title="Bind it when you create the route">
-    The route's `--runs-as` binds that identity. You may bind your own
-    identity when you are an api key, or a key you own; an admin may bind any key (a
-    pass-role check). An account identity is refused with a `400`, because a route
-    runs as an api key. The
-    key must be evaluable by a background execution — a stored policy condition that
+    The route's `--runs-as` binds that identity. It must name a key of the route's
+    owner, for an admin too: a route you create runs as a key you own. Any other key is
+    refused with a `400`, and so is an account identity, because a route runs as an api
+    key. The key must be evaluable by a background execution — a stored policy condition that
     needs a request token is rejected at bind. The key is read **live**
     at every turn, so [revoking it](/concepts/client-conversations#how-a-route-is-authorized)
     takes no step on the route.
@@ -50,34 +52,106 @@ grants [do not limit every tool](/concepts/client-conversations#how-a-route-is-a
 
 ## Pick a provider and wire it
 
-Both providers use the same bridge and the same execution-key binding above. What
-differs lives on the plugin page:
+Both providers use the same bridge and the same execution-key binding above. The channel
+plugin's settings describe the deployment, never a number. Each plugin page lists them:
 
 <CardGroup cols={2}>
   <Card title="channel-twilio" icon="whatsapp" href="/plugins/tai42/channel-twilio">
-    WhatsApp through Twilio: its settings, webhooks and `our_identity`.
+    WhatsApp through Twilio: its settings, webhooks and message details.
   </Card>
   <Card title="channel-whatsapp" icon="whatsapp" href="/plugins/tai42/channel-whatsapp">
-    WhatsApp through the Meta Cloud API: its settings, webhook, `our_identity` and
+    WhatsApp through the Meta Cloud API: its settings, forms, templates and
     rich messages.
   </Card>
 </CardGroup>
 
-Once the channel is configured, create the route binding the texted number to the
-agent, with `--door channel:<provider>` naming the provider and `--identity` its `our_identity`
-(exact formats on the plugin pages):
+Both need `TAI_PUBLIC_BASE_URL`, the deployment's public HTTPS address: a number cannot
+connect through Meta without it, and a send through Twilio is refused without it.
+
+### Set up the provider
+
+**Through the Meta Cloud API**, an administrator sets up the deployment's Meta app once:
+
+1. Set `CHANNEL_WHATSAPP_APP_ID` and `CHANNEL_WHATSAPP_APP_SECRET` to the app's id and secret,
+   and `CHANNEL_WHATSAPP_VERIFY_TOKEN` to a secret you choose.
+2. In Meta's App Dashboard, set the webhook's Callback URL to
+   `{public base URL}/api/channels/whatsapp/inbound` and its verify token to the value of
+   `CHANNEL_WHATSAPP_VERIFY_TOKEN`.
+3. Subscribe the app to the webhook fields `messages` and `account_update`.
+4. To let people connect by signing up with Meta, create a sign-up configuration in the app and
+   put its id in `CHANNEL_WHATSAPP_SIGNUP_CONFIG_ID`. Add the deployment's public host to the
+   app's **Allowed domains** and **Valid OAuth redirect URIs**.
+
+**Through Twilio**, set each number's inbound message webhook (HTTP POST) in the Twilio console
+to `{public base URL}/api/channels/twilio/inbound`. There is no status webhook to set: each
+message names its own.
+
+### Connect the number
+
+Connect it on the Studio's Connectors screen, or from the CLI:
+
+<CodeGroup>
+```bash Meta Cloud API
+tai connections connect whatsapp --way paste \
+  --field phone_number_id=<phone number id> --field waba_id=<messaging account id> \
+  --field-file access_token=token.txt --field-file pin=pin.txt
+```
+
+```bash Twilio
+tai connections connect twilio --way paste \
+  --field account_sid=<account SID> --field-file auth_token=token.txt \
+  --field from_number=whatsapp:+15550001111
+```
+</CodeGroup>
+
+- **Through Meta**, the connector offers two ways. `paste`, **Enter the values yourself**,
+  takes the values above. `signup`, **Sign up with Meta**, takes the PIN and opens a page
+  where you sign in and pick the number.
+- **The PIN** is the number's six-digit two-step verification PIN at Meta. A number without one
+  takes the six digits you give.
+- **Through Twilio**, the number is the WhatsApp sender with its `whatsapp:` prefix. Twilio is
+  not asked at the connect, so a wrong SID or token shows at the first send or at the
+  deployment's next check of the connection.
+
+A number connects once on a deployment. One still in use in the WhatsApp Business app does not
+connect through Meta: take it out of the app first.
+
+### Create the route
+
+Find the connection's id with `tai connections list`, then create the route that binds the
+number to the agent. `--door` names the channel, `channel:whatsapp` for the Meta Cloud API or
+`channel:twilio` for Twilio:
 
 ```bash
 tai conversations create chat-line \
-  --door channel:<provider> --target-name chat --runs-as chat-bot \
-  --identity <our_identity>
+  --door channel:whatsapp --target-name chat --runs-as chat-bot \
+  --connection <connection id>
 ```
+
+The connection is one of the route owner's own or a shared one. The server writes the route's
+`our_identity` from it, so `--identity` is refused on these channels. See
+[the route's connection](/reference/conversation-bridge#routes-crud-and-cli) for every rule.
 
 The agent reads the message text and answers the sender from its session.
 
+### Let a session ask for the number
+
+A [session](/concepts/sessions)'s agent can ask its owner for a number with the
+`connection_request` tool, naming the connector `whatsapp` or `twilio`. The owner opens the
+question's link and connects a number, or reconnects one of theirs.
+
+That act also writes the route, so there is no route to create by hand:
+
+- A number with no route gets one, owned by that person, whose target is the session. With
+  access control on, it runs as a new key of theirs that carries their own grants.
+- A number whose route is theirs and has another target moves to the session once they
+  confirm it. The route keeps its name and its key.
+- A number that another person's route answers for is not taken: that route stays as it is, the
+  connect ends in an error, and the question stays open. The connection itself is kept.
+
 ## Test it and add more numbers
 
-Send a WhatsApp message to the configured number and watch the agent's reply come
+Send a WhatsApp message to the connected number and watch the agent's reply come
 back from that same number. Read one answer record by id:
 
 ```bash
@@ -88,11 +162,10 @@ To take a thread off the agent and answer it yourself — or let the agent hand 
 conversation to a human — see [control mode and operator
 messages](/concepts/client-conversations#control-mode-and-operator-messages).
 
-**Multi-number** is just more rows: create another route with the same `--door`
-and a different `--identity` (a second Twilio sender, or a second `phone_number_id`
-under one Cloud credential). Each identity resolves to its own route and agent, and
-each reply leaves from the number that was texted. A `(channel, identity)` pair may
-be claimed by only one route.
+**Multi-number** is one more connection and one more route each: connect the second
+number, then create a route with its `--connection`. Each number has its own route and agent,
+and each reply leaves from the number that was texted. One number answers through one route,
+whoever owns the two.
 
 Delivery outcomes — including a `failed` record when WhatsApp rejects a send inside
 or outside its 24-hour window — surface on the failed-delivery listing of the routes you read:
