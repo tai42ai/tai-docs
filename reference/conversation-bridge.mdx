@@ -577,9 +577,9 @@ caller's own submitted text is not what the id quotes. A blank value is a `400`.
 **In-process face.** A run inside the deployment sends to this door with the builtin
 `send_conversation_message` tool — no HTTP request and no route key handed to the run.
 The turn runs **as** the route's execution key; the run's execution identity is the
-accountable principal the door buckets on, and the **same** authorization the HTTP door
-applies is applied first. Its `reply_to_message_id` argument is the same field, under the
-same rules. The tool returns the accepted receipt at once — its answer is
+accountable principal the door records and, outside a [deferred call](#turn-engine-bounds),
+buckets on, and the **same** authorization the HTTP door applies is applied first. Its
+`reply_to_message_id` argument is the same field, under the same rules. The tool returns the accepted receipt at once — its answer is
 delivered by the route's own configured delivery, never inline.
 </Note>
 
@@ -842,9 +842,11 @@ itself is — its owner, and, while the route is enabled, the principals it is s
 role allows conversations — and, on an API-door route, by the principal the record's address
 names: the caller that posted it, reading what it posted and was answered. The single-record
 door reads the record's own address, so a caller whose address joined a linked person still
-reads its later records there by id; the transcript reads a route-keyed thread's address. Being an
-administrator opens them to nobody else. The route's owner reads the full record (including
-`error`, the turn's internal detail, and the delivery bookkeeping such as `receipts`);
+reads its later records there by id. The transcript reads a route-keyed thread's address and, of
+a linked person's thread, the addresses the person holds on the route, each caller reading the
+records addressed to it. Being an administrator opens them to nobody else. The route's owner
+reads the full record (including `error`, the turn's internal detail, and the delivery
+bookkeeping such as `receipts`);
 every other reader reads a caller-safe projection that withholds `error` and the delivery
 bookkeeping — the turn ran as the **route's** key, its owner's. A caller who reads neither the
 route nor the thread gets the route's own `404`, whatever the message id; to a reader, a
@@ -958,14 +960,20 @@ the [API reference](/reference/api).
 `q` is a **bounded text search** over the record content (the searched text lives inside the
 record's JSON blob), so a page that spends its scan budget answers `truncated: true`. Under
 `q`, `total` is the number of matches found, and a read that **matches nothing**
-answers an **empty page**, never a `404`.
+answers an **empty page**, never a `404`. The same holds, with or without `q`, for a linked
+person's thread read by a principal one of the person's addresses names.
 </Note>
 
 The transcript is read by the route's readers, whichever door its messages arrived through,
-and an API-door thread also by the principal its id names. A linked person's
-`bridge:@person:{person_id}` thread and a channel thread name no principal, so the route's
-readers alone read them; a person thread's transcript spans the person's routes the caller
-reads, the named route among them.
+and an API-door thread also by the principal its id names. A channel thread names no
+principal, so the route's readers alone read it. To the route's readers, a linked person's
+`bridge:@person:{person_id}` thread spans the person's routes the caller reads, the named route
+among them.
+
+Under an API-door route, a linked person's thread is read also by a principal one of the person's
+addresses on that route names. It gets that route's records addressed to it — its messages and
+the replies to them — as the caller-safe projection, with `person_id` and an empty
+`person_addresses`. `examined` counts the records of its own the page found.
 
 A `404` here is an unknown or expired thread, or the route's own `404` for a route out of
 the caller's reach, the same whether the name routes or not.
@@ -1638,7 +1646,7 @@ result into a reply.
 | `door` | The route's door: `api:conversations-messages`, or `channel:<name>`, which names the channel. |
 | `inbound_kind` | Who sent the turn: `message` (the participant) or `event`. |
 | `error` | The internal detail, as the record keeps it. |
-| `failure_kind` | What the platform knows of the failure: `denied` (the route's key was refused, the route is disabled, or the run was denied), `input_refused` (the session refused the message), `door_contract_failed` (the route's own door programs failed), `run_failed` (the target reported a failed run), `reply_failed` (the result could not be made into a reply), `interrupted` (the turn was cut off before an answer), or `other` for every other failure, such as a tool that raises an ordinary error. The event alone carries it; the record does not. |
+| `failure_kind` | What the platform knows of the failure: `denied` (the route's key was refused, the route is disabled, or the run was denied), `input_refused` (the session refused the message), `door_contract_failed` (the route's own door programs failed), `run_failed` (the target reported a failed run), `reply_failed` (the result could not be made into a reply), `interrupted` (the turn was cut off before an answer), or `other` for every other failure, such as a tool that raises an ordinary error. The event carries it; the record does not. |
 
 The payload never carries the inbound content. Two deliveries of one parked run's outcome that
 race can each fire the event, with the same `message_id`.
@@ -1834,6 +1842,17 @@ sender. The message door and the event door count theirs together, per principal
 calling key, so all the end users of one calling system share the number. A route's
 `--turns-per-hour-override` replaces it for that route. `thread_queue_depth` is likewise counted
 by each worker on its own.
+
+A deferred call of a pending save (a flow's [`after_reply`](/babelfish#run-after-the-reply) node, a
+states unit's `defer_call`) that sends to the message door or the event door is counted apart from
+all of these: on the conversation it goes into, whatever route that conversation is on and whoever
+queued the call, at `deferred_turns_per_hour`, 120 by default, or at the route's own hourly number
+where that is higher. A linked person's conversation has one such count across every route it
+spans. The sends a queued flow makes directly while it runs count there too. Nothing bounds the
+sum of such sends over many conversations. A refused deferred call is retried with its pending
+save and, still refused, fails the save, which holds its subjects as
+[Held subjects](/concepts/states#held-subjects) says: a flow that keeps queueing sends into one
+conversation stops there, and an operator sees its failed save.
 
 A turn waiting for a busy thread starts when the running turn releases the thread (a
 notification), or when a crashed holder's lease expires.

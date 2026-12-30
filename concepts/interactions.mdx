@@ -45,7 +45,8 @@ A question also declares a **wait discipline**, `mode`:
 - **`sync`** (the default) blocks the caller. The loop above is the sync loop: the
   caller waits on the answer or the `timeout`, then `{answer, reply_to, params}`
   returns — the typed answer, the message the answering reply quoted, and the channel's
-  params (or the call raises).
+  params (or the call raises). Cancelling the question ends the wait at once: the call
+  raises, and the caller goes on.
 
   The answer comes back unchanged, with two fields beside it. **`reply_to`** is the message
   the answering reply quoted, `{message_id, status, text}` — the same shape a conversation
@@ -105,7 +106,8 @@ park on one raises loudly.
 A parked ask can also be taken down on purpose: by the cancel door
 (`POST /api/interactions/{id}/cancel`, `tai interactions cancel`), by a door contract's
 `cancel_expr` or the `cancel_parked` tool, or by erasing the conversation thread, route or
-person it belongs to. Each one ends the same runs an `on_expiry="kill"` lapse ends, and a
+person it belongs to. (Cancelling a `sync` ask takes no run down: the caller that waits is
+told at once and goes on.) Each one ends the same runs an `on_expiry="kill"` lapse ends, and a
 waiting run started from another place is told of a failure in the same way. An
 [abort of one flow](/babelfish#how-a-run-runs-tool-calls-loops-and-abort) is narrower: aborting a
 nested flow ends that flow and lets the run that called it go on.
@@ -398,7 +400,7 @@ one as a dropdown or multi-select. A property's `control` says it instead:
 | `control` | On | Draws |
 |---|---|---|
 | `radio` | a `string` with choices | Radio buttons at any length |
-| `radio` | a `boolean` | Two radio buttons, *Yes* and *No* or the caller's `true_label` / `false_label`; when the field is required, one must be picked |
+| `radio` | a `boolean` | Two radio buttons, *Yes* and *No* or the caller's `true_label` / `false_label`; when the field is required, one must be picked. In the inbox, one that takes `null` and is not required draws three, *Not set* first, also without `control` |
 | `dropdown` | a `string` with choices | A dropdown at any length |
 | `dropdown` | an array of strings with choices | A multi-select dropdown where the surface has one. The inbox, the web chat, the callback page and WhatsApp have none, and keep their checkboxes |
 | `chips` | a `string` or an array of strings with choices | A grid of chips |
@@ -886,16 +888,21 @@ entries alone, and an object with nothing filled in. A yes/no answered *no*, the
 callback page, which take it for nothing picked.
 
 The same holds at any depth: an object in which something is filled in is asked for its own required
-fields, and so is every row of a list in which something is filled in, a blank row too. A
-value the form does not describe stands as it came, also empty.
+fields, and so is every row of a list in which something is filled in, a blank row too. So is, in the
+inbox, a group that offers *Not set* once it is set, though nothing in it is filled in. A value the
+form does not describe stands as it came, also empty.
 
 An optional field left empty has no key in the answer, also when it was filled in and emptied
 again: the inbox, the callback page, Slack, WhatsApp and, from version 23.2.0 on, the web chat
 leave it out. The callback page, Slack and WhatsApp keep an optional text of blanks alone. The
 inbox and the web chat keep one that another field needs to be shown. One that comes empty (`""`,
 `[]`, an object with nothing filled in) is checked against the field's shape as it came, and kept
-in the answer. In the inbox and the web chat, a key typed into a map counts as filled in, with an
-empty value too.
+in the answer. In the inbox, a key typed into a map counts as filled in, with an empty value too.
+
+In the inbox, an optional field that takes `null` offers *Not set* first where it is a yes/no, a
+choice, a multiple choice, a list, a map, a group or a union. Picking it leaves the field out of
+the answer. A list, a multiple choice, a map or a group with *Not set* unmarked is in the answer,
+empty too; a list of blank rows alone is left out.
 
 The sender may set the sentence the person reads, in the person's own language:
 `wording.form.fields[<name>].invalid` for a shape error on that field, and
@@ -1152,7 +1159,7 @@ reaches the surface:
 | Key | Fills | Validated |
 | --- | --- | --- |
 | `values` | field values to set; a `null` clears the field (its control shows empty; a required field so cleared is refused at submit) | declared fields only |
-| `options` | choice lists to replace | option-bearing fields (a string with a choice list, or an array of strings) only |
+| `options` | choice lists to replace | option-bearing fields (a string with a choice list, or an array of strings) only; a list may add to the choices the form was sent with only for a field named in [`reactions.choices`](#reaction-fed-choices) |
 | `errors` | per-field error messages | declared fields only |
 | `display` | display-slot values | declared [display slots](#display-elements-and-a-review-page) only; a text slot takes a string, a boolean or a finite double-precision number, an image slot takes an image source string, and either takes `null` |
 
@@ -1177,12 +1184,14 @@ error.
 ### Reaction-fed choices
 
 A reaction may **replace a field's choice list** while the form is open (the slots for
-a date just picked, say). Such a field is named in **`reactions.choices`**. Because its
-choices are no longer the ones the form was sent with, the platform's submit check
-validates its **type only**, never membership in the send-time list — membership is the
-consumer's, checked at the `submitted` event. When a reaction replaces a field's
-choices, a pick the new list no longer offers is dropped on every channel: it arrives
-unfilled at `submitted` unless the reaction sets a value for the field. A form
+a date just picked, say). A field whose list may gain a choice the form was not sent with
+is named in **`reactions.choices`**; an update that adds one to a field not named there is
+refused. A list that only makes a field's choices fewer, reorders them or relabels them
+needs no name there. Because a named field's choices may no longer be the ones the form
+was sent with, the platform's submit check validates its **type only**, never membership in
+the send-time list — membership is the consumer's, checked at the `submitted` event. When a
+reaction replaces a field's choices, a pick the new list no longer offers is dropped on
+every channel: it arrives unfilled at `submitted` unless the reaction sets a value for the field. A form
 declaring any `choices` field therefore **must** also set `submitted: true`, or the
 request is refused loudly: an unvetted reaction-fed value always meets a consumer
 submit check.
