@@ -50,7 +50,8 @@ Records one bound run's LangChain runs through `writer` under `trace_context`.
 
 `grouping_nodes` names the framework nodes (`langgraph_node`) that hold steps rather
 than being one; their chain records carry `StepRole.GROUPING`. `chain_payloads`
-selects how chain runs record their input/output (see the module docstring).
+selects how chain runs record their input/output (see the module docstring). `tool_calls`
+gives the form a call of the run's tools is recorded in; with none, every call is recorded as given.
 
 **Attributes**
 
@@ -184,7 +185,7 @@ on_chat_model_start(
 ) -> None
 ```
 
-Open the model run's span with its input messages in full.
+Open the model run's span with its input messages, each marked argument wrapped.
 
 **Parameters**
 
@@ -241,7 +242,7 @@ on_llm_end(
 ) -> None
 ```
 
-Record the generated messages in full, the usage and the generated message's full record.
+Record the generated messages and the generated message's record, marked arguments wrapped, and the usage.
 
 **Parameters**
 
@@ -297,7 +298,7 @@ on_tool_start(
 ) -> None
 ```
 
-Open the tool run's span with its arguments in full.
+Open the tool run's span with its arguments, each one the tool's schema marks a secret wrapped.
 
 **Parameters**
 
@@ -471,6 +472,7 @@ bind_run_trace(
     *,
     grouping_nodes: frozenset[str] = frozenset(),
     chain_payloads: ChainPayloads = 'references',
+    tool_calls: RecordedToolCalls | None = None,
 ) -> dict[str, Any]
 ```
 
@@ -485,8 +487,9 @@ not `None` and the active writer records (`is_recording()`).
 `chain_payloads='references'` (default) — each chain run records a manifest that
 references the record where each value first appeared, by identity; `'producer'` —
 the producer records chain-run inputs/outputs itself. A run declared through
-`declared_chain_payload` records the producer's `build` result in either mode. Model
-and tool runs are recorded in full either way.
+`declared_chain_payload` records the producer's `build` result in either mode, as does a
+model run directly under it. Every other model run and each tool run is recorded in full either
+way, `tool_calls` giving the form a call of the run's tools is recorded in.
 
 A run bound inside another recorded run, in a tool of it, is recorded by its own handler alone, under
 `context`: its config names its run id, which the outer run's handler leaves out, so it serves one run at a time.
@@ -499,6 +502,7 @@ A run bound inside another recorded run, in a tool of it, is recorded by its own
 | `context` | `TraceContext \| None` | — | — |
 | `grouping_nodes` | `frozenset[str]` | `frozenset()` | — |
 | `chain_payloads` | `ChainPayloads` | `'references'` | — |
+| `tool_calls` | `RecordedToolCalls \| None` | `None` | — |
 
 
 ## check_tool_name
@@ -548,6 +552,9 @@ Record `build(inputs)` / `build(outputs)` as the payloads of LangChain run `run_
 The producer passes `config["run_id"] = run_id` to the run it starts (LangChain names
 exactly that one run with it). `build` is called while the run's span is current, so
 it may read `writer.current_span_id()`.
+
+A model run whose parent is that run records `build(content)` for the content of each message it is
+sent, and its answer as given: a model called through a retry is one run per attempt under the retry's own.
 
 **Parameters**
 
@@ -605,7 +612,7 @@ get_embedding(provider: str, **kwargs) -> Embeddings
 
 Build (or return the cached) `Embeddings` client for `provider` with the given kwargs.
 
-A client is kept for the event loop it was asked for on.
+A client is kept for the event loop and the connection scope it was asked for under.
 
 **Parameters**
 
@@ -643,7 +650,7 @@ get_llm(provider: str, **kwargs) -> BaseChatModel
 
 Build (or return the cached) chat model for `provider` with the given kwargs.
 
-A model is kept for the event loop it was asked for on.
+A model is kept for the event loop and the connection scope it was asked for under.
 
 A set `reasoning_effort` is validated against the built model's declared
 capability after construction: the generic effort lever reaches the provider
@@ -971,10 +978,10 @@ One answer per requested question, plus the model, token usage, and provider req
 `tai42_kit.llm.classifier.classifier_build`
 
 ```python
-classifier_build(provider: str) -> ProviderBuild[Runnable[ClassifyRequest, ClassifyResponse]]
+classifier_build(provider: str) -> ProviderBuild[BaseDecisionModel]
 ```
 
-How `provider`'s classifier is built; an unknown provider raises `ValueError`.
+How `provider`'s decision model is built; an unknown provider raises `ValueError`.
 
 **Parameters**
 

@@ -9,7 +9,8 @@ Channel delivery contracts.
 
 A `Channel` pushes an `ask` question to a human on a specific
 medium (Telegram, Slack, SMS, ...) and bridges the human's reply back into the
-interactions store by forwarding it to the delivery's public `callback_url`.
+interactions store by claiming it, in-process, for the question the delivery's
+`callback_url` names.
 Channels are registered on the app handle (`tai42_app.channels`) by channel
 plugins and looked up by name when `ask` is called with `channel=...`.
 Delivery either returns a `SendOutcome` (success) or raises
@@ -23,7 +24,7 @@ medium assigned the send (empty when the medium exposes none), never a bool.
 Before either send, `resolve_address` gives the `ChannelAddress` the
 channel would send to, or raises `ChannelAddressError`.
 
-When a delivered question ends by a path that is not the channel's own forwarded reply, the
+When a delivered question ends before its deadline, the channel's own claimed reply included, the
 platform hands the channel a `ChannelSettlement` through the channel's optional
 `settle` member, so the channel releases what it kept for that question and settles what its
 medium shows of it.
@@ -58,6 +59,56 @@ OPTION_ID_MAX_CHARS = 256
 ```
 
 
+## AnswerClaim
+
+`tai42_contract.channels.inbound.AnswerClaim`
+
+```python
+class AnswerClaim
+```
+
+The result of claiming one answer.
+
+`reason` is the claim's own sentence, set on every outcome but `ANSWERED`,
+`ALREADY_ANSWERED` and `GONE`. The rest describe a `REFUSED` answer alone: `field` the
+dotted path of the one field that failed, when it is known; `errors` the submit check's
+message per field; `retry_in_place` whether the person may answer the same question again.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `outcome` | `AnswerClaimOutcome` |
+| `reason` | `str \| None` |
+| `field` | `str \| None` |
+| `errors` | `dict[str, Any] \| None` |
+| `retry_in_place` | `bool` |
+
+
+## AnswerClaimOutcome
+
+`tai42_contract.channels.inbound.AnswerClaimOutcome`
+
+```python
+class AnswerClaimOutcome(StrEnum)
+```
+
+How the claim of one answer to a question ended.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `ANSWERED` | — |
+| `ALREADY_ANSWERED` | — |
+| `WITHDRAWN` | — |
+| `GONE` | — |
+| `REFUSED` | — |
+| `CLOSED` | — |
+| `CALLER_ASK` | — |
+| `HANDLER_FAILED` | — |
+
+
 ## AnswerForwardError
 
 `tai42_contract.channels.errors.AnswerForwardError`
@@ -66,9 +117,9 @@ OPTION_ID_MAX_CHARS = 256
 class AnswerForwardError(Exception)
 ```
 
-The interactions answer door rejected a forwarded answer on a status the shared ladder cannot resolve.
+The claim of a participant's answer ended in a failure the shared ladder cannot resolve.
 
-The unresolvable statuses are 401/413/5xx or a transport fault. Raised by
+The question's own submit check raised or missed its deadline. Raised by
 `AppChannels.handle_inbound_answer` WITHOUT releasing the
 correlation, so the channel's transport-level retry (the provider's webhook
 redelivery) re-runs the ladder and the answer is never silently lost. A channel
@@ -88,8 +139,9 @@ Delivers one question to a human on a specific medium.
 A channel plugin registers an instance under a name
 (`tai42_app.channels.register`); `ask` resolves it by name and calls
 `deliver` after the interaction is persisted and its callback ticket is
-minted. A channel never reaches the interactions store directly: the
-human's reply travels back through the delivery's public `callback_url`.
+minted. A channel never reaches the interactions store directly: it claims the
+human's reply through `tai42_app.channels` (`handle_inbound_answer` or
+`claim_answer`) by the delivery's `callback_url`, or sends the human that URL.
 
 A channel MAY advertise richer support with eight OPTIONAL, class-level
 capability flags — `supports_media_notifications`,
@@ -138,8 +190,10 @@ NOT a Protocol method, so declaring it never tightens the runtime structural
 check. `ask` reads it defensively with
 `getattr(channel, "validate_form_schema", None)` right after the generic
 channel-deliverable subset check and, when present, calls
-`channel.validate_form_schema(schema, question)` at ask-time, BEFORE any
-state is written. It enforces the channel's OWN ask-time-knowable form limits
+`channel.validate_form_schema(schema, question, option_fields)` at ask-time, BEFORE any
+state is written. `option_fields` (`Collection[str]`) names the fields whose choice list
+comes with the send, in the form's `data.options`, so a field the schema gives no choices is
+checked as it will be drawn. It enforces the channel's OWN ask-time-knowable form limits
 (reserved property names, per-medium Block Kit / Flow caps, question-text caps)
 over the schema AND the question text — limits the generic subset does not
 know — raising `ValueError` naming the offending property/limit on a
@@ -148,7 +202,7 @@ front instead of persisting a question that only fails at delivery. A channel
 that omits it advertises no extra ask-time limits; its delivery path still
 refuses an unrenderable question or schema (a permanent
 `ChannelInputError`). The SAME hook is reused for a form notification:
-the notify helper calls `channel.validate_form_schema(schema, message)` with
+the notify helper calls `channel.validate_form_schema(schema, message, option_fields)` with
 the notification's `message` as the `question` argument before the send, so
 one declared method covers both the ask and the notify form surfaces. A
 conversation's send admission runs the same hook once per form part, with the
@@ -191,6 +245,22 @@ holds do not count against the send's bound. The sequence is keyed by the addres
 gave: two sends that address one participant in two different forms are two sequences and are
 not ordered against each other.
 
+A channel MAY also declare an OPTIONAL `ClassVar fetches_media_from_this_deployment: bool`
+(the same documented-member convention, NOT a Protocol member, read with `getattr(channel,
+"fetches_media_from_this_deployment", False)`). `True` states that what shows the channel's
+messages is a page this deployment serves, which fetches a served media reference from the
+deployment itself: the channel is handed the reference as the platform keeps it. Absent or
+`False` states that the reader is off this deployment (a vendor's servers, the person's own
+device): the reference is made absolute against the deployment's public address, and with none
+set a send carrying a platform-held media is refused with `ChannelInputError`.
+
+A channel whose accounts are connections of a connector MAY also declare an OPTIONAL
+`ClassVar connector_id: str | None` naming that connector (the same documented-member
+convention, NOT a Protocol member, read with `getattr(channel, "connector_id", None)`). A
+conversation route on such a channel names its connection and takes `our_identity` from it.
+Absent or `None` means the channel has no connector: a route on it is given its
+`our_identity`.
+
 A channel MAY also declare an OPTIONAL `ClassVar identity_hint: str` — one plain sentence
 telling an operator what to enter as a conversation route's `our_identity` on this channel
 (which address of the medium clients message). The same documented-member convention, NOT a
@@ -230,29 +300,30 @@ A channel that keeps something per delivered question, or whose medium shows a q
 MAY also declare one OPTIONAL method, `async def settle(self, settlement: ChannelSettlement) ->
 None` — the same documented-member convention, NOT a Protocol method, read defensively with
 `getattr(channel, "settle", None)`. The platform calls it for every end of a delivered
-question before the question's `timeout_at` that is not the channel's own forwarded reply — an
-answer at another door or at the question's own page, a cancel, a withdrawal, an erase of the
-question's thread, route or person — with `settlement.end` naming the end, `answered` or
-`withdrawn`, and `settlement.timeout_at` the question's deadline, the clock everything the
-channel keeps or writes for the question lapses with. The platform records what it owes in the
+question before the question's `timeout_at` — an answer, the channel's own claimed reply
+included, a cancel, a withdrawal, an erase of the question's thread, route or person — with
+`settlement.end` naming the end, `answered` or `withdrawn`, and
+`settlement.timeout_at` the question's deadline, the clock everything the channel keeps or
+writes for the question lapses with. The platform records what it owes in the
 write that ends the question and, once the delivery that reserved it has returned, calls until
 the channel accepted the call or the deadline passed, so the call MUST be idempotent and a no-op
-when nothing is held (already forwarded, settled, never reserved). A delivery that never returns
+when nothing is held (already claimed, settled, never reserved). A delivery that never returns
 — its worker lost inside the send — is never settled: what it reserved lapses with the
 question's `timeout_at`. The channel releases EVERYTHING it reserved or cached for
 `settlement.interaction_id` at delivery — the per-address pending correlation, any
-per-interaction sidecar or record — resolving the address from `settlement.recipient` and
-`settlement.sender_identity` exactly as its `deliver` resolved `delivery.recipient` and
-`delivery.sender_identity`, and settles what its medium shows of the
-question. It MUST compare the stored interaction id and never drop a hold another ask now has on
-the same address. What a channel keeps for a delivered question lapses with the question's
-`timeout_at`, within the second (a hold is reserved for the whole seconds left, rounded up),
-so an expiry is each side's own clock: at or past the deadline nothing is owed and nothing is
-called. It touches no message already sent on the medium: the question sent stays where it is,
-and a late reply to it takes the inbound answer ladder's no-longer-pending path. It raises
-`ChannelDeliveryError` (`retryable=True` for a transient store fault) only on a fault,
-never for "nothing to release". A channel that keeps nothing and shows nothing of a question
-omits the member.
+per-interaction sidecar or record — found under the question's id where the channel keeps it
+there, else by the address of `settlement.recipient` and `settlement.sender_identity`,
+resolved exactly as its `deliver` resolved `delivery.recipient` and
+`delivery.sender_identity` — and settles what its medium shows of the question. It uses no
+connection's credential and calls no vendor. It MUST compare the stored interaction id and never
+drop a hold another ask now has on the same address. What a channel keeps for a delivered
+question lapses with the question's `timeout_at`, within the second (a hold is reserved for
+the whole seconds left, rounded up), so an expiry is each side's own clock: at or past the
+deadline nothing is owed and nothing is called. It touches no message already sent on the
+medium: the question sent stays where it is, and a late reply to it takes the inbound answer
+ladder's no-longer-pending path. It raises `ChannelDeliveryError` (`retryable=True` for
+a transient store fault) only on a fault, never for "nothing to release". A channel that keeps
+nothing and shows nothing of a question omits the member.
 
 A channel whose medium allows a free-form reply only within a window after the client's
 last message MAY also declare one OPTIONAL method, `async def reply_window(self, *,
@@ -274,21 +345,23 @@ guessed state. A channel that omits the member has no reply window: the platform
 `tai42_contract.channels.protocol.Channel.resolve_address`
 
 ```python
-resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress
+async resolve_address(self, recipient: str | None, sender_identity: str | None) -> ChannelAddress
 ```
 
 The identity and participant address this channel would send to, known before sending.
 
-Synchronous, no I/O. `recipient` and `sender_identity` are the send's own values
+It sends nothing. `recipient` and `sender_identity` are the send's own values
 (`None` = the channel's default), resolved exactly as `notify` / `deliver` resolve
-them. The identity is the one the send goes from, and a completed send's
-`SendOutcome` reports the same identity. The address may not be the canonical
-one: a medium that resolves a handle only when it sends returns the handle here. The
-platform uses this address only to place a send that never reported an outcome (it
-raised, it timed out, it was cancelled, or the process stopped); a completed send is
+them. A channel with a connector reads the connection of `sender_identity` (its default
+connection for `None`) and answers that connection's account identity. The identity is the
+one the send goes from, and a completed send's `SendOutcome` reports the same
+identity. The address may not be the canonical one: a medium that resolves a handle only
+when it sends returns the handle here. The platform uses this address to tell whether a
+send goes into a running conversation, and to place a send that never reported an outcome
+(it raised, it timed out, it was cancelled, or the process stopped); a completed send is
 placed by its `SendOutcome`. Raises `ChannelAddressError` when the target
 cannot be resolved (a recipient off the operator allowlist, no recipient and no
-configured default).
+configured default, a connection refused — with the refusal's own text).
 
 **Parameters**
 
@@ -313,7 +386,7 @@ delivery.sender_identity)` names — the recipient checked against the
 plugin's operator allowlist, or the plugin's operator-configured default
 when unset; the identity from `delivery.sender_identity` when set, else
 the plugin's own — and arrange for
-the reply to reach `delivery.callback_url` — either a tappable link
+the reply to answer the question `delivery.callback_url` names — either a tappable link
 carrying the URL, or an inbound-route correlation the plugin stores.
 Any delivery failure — an unreachable or rejecting medium, a recipient
 outside the operator allowlist, a required credential or recipient not
@@ -415,9 +488,9 @@ class ChannelDelivery(BaseModel)
 
 One question handed to a channel for out-of-band delivery.
 
-`callback_url` is where the human answers. For every format but
-`external` it is the public `/api/interactions/callback/{ticket}`
-answer sink, and the channel arranges for the human's reply to reach it.
+For every format but `external`, `callback_url` is the question's
+public `/api/interactions/callback/{ticket}` page: the channel claims
+the human's reply by it, or sends it to the human to answer there.
 For `external` it is the page the human visits: the ask's own link,
 the callback URL itself for an ask with no link of its own, or the page
 of a session's question cards for a session's ask sent as a link.
@@ -581,7 +654,7 @@ never re-checked here. `schema` REQUIRES a non-blank `message` — a form needs
 a prompt — and is MUTUALLY EXCLUSIVE with `template` and with `options` (one
 message carries ONE interactive surface); it MAY combine with `media`. It rides
 the `supports_form_notifications` capability flag, and a form channel's OPTIONAL
-`validate_form_schema(schema, question)` hook (see `Channel`) is reused
+`validate_form_schema(schema, question, option_fields)` hook (see `Channel`) is reused
 at notify time with this `message` as the `question` argument, so the
 channel's own form limits refuse an unrenderable form before the send. A conversation
 part's delivery notification is held to the same hook before its reply's first chunk,
@@ -687,13 +760,13 @@ The per-address record a channel keeps while ONE parked ask awaits a reply.
 When `ask` is delivered on a medium whose reply arrives as a fresh
 inbound message (not a tap on a signed link), the channel stores this record
 against a channel-computed correlation key and, when the participant's next reply
-lands on that key, forwards it to `callback_url` (the delivery's, which for
-a format answered by reply is the public answer sink). `interaction_id`
+lands on that key, claims it for the question `callback_url` names (the
+delivery's). `interaction_id`
 identifies the parked ask (carried into operator alerts, never re-derived);
 `ttl_deadline` is the tz-aware instant past which the pending ask is stale
 and the key may be reclaimed. One pending ask per address: a channel
 reserves the key before delivering and drops it once the reply is
-forwarded, the question is answered elsewhere or withdrawn, or it expires.
+claimed, the question is answered elsewhere or withdrawn, or it expires.
 
 **Attributes**
 
@@ -720,8 +793,8 @@ Storage primitives ONLY for the one-pending-per-address correlation record — n
 A channel that delivers `ask` questions whose replies arrive as fresh
 inbound messages keeps a `Correlation` per waiting address so the
 participant's next reply resolves the right parked ask. This port is the minimal
-set/get/release surface over that store; the LADDER that interprets a
-forwarded answer's outcome (forward, retry-in-place, bridge) lives in core and
+set/get/release surface over that store; the LADDER that acts on
+how the reply's claim ended (release, retry-in-place, bridge) lives in core and
 reads this port — it is not the store's concern.
 
 `key` is an OPAQUE channel-computed correlation key: it absorbs the divergent
@@ -791,7 +864,7 @@ async release_correlation(self, key: str) -> None
 
 Drop any reservation held under `key`, idempotently.
 
-A no-op when the key is already free (expired, forwarded, or never held),
+A no-op when the key is already free (expired, claimed, or never held),
 so releasing twice — or racing an expiry — is never an error.
 
 **Parameters**
@@ -836,13 +909,13 @@ class InboundAnswerResult(BaseModel)
 The result of one inbound-answer ladder run.
 
 `outcome` is the ladder's decision. `retry_reason` and `retry_field` carry the
-door's OWN (already length-bounded) rejection message and the failing field name so a
+claim's OWN (already length-bounded) refusal message and the failing field name so a
 channel that OWNS its correction surface (a re-opened WhatsApp Flow, a Slack modal's
-inline Block-Kit error) can render the door's SPECIFIC message rather than a generic
-line. Both are populated when the door rejected the answer's content — on
+inline Block-Kit error) can render the claim's SPECIFIC message rather than a generic
+line. Both are populated when the claim refused the answer's content — on
 `InboundAnswerOutcome.RETRY_KEPT` (either `notice_owner` variant) and on a
 hard-mismatch `InboundAnswerOutcome.BRIDGED` — and are `None` on every other
-outcome (no correlation, a clean forward, a gone-ask 404 bridge). A channel that
+outcome (no correlation, a recorded answer, the bridge of an ended ask). A channel that
 renders no correction of its own simply ignores them and maps `outcome`.
 
 **Attributes**
@@ -892,7 +965,7 @@ closed" notice regardless of this flag.
 `params` is the OPTIONAL opaque channel enrichment this inbound reply carries — the
 ANSWER-path counterpart of a conversation entry's `params`: a tapped reply id, a template
 button payload, a referral. The ladder threads it BOTH
-ways with the same seam symmetry — forwarded to the ask's callback door alongside the answer
+ways with the same seam symmetry — claimed with the answer
 (landing on `params`, read by
 the asking run beside `answer`) AND, when the reply is instead BRIDGED as a fresh turn,
 passed to `accept` as its `params` — so enrichment is never dropped on either arm. The
@@ -970,6 +1043,29 @@ text; a link action is a button, never a list row). A present `rows` is non-empt
 | `model_config` | — |
 | `title` | `str` |
 | `rows` | `list[ReplyOption]` |
+
+
+## ReactionClaim
+
+`tai42_contract.channels.inbound.ReactionClaim`
+
+```python
+class ReactionClaim
+```
+
+The result of one reaction of an open form: exactly one of the three is set.
+
+`update` is the form update to apply; `gone` says the question is no longer an open
+reacting form; `refused` is the reason no update was made: the event or the values were
+malformed, or the form's handler failed.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `update` | `dict[str, Any] \| None` |
+| `gone` | `bool` |
+| `refused` | `str \| None` |
 
 
 ## ReplyOption

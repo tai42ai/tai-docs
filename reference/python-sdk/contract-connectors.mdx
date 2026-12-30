@@ -5,7 +5,7 @@ icon: "plug"
 ---
 
 
-The connector block — the recipe a plugin item ships for making a connection.
+The connector block — the one declaration that names a connector, whatever its source.
 
 Pure pydantic models describing a connector, its ways to connect, its sub-services, MCP
 server endpoints, OAuth sign-in, and the fields a person fills. Descriptors are
@@ -18,7 +18,25 @@ it, so a misspelled field fails loudly instead of being dropped.
 `tai42_contract.connectors.providers.SLUG_RE`
 
 ```python
-SLUG_RE = re.compile('^[a-z][a-z0-9_]*$')
+SLUG_RE = re.compile('^[a-z][a-z0-9_]*\\Z')
+```
+
+
+## MAX_ITEM_ID_LENGTH
+
+`tai42_contract.connectors.providers.MAX_ITEM_ID_LENGTH`
+
+```python
+MAX_ITEM_ID_LENGTH = 32
+```
+
+
+## MAX_SUB_SERVICES
+
+`tai42_contract.connectors.providers.MAX_SUB_SERVICES`
+
+```python
+MAX_SUB_SERVICES = 64
 ```
 
 
@@ -31,6 +49,36 @@ ConnectorCardinality = Literal['one', 'many']
 ```
 
 
+## CredentialKind
+
+`tai42_contract.connectors.providers.CredentialKind`
+
+```python
+CredentialKind = Literal['oauth', 'form', 'none', 'external']
+```
+
+
+## LaunchPrepare
+
+`tai42_contract.connectors.providers.LaunchPrepare`
+
+```python
+class LaunchPrepare(BaseModel)
+```
+
+What a `sandbox` launch runs in its directory once, before it is first started.
+
+`command` is the program and its arguments; `keeps` are the files it writes that are kept.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `command` | `list[str]` |
+| `keeps` | `list[str]` |
+
+
 ## McpServerDescriptor
 
 `tai42_contract.connectors.providers.McpServerDescriptor`
@@ -39,23 +87,26 @@ ConnectorCardinality = Literal['one', 'many']
 class McpServerDescriptor(BaseModel)
 ```
 
-MCP server endpoint for one sub-service.
+MCP server endpoint for one sub-service, by one of three launches.
 
-Transport is either `http` (hosted out-of-band, set `url`)
-or `stdio` (launched as a child process, set `command` + `args`).
-Exactly one configuration is allowed: `url` xor (`command` + `args`).
+`http` is hosted out-of-band (`url`, `extra_headers`). `stdio` is a child process on
+the host and `sandbox` a process in a person's sandbox session (`command`, `args`,
+`env`); a `sandbox` launch alone has `files`, the texts a start puts in place for the
+process, each named in `args` by its path in `files`, and `prepare`.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `model_config` | — |
-| `type` | `Literal['http', 'stdio']` |
+| `type` | `Literal['http', 'stdio', 'sandbox']` |
 | `url` | `str \| None` |
 | `command` | `str \| None` |
 | `args` | `list[str]` |
 | `env` | `dict[str, str]` |
 | `extra_headers` | `dict[str, str]` |
+| `files` | `dict[str, str]` |
+| `prepare` | `LaunchPrepare \| None` |
 
 ### Members
 
@@ -67,7 +118,7 @@ Exactly one configuration is allowed: `url` xor (`command` + `args`).
 model_post_init(self, _ctx: Any) -> None
 ```
 
-Enforce the transport rule: `url` for http, `command` + `args` for stdio.
+Enforce that the launch has what its `type` needs and nothing of another's.
 
 **Parameters**
 
@@ -85,10 +136,12 @@ Enforce the transport rule: `url` for http, `command` + `args` for stdio.
 class ConfigFieldSpec(BaseModel)
 ```
 
-One field a person fills when connecting a `form` way.
+One field a person fills when connecting a `form` or an `external` way.
 
 `target` picks the injection channel and MUST match the server transport
-(`env` for stdio, `header` for http). `secret` flags a value
+(`env` for stdio, sandbox and a connector with no sub-service, `header` for http).
+`name` is the header or variable the value is sent as, the `key` when unset, and
+`prefix` the text put before the value as sent. `secret` flags a value
 masked in the UI and never logged; `required` gates connect-time validation.
 
 **Attributes**
@@ -99,6 +152,8 @@ masked in the UI and never logged; `required` gates connect-time validation.
 | `key` | `str` |
 | `label` | `str` |
 | `target` | `Literal['env', 'header']` |
+| `name` | `str \| None` |
+| `prefix` | `str` |
 | `required` | `bool` |
 | `secret` | `bool` |
 
@@ -158,6 +213,8 @@ The sign-in of an `oauth` way; it names no client — the vendor app is the depl
 
 Declared: `endpoints` fixed and `issuer` the one sign-in service they belong to. Discovered:
 both unset, and the engine reads the sign-in services from the connector's one MCP server.
+`dead_grant_errors` are the error codes, beside the standard's `invalid_grant`, by which the
+sign-in service refuses a grant that is dead.
 
 **Attributes**
 
@@ -167,6 +224,7 @@ both unset, and the engine reads the sign-in services from the connector's one M
 | `endpoints` | `OAuthEndpoints \| None` |
 | `issuer` | `str \| None` |
 | `extra_authorize_params` | `dict[str, str]` |
+| `dead_grant_errors` | `list[str]` |
 
 ### Members
 
@@ -193,14 +251,15 @@ class WayCredential(BaseModel)
 What a connection made one way holds, and how it is obtained.
 
 `oauth`: a grant obtained through `oauth` and no `fields`. `form`: the `fields` the
-person fills (a pasted token is a form of one secret field) and no `oauth`.
+person fills (a pasted token is a form of one secret field). `none`: nothing. `external`: what
+the way's page yields, beside the `fields` the person fills before it opens.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `model_config` | — |
-| `kind` | `Literal['oauth', 'form']` |
+| `kind` | `CredentialKind` |
 | `oauth` | `OAuthSignIn \| None` |
 | `fields` | `list[ConfigFieldSpec]` |
 
@@ -216,7 +275,9 @@ class ConnectorWay(BaseModel)
 One way to connect a connector: its `id` (what a connect names), its `label`, its credential.
 
 `hosts` are the host names a connection made this way reaches from a session, over the way's
-non-secret fields; only an agent kind's sign-in connector declares them.
+non-secret fields; only an agent kind's sign-in connector declares them. `page` is an
+`external` way's page, under the item's mounted routes. `setting` is a setting the item
+declares: the way is offered only while the deployment sets it.
 
 **Attributes**
 
@@ -227,27 +288,63 @@ non-secret fields; only an agent kind's sign-in connector declares them.
 | `label` | `str` |
 | `credential` | `WayCredential` |
 | `hosts` | `list[WayHost]` |
+| `page` | `str \| None` |
+| `setting` | `str \| None` |
 
 
-## connector_ways_refusal
+## ConnectorNoun
 
-`tai42_contract.connectors.providers.connector_ways_refusal`
+`tai42_contract.connectors.providers.ConnectorNoun`
 
 ```python
-connector_ways_refusal(item: str, connector: ConnectorDescriptor) -> str | None
+class ConnectorNoun(KindNoun)
 ```
 
-The refusal of a connector's ways, naming `item`; `None` when sound.
+The word for `one` of a connector's connections and for `many`.
 
-A connector declaring no way or one way twice, and a way whose `hosts` read a key that is not
-one of its non-secret fields, are refused.
+**Attributes**
 
-**Parameters**
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
 
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `item` | `str` | — | — |
-| `connector` | `ConnectorDescriptor` | — | — |
+
+## DetailsLabel
+
+`tai42_contract.connectors.providers.DetailsLabel`
+
+```python
+class DetailsLabel(BaseModel)
+```
+
+The `label` a fact of a connection's details is shown by, the fact named by its `key`.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `key` | `str` |
+| `label` | `str` |
+
+
+## ConnectorLines
+
+`tai42_contract.connectors.providers.ConnectorLines`
+
+```python
+class ConnectorLines(BaseModel)
+```
+
+A connector's own copy: `about` where its server runs, `connect` what a person reads as they connect.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `about` | `str \| None` |
+| `connect` | `str \| None` |
 
 
 ## ConnectorDescriptor
@@ -258,13 +355,17 @@ one of its non-secret fields, are refused.
 class ConnectorDescriptor(BaseModel)
 ```
 
-The connector block an item ships: its `id`, its ways, and its sub-services.
+A connector's declaration: its `id`, its words, its ways, and its sub-services.
 
 `ways` are offered in their order; a connection holds exactly one way's values. At most one
 way is `oauth`: the connector's vendor app, one per connector, is that way's client.
 `sub_services` are the remote MCP servers or entry points the connector's connections reach
 (empty for an item that hands the connection to its own client). `category` is the seeded
-connector category the directory groups the connector under.
+connector category the directory groups the connector under. `noun` names its connections in
+every text; `details_labels` name the facts in a connection's details, one without a label
+shown by its key. `session_ttl` is how long a connection made with it lives without being used, in
+seconds or as an ISO-8601 duration; the installation's value where none is declared. A plugin item's
+`cardinality` is the one its kind gives, written by the install.
 
 **Attributes**
 
@@ -273,10 +374,15 @@ connector category the directory groups the connector under.
 | `model_config` | — |
 | `id` | `str` |
 | `category` | `str` |
+| `noun` | `ConnectorNoun` |
+| `cardinality` | `ConnectorCardinality` |
 | `ways` | `list[ConnectorWay]` |
 | `sub_services` | `dict[str, SubServiceDescriptor]` |
 | `pkg_manager` | `Literal['uvx', 'npx'] \| None` |
 | `pkg_version` | `str \| None` |
+| `details_labels` | `list[DetailsLabel]` |
+| `lines` | `ConnectorLines` |
+| `session_ttl` | `timedelta \| None` |
 
 ### Members
 
@@ -305,7 +411,7 @@ The way `way_id` names, or `None` when the connector declares none of that id.
 oauth_way: ConnectorWay | None
 ```
 
-The connector's one `oauth` way, or `None` when every way is a form.
+The connector's one `oauth` way, or `None` when no way is one.
 
 
 #### sign_in
@@ -342,6 +448,85 @@ The one MCP server URL every sub-service of a discovered sign-in shares.
 
 Raises `RuntimeError` for a connector whose sign-in is not discovered (a caller bug).
 
+
+
+## connector_ways_refusal
+
+`tai42_contract.connectors.providers.connector_ways_refusal`
+
+```python
+connector_ways_refusal(source: str, connector: ConnectorDescriptor) -> str | None
+```
+
+The refusal of a connector's ways, prefixed by `source`; `None` when sound.
+
+`source` names where the declaration is read from: `plugin item <item>` or `connector <name>`.
+A connector declaring no way or one way twice, and a way whose `hosts` read a key that is not
+one of its non-secret fields, are refused.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `source` | `str` | — | — |
+| `connector` | `ConnectorDescriptor` | — | — |
+
+
+## item_connector_refusal
+
+`tai42_contract.connectors.providers.item_connector_refusal`
+
+```python
+item_connector_refusal(item: str, connector: ConnectorDescriptor) -> str | None
+```
+
+The refusal of the connector plugin item `item` ships, by its ids then its ways; `None` when sound.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `item` | `str` | — | — |
+| `connector` | `ConnectorDescriptor` | — | — |
+
+
+## sourced_refusal
+
+`tai42_contract.connectors.providers.sourced_refusal`
+
+```python
+sourced_refusal(source: str, refused: ValidationError) -> ValidationError
+```
+
+`refused` with each refusal's text prefixed `<source>: `, its place, type and input kept.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `source` | `str` | — | — |
+| `refused` | `ValidationError` | — | — |
+
+
+## read_item_connector
+
+`tai42_contract.connectors.providers.read_item_connector`
+
+```python
+read_item_connector(item: str | None, value: Any, handler: ValidatorFunctionWrapHandler) -> Any
+```
+
+What `handler` reads of `value`, plugin item `item`'s connector, each refusal naming the item.
+
+`item` is `None` where the item's own name was refused: the refusals then stand as they are.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `item` | `str \| None` | — | — |
+| `value` | `Any` | — | — |
+| `handler` | `ValidatorFunctionWrapHandler` | — | — |
 
 
 A connector way's hosts: the host names a way declares over its non-secret fields, and their expansion.

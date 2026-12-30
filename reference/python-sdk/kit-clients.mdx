@@ -22,8 +22,8 @@ class ClientDisconnectedError(Exception)
 
 Raised when a client disconnects unexpectedly and is removed from the cache.
 
-This is not a permanent failure — retrying the operation will cause a fresh
-client to be created automatically.
+This is not a permanent failure — the next use creates a fresh client. The request it
+was lost on may have been run, unless `ClientRequestNotRunError` says otherwise.
 
 
 ## ClientSettings
@@ -76,7 +76,7 @@ through `current`, which rebuilds it after a classified disconnection.
 `tai42_kit.clients.base.PooledClient.pool_key`
 
 ```python
-pool_key(self, **kwargs) -> str
+pool_key(self, **kwargs) -> PoolKey
 ```
 
 The pool this client leases for `kwargs`: two calls with equal keys share one pooled client.
@@ -99,7 +99,9 @@ async current(self, **kwargs) -> AsyncIterator[T]
 Lease the pooled client for `kwargs`, creating it on first use.
 
 A disconnection inside the body evicts and closes the client and raises
-`ClientDisconnectedError`; retry to rebuild it. On a loop its end has
+`ClientDisconnectedError`, as `ClientRequestNotRunError` where the request
+it was lost on is known not to have been run (`_request_was_not_run`); the next
+lease rebuilds it. On a loop its end has
 marked closing (`tai42_kit.loop_closing`) a new lease raises
 `RuntimeError`; a lease held from before keeps its client.
 
@@ -118,7 +120,7 @@ marked closing (`tai42_kit.loop_closing`) a new lease raises
 async close(self, **kwargs) -> None
 ```
 
-Drop the current epoch's client for `kwargs`, pooled or still being created, and close it.
+Drop the current epoch's client for `kwargs` in the current scope, pooled or being created, and close it.
 
 One a lease still holds takes no new lease and closes on its last release; one still being
 created serves the caller it is created for alone, and closes when that caller's lease ends.
@@ -138,7 +140,7 @@ created serves the caller it is created for alone, and closes when that caller's
 async close_where(self, match: Callable[[dict], bool]) -> int
 ```
 
-Drop and close every client of the current epoch whose identity `match` accepts.
+Drop and close every client of the current epoch, of every scope, whose identity `match` accepts.
 
 Returns how many were pooled.
 
@@ -364,8 +366,10 @@ advance_client_epoch() -> int
 Advance the process-wide client epoch and return the epoch just retired.
 
 New `current()` leases pool under the new epoch; the retired epoch's pools
-stay live until their last lease releases (or `drain_epoch` force-closes
-them at a deadline). The same counter stamps cached settings instances.
+stay live until their last lease releases, or until their loop closes them:
+the idle ones (`close_retired_clients`), or all at a deadline (`drain_epoch`).
+The keepers of loops nobody runs now are told
+(`tai42_kit.clients.epoch_watch`). The same counter stamps cached settings instances.
 
 
 ## client_ctx
@@ -396,6 +400,21 @@ on exit; otherwise the client is pooled and reused per event-loop + connection p
 | `settings` | `ClientSettings \| None` | `None` | — |
 | `fresh` | `bool` | `False` | — |
 | `kwargs` | `Any` | `{}` | — |
+
+
+## connection_scope
+
+`tai42_kit.clients.scope.connection_scope`
+
+```python
+connection_scope: ContextVar[Hashable | None] = ContextVar('connection_scope', default=None)
+```
+
+The scope pooled clients are leased, and built models kept, under; `None` is the scope of a caller that set none.
+
+A lease under a scope shares its client only with leases under an equal scope, and the client is
+created in a context holding the scope and nothing else of the caller's. Whoever opens connections
+differently per scope sets it and reads its own value back; to the pool the value is opaque.
 
 
 ## current_client_epoch
