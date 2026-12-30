@@ -16,10 +16,9 @@ runs as.
 A message reaches the bridge through one of two doors, chosen per route:
 
 - **`channel`** — a messaging provider's webhook delivers an inbound message. The
-  route is matched by the `(channel, our_identity)` pair — the registry name of an
-  installed channel (see `tai channels list`) and the medium address the client texted (a phone number, a chat, a Slack
-  conversation). The answer is delivered back through the same channel's adapter,
-  sent **from** the identity the client texted.
+  route is matched by the channel (see `tai channels list`) and the account the client
+  wrote to: a phone number, a bot, a Slack workspace. The answer is delivered back through
+  the same channel's adapter, sent **from** that account.
 - **`api`** — an authed caller `POST`s to
   `/api/conversations/{route_name}/messages`. The answer is delivered by a signed
   HTTPS callback to the route's `callback_url` when it declares one, returned inline
@@ -48,13 +47,18 @@ to what a turn runs — an agent, a session or a tool — and the execution key 
 It may also carry the [control mode](#control-mode-and-operator-messages) its threads start in,
 the [overlap policy](#when-messages-overlap), and the programs that shape a turn, below. The
 fields of a route are in the
-[HTTP API reference](/reference/api/index). `tai channels list`
-shows the installed channels, each with its hint for `our_identity`.
+[HTTP API reference](/reference/api/index).
 
-A `channel` route's `(channel, our_identity)` pair is unique — a second route
-claiming the same identity is refused at write, so every inbound message resolves
-to exactly one route. Many rows may share one channel, each with its own identity,
-so one provider account fans out to many targets.
+A `channel` route names the account it answers for. On a channel whose accounts are
+[connections](/concepts/connectors#channels), the route names one in `connection_id`, and the server
+writes its `our_identity` from it. On any other channel, such as `web`, you type `our_identity`
+yourself. `tai channels list` shows the installed channels, each with its `connector_id`, or with its
+hint for `our_identity` where it has no connector.
+
+An account has one route: a second route claiming it is refused at write, so every inbound
+message resolves to exactly one route. Many routes may share one channel, each with its own
+account. [The account of a channel
+route](/reference/conversation-bridge#the-account-of-a-channel-route) has the rules and the refusals.
 
 Manage the table from the [Studio Conversations screen](/studio/screens#conversations),
 the `tai conversations` CLI, or the `/api/conversations` routes; see the
@@ -81,7 +85,8 @@ route and address as each one's label, and answers their asks as the owner.
 **A session target.** The route's `runs_as` key must be a key of the session's owner
 (`400 session <id> is not yours` at the create and at the owner's edit). A route whose
 session has ended, or whose key cannot be bound, answers each message with the route's
-`unavailable` reply ("This line is not available right now.").
+`unavailable` reply ("This line is not available right now."). A message for an account that no
+working connection serves reaches no route: it is dropped and logged, and the client is sent nothing.
 
 **The programs of a session's turn.** On an `agent` or `session` target:
 
@@ -265,8 +270,8 @@ It takes the language as `locale` and returns the canonical tag, `{"locale": "de
   language again is harmless. It is kept as long as a
   [control-mode override](/reference/conversation-bridge#control-mode) is, and is deleted with the
   thread.
-- **Linking or unlinking a channel can move the participant to another thread**, and each thread
-  has its own statement.
+- **Linking or unlinking a channel can move the participant to another thread**, and the statement
+  goes with them. Where both linked conversations have one, the one the code was sent in wins.
 - **How the run ends does not matter.** A run that sends only a form, that waits for an answer,
   that returns nothing or that fails has stated it all the same.
 - **Nothing is required.** A run that states no language leaves the conversation's as it was.
@@ -285,6 +290,20 @@ Give both or neither.
 The call fails, and states nothing, when the tag is malformed, when the run is in no conversation
 and names none, when the channel does not send to the recipient, or when no route serves the
 address.
+
+### A run shows that it is working
+
+The channel's typing indicator shows by itself while a run owes its reply. A run that wants to
+start or stop it by hand calls the builtin `signal_working` tool. Load its module in the manifest:
+
+```yaml
+tools:
+  - title: working-signal
+    module: tai42_skeleton.tools.builtin.working_signal
+```
+
+[The working-on-it signal](/reference/conversation-bridge#the-working-on-it-signal) says when the
+indicator shows and what the tool answers.
 
 ### Rich, multi-message answers
 
@@ -445,7 +464,8 @@ route it ends `silent` with `answer_status: "error"`, and on an **api** route it
 An operator hears of it from the log and from a [platform
 event](/reference/conversation-bridge#the-failed-turn-platform-event) a hook can act on. Once
 a session has taken a message or an event, a failure of the session's own turn is in that
-session's log alone: it is not on the route's record and fires no such event. A session's reply
+session's log: it is not on the message's record and fires no such event. The line the participant
+is sent for it is a record of its own, with the `error` outcome. A session's reply
 that cannot be built fires no such event either; it is logged at ERROR with its record when the
 participant is sent no line.
 
@@ -461,7 +481,9 @@ each outcome is delivered):
 - **Know / cancel** (`running`) — `continue` leaves a running turn alone; `cancel` cancels it
   cooperatively in favour of the newer message, which runs instead.
 - **Carry** (`deliver`) — `one` runs a turn per message; `all` carries every message accepted
-  since the last turn started into one turn, in order.
+  since the last turn started into one turn, in order. A
+  [pairing message](/reference/conversation-bridge#a-pairing-message-is-a-turn-of-its-own) is a turn
+  of its own: it is carried into no other turn, and what follows it rides no turn begun before it.
 - **Settle** (`settle_seconds`) — hold a turn back a few seconds after its lead message so a
   burst rides one turn rather than several.
 
@@ -485,7 +507,9 @@ learn a newer message is waiting and yield before an expensive or irreversible s
 - `current_conversation_turn()` returns the turn in flight (its lead message and route), or
   `None` outside any turn.
 - `app.conversations.pending_messages(after=<the lead message id>)` returns the participant
-  messages accepted after the lead on its own thread and not yet carried into a turn.
+  messages accepted after the lead on its own thread and not yet carried into a turn. It never
+  lists a [pairing message](/reference/conversation-bridge#a-pairing-message-is-a-turn-of-its-own),
+  so no turn gives way to one.
 
 A body that finds something pending stops early by raising `TurnSupersededError(successor_id=…)`
 — the same outcome a cancel produces: no reply, no error, no delivery. `TurnSupersededError` is a
@@ -511,8 +535,9 @@ A route's `initial_mode` is the default; a per-thread override wins over it, so 
 mode in force for a thread is its override when one is set, else the route default. A
 linked person's aggregated thread with no override defaults to `manual` when **any**
 route the person spans sets `initial_mode: manual`, else `agent` — one operator control
-decision covers every channel they paired. The override carries the answer records'
-retention TTL and is **refreshed on thread activity** — each accepted inbound and each
+decision covers every channel they paired. The override is kept for the
+route's answer retention, or, on a linked person's thread, for the longest among the routes
+the person spans, and is **refreshed on thread activity** — each accepted inbound and each
 operator send — so it expires *with* the conversation: a thread that falls quiet past
 the retention window loses its override along with its records, and a returning address
 starts again at the route default. An explicit thread

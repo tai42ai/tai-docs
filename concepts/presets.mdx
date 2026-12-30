@@ -70,41 +70,82 @@ or a fleet `reload_config`, to reconverge the named workers.
 ## Conflicted records
 
 A preset whose stored body can no longer bind — its base tool or an extension it
-names was removed since it was authored — is **quarantined** rather than dropped.
+names is gone since it was authored — is **quarantined** rather than dropped.
 It stays visible in the listing with `conflicted: true` and a human-readable
-`conflicted_reason` explaining the cause (`null` when the record is healthy). A
-conflicted record is **delete-only**: save-version, rollback, rename and the `rename`
-holders preview all reject it with a `409`, and only `delete` clears it (a hard store
-removal that touches no registration). A record whose name a live tool holds (refused
-because "its name is occupied by an existing tool") removes nothing from the live
-tools: its delete is never held, runs no delete cascade and changes no organization
-overlay row. Any other conflicted record is the only claimant of its name: its delete
-is refused (`409`) while anything still uses the name, exactly as a live preset's is,
-and a boot or a configuration reload restores the record once its base is back, so the
-delete is for a base that will not return. This field is the only place the cause is
-reported.
+`conflicted_reason` explaining the cause (`null` when the record is healthy).
+
+A conflicted record takes no new version and no rollback: each is refused with
+`409 preset '<name>' is conflicted: <reason>`, and so are a rename and the `rename`
+holders preview, unless the preset [lost its name](#a-preset-that-lost-its-name).
+
+The record is bound again once its cause is gone, with nothing for you to do: when the
+tool server its base comes from is back and its tools are bound, and at every boot and
+configuration reload. Delete it when the base will not return. The delete is a hard
+store removal that touches no registration, and it is refused (`409`) while anything
+still uses the name, exactly as a live preset's is. A record whose name a live tool
+holds is the exception: its delete removes nothing from the live tools, so it is never
+held, runs no delete cascade and changes no organization overlay row.
 
 A preset is quarantined when its base tool's MCP server or an extension it names is
-removed. Unpicking its base tool from the server's selection is refused instead (a
+removed, and when that server is listed again and no longer has the tool. That holds for a
+server in the manifest and for a [connector](/concepts/connectors)'s, one a member made
+included. The reason tells the two apart: `its base tool '<tool>' is not a registered tool`
+while the server is still there, `tool <tool> does not exist (deleted)` once it is gone.
+
+Unpicking its base tool from the server's selection is refused instead (a
 `409` naming the preset; see [Unpicking a used
 tool](/concepts/manifest#unpicking-a-used-tool)), so a pick never quarantines a preset.
-A stored preset's name is never mounted as an MCP tool, on any worker, at boot or on a
-reload: the server's advertised-tools row for that name reports `preset_conflict` as
-its `unbound_reason`. A preset refused because "its name is occupied by an existing
-tool" collides with a tool outside MCP (a manifest or plugin tool).
+
+A server can list the tool and still not have it bound. `tai mcp tools <title>` shows every
+tool the server listed and, for a selected one that is not bound, its `unbound_reason`:
+
+- `name_too_long` — its served name, `<prefix>__<tool>`, is longer than 64 characters.
+- `unusable_schema` — its input schema cannot be turned into a tool's arguments.
+- `pending_bind` — any other cause: the server is being bound now, its next reload binds the
+  tool, or the tool's name is taken.
+
+A preset never takes an MCP tool's name, nor the other way round: a served MCP tool's name
+holds `__`, and a preset's name may not.
+
+### A preset that lost its name
+
+A preset is **displaced** when another tool or preset takes its name. Its
+`conflicted_reason` reads `its name '<name>' is taken`, and its `displaced_from` carries
+that name (`null` on every other record). It has one of two forms:
+
+- **Where it stands.** A tool of the platform's own, or one a module the manifest names
+  registers, is bound under the name. The record keeps its name and nothing stored changes.
+- **Under a key of its own.** A [plugin's default preset](#plugin-shipped-defaults) takes
+  the name. The record moves, with its versions, its owner and its overlay row, to
+  `<name>~<n>`, where `<n>` is the lowest number from 1 that no record holds. No preset can
+  be created under such a name or renamed to one, and no tool is served under it, so the
+  record stays conflicted until it is renamed.
+
+The preset's owner gives it a new name, or deletes it:
+
+```bash
+tai presets rename greet~1 greeter
+```
+
+The rename asks no holder: whatever uses the lost name uses the tool that took it. For
+the same reason its `rename` preview lists none.
 
 ## Plugin-shipped defaults
 
 A [plugin](/concepts/marketplace) may ship **default presets** — preset definitions it declares
-in code, which the platform seeds at boot. A declared default is created when it is
-absent and upgraded in place when the plugin's shipped definition changes across
-releases, so a fresh install and an upgrade both land the current default without
-any operator step. The seeding is one-directional and deferential: a seeded default
-stays plugin-owned only while it is untouched, and the first time an operator edits
-it the preset becomes operator-owned and the plugin never overwrites it again. A
-seed likewise fills a default's display name, tags, or folder only where the
-[organization overlay](/concepts/tool-organization) leaves them unset, never over an
-operator's own label.
+in code with `tai42_app.presets.register_seed`, which the platform seeds at boot and at
+every configuration reload. A default is created when its name is free, together with the
+display name, tags and folder the plugin gives it in the
+[organization overlay](/concepts/tool-organization). It belongs to the deployment and is
+shared with everyone.
+
+A default that stands under its name is left as it is: a later seeding overwrites neither
+its body nor its overlay row, even when a new release of the plugin declares it
+differently. Deleting or renaming it frees the name, so the next boot or reload creates
+the default again.
+
+Any other preset that holds the default's name, whoever owns it, is moved off the name and
+[loses it](#a-preset-that-lost-its-name) to the default.
 
 ## Baked values are a may-run boundary
 
@@ -184,10 +225,13 @@ tai presets rollback <name> <version>
 The [`tai presets` reference](/reference/cli/presets) holds every command. Beyond the
 create/version/rollback core, these acts have rules of their own:
 
-- **`validate`** — a dry-run that reports whether a draft would be accepted,
-  running the exact pre-write checks the create (new name) or save-version
-  (existing name) route runs, without writing anything. A malformed request is a
-  `400`; a valid or invalid draft is both a `200` carrying a `valid` verdict.
+- **`validate`** — a dry-run of the create: it runs the checks the create runs on a
+  draft, without writing anything. A name that is taken is an invalid draft here too, with
+  the text the create refuses it with, `<name> is taken by <holder>`. A malformed request
+  is a `400`; a valid or invalid draft is both a `200` carrying a `valid` verdict.
+- **`validate-version`** — the same dry-run for a new version of an existing preset, with
+  the checks save-version runs. For a [conflicted record](#conflicted-records) the verdict
+  is the refusal the save would answer.
 - **`referees`** — the holders preview: every live holder the given `action`
   (`rename` or `delete`) would be refused on, the same gather that action's gate reads,
   so a UI (or you) can preflight it. The list is the full union: the other presets
@@ -200,8 +244,9 @@ create/version/rollback core, these acts have rules of their own:
   those branch names too (a preset composing `<preset>_<extension>`, a schedule firing
   it, and so on); a holder of a branch names the branch. For a [conflicted
   record](#conflicted-records) the preview answers as its action's gate does: `rename`
-  is the same `409`, and the `delete` of a record whose name a live tool holds has no
-  holders, since it removes nothing. Each holder is one `ReferenceHolder` entry, naming
+  is the same `409`, or no holders for a preset that [lost its
+  name](#a-preset-that-lost-its-name), and the `delete` of a record whose name a live tool
+  holds has no holders, since it removes nothing. Each holder is one `ReferenceHolder` entry, naming
   what holds the reference and where inside it. The list is the caller's view (see [Holders a
   role cannot
   read](#holders-a-role-cannot-read)).
@@ -216,9 +261,12 @@ create/version/rollback core, these acts have rules of their own:
   the old name torn down; a cascade that raises undoes the rename — the cascades already
   applied re-key back, the new name is unbound, the record re-pointed — and the rename
   answers a `500` carrying the cascade's message. It also rejects
-  a conflicted record (`409`) and a no-op rename (`400`). Display metadata is not a
-  behavioral reference: a tool's [organization overlay](/concepts/tool-organization)
-  follows the name across a rename rather than blocking it.
+  a conflicted record (`409`) and a no-op rename (`400`). A preset that [lost its
+  name](#a-preset-that-lost-its-name) is the one conflicted record it serves: no holder is
+  asked, and where a tool holds the name it leaves, what is kept under that name stays with
+  the tool. Display metadata is not a behavioral reference: a tool's [organization
+  overlay](/concepts/tool-organization) follows the name across a rename rather than
+  blocking it.
 - **`delete`** — removes the preset and each extension branch tool bound off it. The
   delete, its preview and every delete referee read all of those names, and the delete
   is refused with a `409` listing every holder of any of them — another preset whose
@@ -240,18 +288,24 @@ create/version/rollback core, these acts have rules of their own:
 
 ### Holders a role cannot read
 
-Every holder list shown to a caller, in a preview or a refusal, shows each holder by name only
-when the caller's role may read the holder's `tag`. The
-holders of one `kind` and `tag` the role cannot read come back as one **count holder** in
-their place: its `kind` and `tag`, `name` set to the tag, a `locator` of only `{"count": n}`,
-and the summary `<kind>: <n> not readable with your role`, for example
-`schedule: 1 not readable with your role`. A refusal that holds such a count ends by naming
-who can clear it: `ask someone with access to 'schedules' to remove those references first`
-when every holder is counted, or `remove those references first; the others need someone
-with access to 'schedules'` when some are named. An admin, and every caller when access
-control is off, reads every holder by name; with access control on and no caller bound,
-every holder is counted. The gate refuses on the full list either way: a count holder blocks
-the action as the holders it stands for do.
+Every holder list shown to a caller, in a preview or a refusal, shows a holder by name only
+when the caller may read it: the caller's role reads the holder's `tag` and, where the holder
+is a record somebody owns (a preset or a schedule, say), the record is the caller's own or
+[shared with them](/concepts/ownership#private-until-shared). The other holders of one `kind`
+and `tag` come back as one **count holder** in their place, beside the ones shown by name: its
+`kind` and `tag`, `name` set to the tag, a `locator` of only `{"count": n}`, and a summary that
+says why:
+
+- `schedule: 1 not readable with your role` — the role does not read the tag.
+- `schedule: 1 you may not read` — the role reads the tag, and the record is another's.
+
+A refusal that holds such a count ends by naming who can clear it: `ask someone with access to
+'schedules' to remove those references first` when every holder is counted, or `remove those
+references first; the others need someone with access to 'schedules'` when some are named. For
+records of others it names `their owners`. An admin's role reads every tag, and another's
+private record is still counted. With access control off every caller reads every holder by
+name; with access control on and no caller bound, every holder is counted. The gate refuses on
+the full list either way: a count holder blocks the action as the holders it stands for do.
 
 ### Plugin referees
 
@@ -264,7 +318,9 @@ from asked name to the list of `ReferenceHolder` entries holding that name. A na
 nothing on is left out or maps to `[]`; a key that was not asked, or any other answer, fails
 the action. A referee only reads: the preview calls it too. Every `ReferenceHolder` carries
 the `tag` of the feature its holder lives under, the tag a role's grant map names, so the
-caller's view can count the holders that role cannot read:
+caller's view can count the holders that role cannot read. Where the holder is a record
+somebody owns, its `owned_kind` is the key of that record's kind, so the view can count the
+records out of the caller's reach too:
 
 ```python
 from tai42_contract.app import tai42_app
@@ -291,6 +347,13 @@ tai42_app.tools.register_rename_referee(alert_rule_holders)
 tai42_app.tools.register_delete_referee(alert_rule_holders)
 ```
 
+A delete referee answers for one **kind** of name, and is never asked a name of another.
+Registered without a kind it answers for tool names, where any holder refuses the delete. A
+plugin whose records name things of an owned kind registers one more referee per such kind,
+with that kind's key as the second argument of `register_delete_referee`. It is asked, with
+every name of that kind together, when an account's end removes the account's things; its
+holders are shown as what depends on each thing, and refuse nothing.
+
 ### Plugin cascades
 
 A referee blocks an action on a reference the author must update; a plugin whose records
@@ -302,7 +365,15 @@ new name is bound, before the old name is torn down; it re-keys what the plugin 
 the old name onto the new. A cascade that raises fails the rename, and the platform undoes
 it by calling every cascade it already applied with the names swapped: a cascade is its own
 undo, so a re-key onto a name that already holds records is an error it raises, never a
-merge. The platform does not order the cascades among themselves. A **delete cascade**
+merge. The platform does not order the cascades among themselves.
+
+A preset that [loses its name](#a-preset-that-lost-its-name) to a default runs the rename
+cascades too, with no referee asked: once as its record moves to `<name>~<n>`, a name nothing
+is bound under, and once more as its owner renames it from there. Each time they are called for
+the record's own name alone. They are not called when the name it leaves is held by a tool: what
+is kept under that name is the tool's.
+
+A **delete cascade**
 (`tai42_app.tools.register_delete_cascade`) is called once with each tool name a delete
 removes, after every referee has allowed the delete and before the record is removed, and
 removes what the plugin holds under it.
@@ -498,8 +569,7 @@ A base tool can declare the authorization tier that fences it. Declaring the adm
 enforced at the shared preset chokepoint on every authoring door — and **running**
 it, so a preset authored over a fenced base inherits the fence at run time. The
 default stays the presets' own `write` for a base tool with no declaration;
-`sandbox_exec` declares `fenced`, because registering and running a runnable code
-tool is an admin act. See [fenced tools](/guides/build-a-tool#fenced-tools) and the
+`sandbox_exec` declares `fenced`. See [fenced tools](/guides/build-a-tool#fenced-tools) and the
 [sandbox concept](/concepts/sandbox#running-code-as-a-named-tool).
 
 See the [create-and-version-a-preset guide](/guides/create-and-version-a-preset)

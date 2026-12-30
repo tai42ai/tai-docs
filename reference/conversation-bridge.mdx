@@ -24,31 +24,71 @@ operation. It checks, in order, and a refusal at any step leaves an existing row
    merely be registered, and so must a channel row's `channel`. An unknown one is a `400`
    with one line per miss, for example `route target agent 'ghost' is not a registered agent`
    or `route channel 'ghost' is not a registered channel`.
-2. The caller must be allowed to **bind** the route's `runs_as` key (a pass-role
-   decision), and a `session` target's `target_name` must name a session of the route's
-   owner (`400 session <id> is not yours` otherwise).
-3. The route write: the target's bind check (a refusal is a `422` carrying the refusal
-   lines), then a `tool` target's jq programs compile, then a `channel` row's
-   `(channel, our_identity)` pair is stored canonical and must be unclaimed. The expression,
-   identity and claim refusals are a `400` prefixed `invalid conversation route:` — for example
-   `invalid conversation route: invalid start_expr: …` or
-   `invalid conversation route: channel 'twilio' identity '+14155238886' is already routed by 'chat-line'`.
-   Last, a change of `door` on a route that holds threads is refused with a `400` of its own
-   text, for example
-   `conversation route 'chat-line' holds 2 thread(s) opened on its 'api' door and cannot be changed to 'channel': delete the route …`.
+2. The route's `runs_as` must name a key of the route's owner, whoever asks
+   ([the bind rules](#the-fire-path-authorization-model)), and a `session` target's
+   `target_name` must name a session of the route's owner (`400 session <id> is not yours`
+   otherwise).
+3. A `channel` row must name its [account](#the-account-of-a-channel-route) the way its channel
+   takes it. A refusal here is a `400`.
+4. The route write: the target's bind check (a refusal is a `422` carrying the refusal
+   lines), then the route's jq programs compile, then a `channel` row's `our_identity` is
+   stored canonical and must be unclaimed. A refused program is a `400` prefixed
+   `invalid conversation route:`, for example
+   `invalid conversation route: start_expr is refused: …`. An account another route of the channel
+   holds is a `409`, `<account> is routed by <route_name>`, whoever owns the two routes.
+   Last, a route that holds threads cannot move between an `api` and a `channel` door. The refusal
+   is a `400` of its own text, for example
+   `conversation route 'chat-line' holds 2 thread(s) opened on its 'api:conversations-messages' door and cannot be changed to 'channel:twilio': delete the route …`.
 
 An `api` row that declares a `callback_url` mints a `callback_secret` returned **once** in
-the create result and never re-readable. A [backup restore](/operate/backup-and-restore#restoring-stored-definitions)
-runs the same route write (step 3) per row; the target's existence is checked only at this
-door.
+the create result and never re-readable.
+
+A [backup restore](/operate/backup-and-restore#restoring-stored-definitions) runs the same route
+write (step 4) per row, after taking `our_identity` anew from the connection the row names. A row
+whose channel is not registered keeps the `our_identity` it holds. The target's existence is checked
+only at this door.
 
 ```bash
 tai conversations create chat-line \
   --door channel:twilio --target-name chat --runs-as chat-bot \
-  --identity whatsapp:+14155238886
+  --connection '<connection id>'
 ```
 
 Every flag is on [`tai conversations create`](/reference/cli/conversations).
+
+### The account of a channel route
+
+A route on a channel answers for one account of that channel: a number, a bot, a workspace. How the
+route names it depends on the channel, and `tai channels list` shows which way each one takes:
+
+- **A channel with a `connector_id`** — the account is a [connection](/concepts/connectors#channels)
+  of that connector. The route names it in `connection_id` (`--connection`), an id
+  `tai connections list` prints. The connection must be the route owner's own or a shared one. The
+  server writes `our_identity` from the connection's account at every write.
+- **A channel without one**, such as `web` — the route gives `our_identity` itself (`--identity`).
+  The channel's `identity_hint` says what to type.
+
+One account answers through one route, whichever connection of it the route names. A route whose
+connection was disconnected keeps the account until you edit or delete the route.
+
+| Refusal (`400`) | When |
+| --- | --- |
+| `our_identity is written from the connection: give connection_id` | You give `our_identity` on a channel with a connector. |
+| `a <channel> route needs a connection: set connection_id` | You give no connection on a channel with a connector. |
+| `connection <id> is not yours` | The connection is neither the route owner's nor shared, or does not exist. |
+| `connection <id> is not a <channel> connection` | The connection is of another connector. |
+| `connection <id> has no account identity` | The connection names no account to answer for. |
+| `a <channel> route names no connection: <channel> has no connector` | You give a connection on a channel without a connector. |
+| `a <channel> route needs an identity: set our_identity` | You give no identity on a channel without a connector. |
+
+The write does not check that the connection works. Every send on the route reads it for the
+route's owner. Where the owner cannot use it, nothing goes out and the send fails. The owner reads
+the reason under `connection.refusal` on the route.
+
+A send that belongs to no conversation, such as a `notify_user` to a recipient outside one, has no
+route to take an account from. It goes from the connection that `CHANNEL_<NAME>_DEFAULT_CONNECTION`
+names by its id (`CHANNEL_WHATSAPP_DEFAULT_CONNECTION`, for example). With the setting unset, such a
+send is refused.
 
 ## Route targets and the tool programs
 
@@ -217,6 +257,9 @@ on the door. On a `channel` route the record ends in the terminal `silent` state
 nothing is sent to the client. On an `api` route the silence is **communicated**: the
 turn rides the normal delivery pipeline and its callback (or sync-wait reply) carries
 `status: "silent"` with no `answer` text, so the caller still gets a terminal result.
+A [model call](/concepts/agents#stop-after-a-tool) that ends on a stop tool results in `null`, so
+the turn is silent unless a `reply_expr` makes a reply of it: the tool has already spoken to the
+person.
 A mapping fault, a denied or failed dispatch, a wrong-typed result, or a tool turn
 whose run **fails** is a client-safe `error` outcome instead. A failing target raises the
 contract's `RunTerminalFailed` (a run's `error`, `stopped`, or `aborted` terminal arrives
@@ -288,7 +331,7 @@ aggregated thread the list spans every route the person writes on.
 | `origin` | `client`, `operator`, or `send`, as on the [record](#the-read-doors). |
 | `target_action` | The record's own field: what the turn did to the route's target — `started`, `resumed`, `taken`, or `none` — and `null` on a record that is not a turn or where it is not known. See [the read doors](#the-read-doors). |
 | `target_kind`, `target_name` | The record's own fields: the target the turn ran against — another target's turn when the route was moved — and `null` on a record no turn ran for. |
-| `inbound` | What the participant sent: `{id, kind, source, text}`, plus the optional keys a turn's own payload carries (`form`, `form_tag`, `attachments`, `location`, `reply_to`) when the message carried them, and `event` (`{id, kind, payload}`) on an event turn. `null` on a record with no inbound — an operator's message or a send. |
+| `inbound` | What the participant sent: `{id, kind, source, text}`, plus the optional keys a turn's own payload carries (`params`, `form`, `form_tag`, `attachments`, `location`, `reply_to`) when the message carried them, and `event` (`{id, kind, payload}`) on an event turn. `null` on a record with no inbound — an operator's message or a send. |
 | `outcome` | What the participant read: `status` (`answered`, `error`, `silent`, `merged`, `superseded`, or `null` while pending), `answer` (the text), and `parts` (a [rich answer](/concepts/client-conversations#rich-multi-message-answers)'s parts), each `null` when there is none. |
 
 Beside the turn's target and action, and the `id` and `source` of its inbound, an entry
@@ -331,7 +374,7 @@ as a named tool (a [preset](/concepts/presets)). A flow preset with no `input_sc
 ```bash
 tai conversations create flow-line \
   --door channel:twilio --target-kind tool --target-name my_flow --runs-as svc \
-  --identity whatsapp:+14155238886 \
+  --connection '<connection id>' \
   --start-expr '{flow_graph_kwargs: {message: .message, sender: .sender}}' \
   --reply-expr '.result.answer // null'
 ```
@@ -361,7 +404,8 @@ It is set at create with the `--overlap-*` flags (or the `overlap` object on the
   same thread: `continue` leaves it running (one turn per message), `cancel` cancels it
   cooperatively in favour of the newer message.
 - **`deliver`** — what a turn carries: `one` exactly one message per turn, `all` every message
-  accepted since the last turn started, in order, as one turn.
+  accepted since the last turn started, in order, as one turn. A
+  [pairing message](#a-pairing-message-is-a-turn-of-its-own) ends the gathering.
 - **`settle_seconds`** — a turn starts no earlier than this many seconds after its **lead**
   message was accepted, so a burst inside the window rides one turn. `0` disables the window.
 
@@ -375,6 +419,18 @@ The policy governs **participant message turns only** — records with `origin: 
 is never merged, never superseded, and never cancels a message turn. An
 [operator send](#operator-send) runs no turn, and a turn parked on an `ask` is not
 "running" — a reply while it is parked resumes through the answer ladder exactly as it does under the default policy.
+
+### A pairing message is a turn of its own
+
+On a target with multichannel on, `/link`, `/unlink` and a message that carries a
+[pairing code](/guides/link-a-person-across-channels) each run as a turn of their own, whatever the
+route's `overlap` policy:
+
+- No other message is merged into it, and it is merged into no other message's turn. A message
+  accepted after it rides no turn begun before it.
+- It cancels no running turn, and no newer message cancels it.
+- The [pending seam](/concepts/client-conversations#the-handler-can-cooperate) does not list it, so
+  a running turn never gives way to it.
 
 ### The four combinations
 
@@ -417,10 +473,13 @@ Under `deliver: one` the tool payload is unchanged from the default. Under `deli
 `tool` target) the payload gains two keys:
 
 - **`messages`** — the batch in order, each with its id, its text and the time it was accepted,
-  plus the structured keys that message carried (such as `reply_to`, the
-  message it [replied to](#replies-to-an-earlier-message)).
-- **`superseded`** — present only when non-empty: the earlier messages dropped in favour of
-  this turn, in the same shape.
+  plus the structured keys that message carried: its own `params`, `form`, `form_tag`,
+  `attachments`, `location` and `reply_to` (the message it
+  [replied to](#replies-to-an-earlier-message)).
+- **`superseded`** — present only when non-empty: every message overtaken since the last turn that
+  completed, in the same shape. A message overtaken by one that was itself overtaken is among them,
+  and so is one merged into it. A message already handed to the target is left out, with
+  what it had overtaken: the target holds them.
 
 `message` becomes the turn's **whole** text: the superseded texts then the batch texts, in
 acceptance order, joined with a blank line — so a route with no `start_expr` and a session's
@@ -450,8 +509,9 @@ The two doors deliver the outcome as they deliver `silent`:
 
 ### The cancel marker and its setting
 
-On a `running: cancel` route every participant message accept writes a per-thread marker in the
-conversations Redis — `<prefix>:overlap:cancel:{thread_id}` = `{message_id, created_at}`, TTL
+On a `running: cancel` route every participant message accept, a
+[pairing message](#a-pairing-message-is-a-turn-of-its-own)'s excepted, writes a per-thread marker in
+the conversations Redis — `<prefix>:overlap:cancel:{thread_id}` = `{message_id, created_at}`, TTL
 the thread lease — naming the newest message on the thread. The watcher a running turn arms
 reads it every `overlap_cancel_poll_seconds` and cancels the turn when the marker names a
 message newer than the turn's batch. The marker lives in the shared Redis and the watcher runs
@@ -488,17 +548,16 @@ consumes) and reaches a **tool** target's payload under its own `attachments` /
 both are untrusted transport, never schema-validated. See
 [structured participant messages](/concepts/client-conversations#structured-participant-messages).
 
-`reply_to_message_id` names the message this one replies to: the platform `message_id` of a
-message the platform delivered to the caller under it — the `message_id` on a `200` answer,
+`reply_to_message_id` names the message this one replies to: any `message_id` the platform
+delivered to the caller in this conversation, whatever its form — the `message_id` on a `200` answer,
 in a signed callback body, or on a poll-door record. The platform resolves it against the
 same thread's records into the text delivered under that id (a turn's answer, an operator's
-hand-sent message, an event turn's answer) and hands it on as
+hand-sent message, an event turn's answer, a session's reply, the late reply of a tool that paused)
+and hands it on as
 [`reply_to`](#replies-to-an-earlier-message). An id that names nothing in this thread reads
 `not_found`; an id under which nothing with text was delivered — a `silent`, `merged` or
 `superseded` marker, an answer of media only, a turn not finished yet — reads `no_text`. The
-caller's own submitted text is not what the id quotes. The value must be a UUID4; anything
-else is a `400`. A session's reply, and the late reply of a tool that paused, have ids of another
-form, so neither can be named here.
+caller's own submitted text is not what the id quotes. A blank value is a `400`.
 
 - `202 {message_id, thread_id}` — accepted; the answer is delivered later by the
   route's signed callback, or — when the route declares no `callback_url` —
@@ -508,10 +567,10 @@ form, so neither can be named here.
   returns `200` with the silent marker inline (`status: "silent"`, no answer text). On an
   `agent` or `session` route that is the outcome of every message a session takes: each reply
   comes under [a `message_id` of its own](/guides/connect-your-own-system#receive-the-callback).
-  `wait_seconds` is clamped to `sync_wait_max_seconds`. The inline answer is returned
-  **only while the caller is still connected**; a caller that hung up is answered by the
-  route's signed callback, or on a poll-only route by the poll door. A hang-up in the
-  instant the response is written still reads `delivered` at the poll door.
+  `wait_seconds` is clamped to [the route's](#a-routes-own-values) `sync_wait_max_seconds`.
+  The inline answer is returned **only while the caller is still connected**; a caller that
+  hung up is answered by the route's signed callback, or on a poll-only route by the poll
+  door. A hang-up in the instant the response is written still reads `delivered` at the poll door.
 - Refusals are loud, the caller's [rate cap](#turn-engine-bounds) and a full thread queue among them.
 
 <Note>
@@ -603,9 +662,10 @@ provider does not redeliver in a loop; the event makes an otherwise-silent drop 
   ([the route's reply texts](#the-routes-reply-texts)), else one fixed generic notice — and
   this event records the drop, so unsupported content is visible rather than
   silently discarded.
-- **`conversations_inbound_unrouted`** — emitted when a reply arrives for an address with no
-  bound conversation route. It is distinct from a rejection: an unrouted reply and a
-  recognised-but-unbridgeable content are different faults.
+- **`conversations_inbound_unrouted`** — emitted when a reply to a question, which the
+  question did not take, is handed on to the conversation and its address has no conversation
+  route. Any other message with no route is dropped with no event. It is distinct from a
+  rejection: an unrouted reply and a recognised-but-unbridgeable content are different faults.
 
 ### The working-on-it signal
 
@@ -630,22 +690,45 @@ records as the message arrives (a bridged message or a reply to a question) and 
 channel at every refresh. So a run that resumes on an answer given elsewhere — the hosted form
 page, an operator's or a caller's answer, a caller's resume, a redelivery, an expiry — shows it
 the same as one resumed by a message. A conversation the user has not written in within the
-answer retention has no such message, and a channel whose indicator binds to one
+route's answer retention has no such message, and a channel whose indicator binds to one
 shows none there.
 
 The indicator stops as the reply is about to be sent, when the turn ends with no send, when the
 reply's record leaves the in-flight delivery states, and after three refreshes in a row fail.
+For a message a session took, it stops when the session's reply is sent or when the session's turn on
+the message ends, whichever comes first.
 One stretch of showing it — from the moment a turn's target starts running, or from the answer
-to the last question standing, until the reply — is bounded by a hard ceiling: at the ceiling
-the platform stops
-refreshing the indicator until the next stretch, clearing it where the channel has a stop and
+to the last question standing, until the reply — is bounded by the route's
+`working_signal_max_seconds`: at that ceiling the platform stops refreshing the
+indicator until the next stretch, clearing it where the channel has a stop and
 letting the vendor's indicator lapse where it has none. It is best-effort and cosmetic: a signal
-failure is logged and never reaches the run.
+the channel fails to send is logged and never reaches the run.
 
 The `CONVERSATIONS_WORKING_SIGNAL_*` [settings](/reference/settings#conversationssettings) tune
-it; a ceiling of `0` disables the indicator entirely (the kill switch).
+it, and a route may set [its own ceiling](#a-routes-own-values). A ceiling of `0` turns the indicator
+off: a route's own `0` on that route, the deployment's `0` on every route that sets none.
 
 Not every channel drives it: each channel's [plugin page](/plugins) says whether it does, and how.
+
+A run can also drive the indicator of its own conversation by hand, with the builtin
+`signal_working` tool of the module `tai42_skeleton.tools.builtin.working_signal`. Use it to show the
+indicator again right after a message the run sends mid-way, or to end it once the run has sent
+its answer itself and only works on.
+
+- **`action: "start"`** shows it now, for `seconds`, or for the route's ceiling when `seconds` is
+  left out. A longer time is cut to the ceiling. While a question the run sent stands, the
+  indicator shows once the last one is answered or withdrawn. The answer is
+  `{"signal": "shown", "seconds": <the time given>}`.
+- **`action: "stop"`** takes it off, clearing it where the channel has a stop: the answer to a question the
+  run waits on does not show it again. The tool answers `{"signal": "hidden"}`. A later `start`
+  brings it back for its time alone, or until the run sends a question. A run that parks on a
+  question shows it by itself again once it is resumed.
+
+The tool takes no address: it acts only on the run it is called in, a run nested in it included. The
+turn's end stops an indicator it started. Where there is nothing to drive it answers
+`{"signal": "none", "why": …}` and the run goes on: `no conversation`, `no working signal on <channel>`
+for a channel with no indicator and for the API door, or `the signal is off` for a ceiling of `0`. A tool call an
+agent's session makes answers `no conversation`.
 
 ## The event door
 
@@ -672,7 +755,8 @@ Body (`ConversationEventSubmission`):
 }
 ```
 
-- **`address` XOR `thread_id`** — exactly one names the target thread; both
+- **`address` XOR `thread_id`** — exactly one names the target thread, each as the
+  [thread listing](#the-thread-listing) shows it (`client_address`, `thread_id`); both
   or neither is a `400`.
 - **`event.event_id`** — the idempotency key.
 - **`event.kind`** — an identifier-like label, dotted or colon-segmented where that helps
@@ -681,7 +765,7 @@ Body (`ConversationEventSubmission`):
 - **`event.payload`** — an opaque JSON object, bounded as pure transport exactly like the
   message door's `form`; never validated against any schema.
 - **`wait_seconds`** — the same bounded sync-wait window as the message door, clamped to
-  `sync_wait_max_seconds`; `0` is an async `202`.
+  the route's `sync_wait_max_seconds`; `0` is an async `202`.
 
 What the responses mean (the [API reference](/reference/api) lists the statuses):
 
@@ -696,10 +780,10 @@ What the responses mean (the [API reference](/reference/api) lists the statuses)
   declares no callback — [read back](/guides/connect-your-own-system#without-a-callback)).
 - `404` — the thread does not exist on the route (an event enters an existing thread, so
   an unknown `(route, address)` or `thread_id` is refused, never opened).
-- `400` — a `thread_id` naming a linked person's thread whose records are all send records:
+- `400` — a `thread_id` naming a linked person's thread that shows no address to answer at:
   `thread <id> holds no message from the participant to address the event to; submit the event by address`.
-  On a linked person's thread the event goes where the person last wrote
-  from, and a send record does not count as writing.
+  On a linked person's thread the event goes where the person last wrote from on the route, among the
+  addresses they still hold; a send record does not count as writing.
 
 **Idempotency.** The door is idempotent on `event_id`, per route, in its own key family
 (`conversations:event-dedupe:{route_name}:{event_id}`, held for `inbound_dedupe_ttl_seconds`
@@ -707,14 +791,16 @@ What the responses mean (the [API reference](/reference/api) lists the statuses)
 and returns the **original** turn's `message_id` (a `202`). A refused or failed admission
 — a rate cap, a full queue — never burns the key, so a retry after one runs cleanly.
 
-**Thread addressing.** The thread must already exist on the route; the platform recomposes
-the id through the same function the route's own door uses, never trusting a caller-composed
-key. By `address`: a **channel** route composes the address exactly as its channel door
-does; an **api** route qualifies the address by the calling principal (as the message door
-does), so by `address` a caller reaches only its **own** threads on that route — another
-principal's api thread is reachable only by its listed `thread_id`. By `thread_id`: the id
-the [thread listing](#the-thread-listing) or [transcript](#the-transcript) returns,
-verified to be a member of the route's threads.
+**Thread addressing.** The thread must already exist on the route. `address` and `thread_id` each
+reach any thread the route lists:
+
+- By **`address`**, give the `client_address` the [thread listing](#the-thread-listing) shows, as it
+  is. On an **api** route that is the whole `<principal>/<external_user_id>`, and nothing is added to
+  it. On a **channel** route outer spaces are trimmed.
+- By **`thread_id`**, give the id the thread listing or the [transcript](#the-transcript) returns.
+
+The event runs in the conversation the thread stands for now. Once its address is linked to a person,
+that is the person's conversation, and the `thread_id` in the response names it.
 
 **Delivery** follows the **target** route's door: a channel route's answer is sent to the
 thread's address; an api route's answer is POSTed to the **route's** `callback_url`, signed
@@ -740,8 +826,8 @@ the HTTP door it is idempotent on `event.event_id`.
 <Note>
 **The event door is a trusted-integration surface.** Authorization is the conversations
 **write** action with a mandatory caller principal — the same primitive that creates a
-route. An authorized writer may address **any** existing thread of the route by
-`thread_id`, a channel participant's thread included, so grant the door's write action to
+route. An authorized writer may address **any** existing thread of the route, a channel
+participant's or another caller's included, so grant the door's write action to
 **service principals**, not to low-trust API keys.
 </Note>
 
@@ -886,7 +972,7 @@ the caller's reach, the same whether the name routes or not.
 
 <Note>
 A thread the index still holds but whose records have expired under
-`answer_retention_ttl_seconds` reads as an **empty page carrying the indexed
+their route's `answer_retention_ttl_seconds` reads as an **empty page carrying the indexed
 `total`** — not a `404` — until the prune pass reclaims the members.
 </Note>
 
@@ -991,8 +1077,8 @@ API-door id carries a percent-encoded principal that no path spelling round-trip
 
 Forgetting is **absolute**. A valid id on its own route always succeeds, and the
 answer's `removed` count is `0` when nothing was left to clear — an aged-out thread
-whose records already expired under `answer_retention_ttl_seconds`, or one never seen
-— never a `404`. The checkpoint is deleted regardless, so retained memory is not
+whose records already expired under the route's `answer_retention_ttl_seconds`, or one never
+seen — never a `404`. The checkpoint is deleted regardless, so retained memory is not
 left behind once the records lapse.
 
 The forgotten records include the thread's send records and their ask replies. Each
@@ -1220,10 +1306,11 @@ target's session is [caught up](#what-the-target-has-not-seen) with them before 
 exchange once: the turn that hands them marks its record so no later turn hands them again. An
 [operator send](#operator-send) reaches the target the same way.
 
-**Read** — `GET …/thread/mode?thread_id=` returns `{mode, source}`: `source` is
-`thread` when a per-thread override is set, `route` when the answer is the route's
+**Read** — `GET …/thread/mode?thread_id=` returns `{thread_id, mode, source}`. `thread_id` is the
+conversation the thread you named stands for now: the person's, once its address is linked to one.
+`source` is `thread` when a per-thread override is set, `route` when the answer is the route's
 `initial_mode` default. The thread id rides the query string, as the transcript door
-takes it. It is read by the **route's readers**, as the thread listing is: a route out of the
+takes it; a missing or blank one is a `422`. The mode is read by the **route's readers**, as the thread listing is: a route out of the
 caller's reach answers the same `404` whether the name routes or not, and a sharee reading a
 disabled route a `409`.
 
@@ -1231,8 +1318,9 @@ disabled route a `409`.
 `thread`. This is the door an **external** or programmatic caller names a
 thread through; an agent flipping its **own** live conversation uses the
 `set_conversation_mode` builtin instead, which reads the current thread from the turn
-context rather than naming it. The override carries the answer
-records' `answer_retention_ttl_seconds` and is **refreshed on thread activity** — each
+context rather than naming it. The override is kept for the
+route's `answer_retention_ttl_seconds`, or, on a linked person's thread, for the longest among
+the routes the person spans, and is **refreshed on thread activity** — each
 accepted inbound and each operator send — so it expires *with* the conversation: a
 thread quiet past the retention window loses its override along with its records, and a
 returning address starts again at the route default. A thread delete or a route delete
@@ -1275,8 +1363,8 @@ is a loud, retriable `503`.
 `address` picks the send target on a **linked person's** aggregated thread: it must be
 one of the person's addresses (`400` otherwise), and its route is the named route when
 the address wrote under it, else that address's own first route. With no `address` the
-target is the thread's **newest record that is not a send record** — its route and client
-address — so the reply returns where the person last wrote from (or where an operator last
+target is the thread's **newest record that is not a send record**, of an address the person still
+holds — its route and client address — so the reply returns where the person last wrote from (or where an operator last
 sent); a person thread with no such record and no `address` is a `400`. On a route-keyed thread an explicit `address` must equal the address embedded in
 the id.
 
@@ -1298,6 +1386,10 @@ A `silent` record's `answer_status` tells a failure from the rest:
   whose reply is a later record's (a session took the message, or the tool's run parked).
 - `error` — the turn failed and the participant is sent nothing
   ([failure replies](#failure-replies)); the detail is in `error`.
+
+A line a session owes, for a message it took and then failed on or dropped, is a record of its own.
+Its `answer_status` is `error` and its `answer` is the line, on both doors; an **api** route's
+callback carries `status: "error"` with that `answer`.
 
 An **api** turn that sends no text does **not** end `silent`: it rides the delivery
 pipeline like any answer and ends `delivered`, its callback carrying `status: "silent"`, or
@@ -1435,9 +1527,10 @@ a conflict; one that agrees with it, such as a second `failed` receipt, is not.
 A `failed` receipt for a message another record sent is that record's failure: it is logged at
 INFO and the next send goes out.
 
-A receipt is kept for the answer's retention whenever it arrives, even before the send of its
-message has returned. A worker that resumes the send after the delivery claim lapsed (a process
-outage) therefore sees the same `failed` receipt and stops the answer the same way.
+A receipt is kept for the deployment's `answer_retention_ttl_seconds`, whatever the route sets,
+whenever it arrives, even before the send of its message has returned. A worker that resumes the
+send after the delivery claim lapsed (a process outage) therefore sees the same
+`failed` receipt and stops the answer the same way.
 
 A channel that sends one notification as several messages (WhatsApp sends a body, a location and
 a media file as separate messages) holds between them in the same way, and a `failed` receipt
@@ -1451,9 +1544,9 @@ forms is two sequences, each ordered on its own.
 Channels that place a message in the participant's view when the send returns
 hold nothing, and neither does a deployment without a conversations store.
 
-When a reachable channel terminally refuses a turn's reply — an answer over the
-channel's cap, an unrenderable part, a permanent input refusal, or a non-retryable
-send rejection — or reports a message of it `failed` by receipt, the record stays
+When a reachable channel terminally refuses a turn's reply — an answer split into more messages
+than the route's `max_outbound_chunks`, an unrenderable part, a permanent input refusal, or a
+non-retryable send rejection — or reports a message of it `failed` by receipt, the record stays
 `failed` and the participant is sent the platform's fixed could-not-deliver notice once
 ([`reply_texts.error`](#the-routes-reply-texts), else the built-in default).
 
@@ -1552,7 +1645,8 @@ race can each fire the event, with the same `message_id`.
 
 A session's own failures do not fire it. Once a session has taken a message or an event, the
 route's record names the session and is no failure. A turn of the session that then fails is an
-`error` in the session's log, and an input it drops is an `input.dropped` there. A reply that
+`error` in the session's log, and an input it drops is an `input.dropped` there; the line the
+participant is sent for either is [a record of its own](#the-delivery-lifecycle). A reply that
 cannot be built (its `reply_expr` fails, or it names a media it cannot take) is an `error` on the
 reply's own record, logged at ERROR with that record when the participant is sent no line. An input refused before a session took it is the route's failed turn and
 fires it.
@@ -1715,6 +1809,22 @@ without its `CONVERSATIONS_` env prefix (`max_concurrent_turns` is
 combination loudly. `CONVERSATIONS_` is an
 [owned settings prefix](/concepts/config-and-secrets#owned-settings-prefixes).
 
+### A route's own values
+
+A route may set its own value for each setting below, in the route's field of the same name. The
+route's value wins, above or below the deployment's; a field left unset takes the deployment's.
+Where this page names a route's setting, it means the value that applies on that route. The flags
+are on [`tai conversations create`](/reference/cli/conversations).
+
+| Field | What it sets on the route |
+| --- | --- |
+| `answer_retention_ttl_seconds` | How long a finished record is kept. |
+| `sync_wait_max_seconds` | The longest `wait_seconds` at the [message door](#the-message-door) and the [event door](#the-event-door). |
+| `working_signal_max_seconds` | The longest stretch the [working-on-it signal](#the-working-on-it-signal) is shown; `0` turns it off. |
+| `max_outbound_chunks` | The most channel messages one answer may be split into; a longer answer is [refused](#the-delivery-lifecycle). |
+| `pair_code_ttl_seconds` | How long a [pairing code](/guides/link-a-person-across-channels) made on the route stays valid, and how long a first-contact greeting that carries one waits for the first reply. |
+| `owed_greeting_ttl_seconds` | How long a first-contact greeting without a code waits for the first reply to carry it. |
+
 ### Turn-engine bounds
 
 `per_address_turns_per_hour` is kept by each worker on its own as a token bucket: it starts full
@@ -1746,8 +1856,8 @@ A send record's **settle deadline** is the time it was begun, plus the send's bo
 ### Retention / idempotency
 
 A replay of a channel message within `inbound_dedupe_ttl_seconds` starts no second turn.
-`answer_retention_ttl_seconds` is applied to a record, its indexes and its message-refs **only**
-on the terminal transition; before that it carries no expiry.
+The route's `answer_retention_ttl_seconds` is applied to a record, its indexes and its
+message-refs **only** on the terminal transition; before that it carries no expiry.
 
 **Message-refs.** Each record also keeps a message-ref per medium message it carries,
 `conversations:message_ref:{sha256}`, keyed on the channel, the route identity, the
@@ -1758,9 +1868,9 @@ under the same id). This is how a quote of a message resolves to its record.
 
 Beside the message-refs, each conversation keeps `conversations:inbound_newest:{sha256}`, keyed on
 the channel, the route identity and the participant address: the medium id of the participant's
-newest message: written with the record of an accepted message, or, for a reply to a question, by
-the answer door as the reply arrives and before the answer is claimed, so the run the answer wakes or
-resumes reads it; kept for `answer_retention_ttl_seconds` from that write. The
+newest message: written with the record of an accepted message, or, for a reply over the channel
+that answers a question, just before the answer is recorded, so the run the answer wakes or
+resumes reads it; kept for the route's `answer_retention_ttl_seconds` from that write. The
 [working-on-it signal](#the-working-on-it-signal) reads it at each refresh.
 
 An inbound record keeps two ids. The dedupe id (`provider_message_id`) is what makes a

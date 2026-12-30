@@ -1,13 +1,14 @@
 ---
 title: "The jq library"
-description: "Stored jq defs every jq program can call by name: the library files, a state template's own jq file, the functions of an attached template, and the checks that run before anything is written."
+description: "Stored jq defs a jq program calls by name: whose a library file is, which defs a program can call, a state template's own jq file, the functions of an attached template, and the checks before a write."
 icon: "book"
 ---
 
-The **jq library** is a set of stored `.jq` files of top-level `def`s that every jq program
-the platform runs can call by name — a door expression, a preset map, a state binding, a
+The **jq library** is a set of stored `.jq` files of top-level `def`s that the jq programs
+the platform runs call by name — a door expression, a preset map, a state binding, a
 [template jq](/concepts/states#template-jq) program. Write a helper once in the library and
-call it from any program instead of repeating it.
+call it from your programs instead of repeating it; [share](#whose-a-library-file-is) the file,
+and other people's programs call it too.
 
 ## Where the library lives
 
@@ -20,20 +21,76 @@ its own door:
 | `jq-library/files/<key>.jq` | the library files you upload, each under its own key | [`PUT /api/jq-library/files`](#install-the-library-files) |
 | `jq-library/state-templates/<name>.jq` | the one jq file a state template brings | [`PUT /api/state-templates/{name}`](#a-state-templates-jq-file) |
 
-The library files are platform objects, not stored files: no owner, no sharing, and none of the
+The files under this place are the platform's own objects, not stored files: none of the
 general store doors lists, reads or deletes them. A write
 through those doors whose key is `jq-library` or lies under it is refused with a `400` that
 names the library's own doors. So every file that arrives through one of those doors has passed the
 library's checks; a [backup restore](#in-a-backup) also stores an archived file that does not compile,
-and names it in its report.
+and names it in its report. With no storage provider registered there are no library files.
 
-Each file is a template, rendered once, when it is uploaded, as the user who uploads it; what is
-stored is the plain jq it renders to. So a file may include another stored text, read with the
-uploader's rights, and every user whose program calls the file's defs gets that text. A later change
-to the included text reaches the library when the file is uploaded again. A backup's `jq_library`
-section and the `jq` a state template answers hold the stored plain jq, not the text you uploaded
-with its includes. No one can upload a file that reads a text they cannot read. With no storage
-provider registered there are no library files.
+## Whose a library file is
+
+A library file is a [team thing](/concepts/ownership#the-two-levels): it belongs to whoever
+uploaded it, and is private until its owner shares it. One file stands under each key across
+the deployment, whoever owns it. A state template's jq file is part of its template: it has the
+template's owner and the template's share, and none of its own.
+
+The platform keeps two texts of a file:
+
+- **The text as typed**, which its owner alone reads.
+- **The copy the library runs**, the file rendered once, at the upload, as the user who uploads it,
+  its comments gone. Whoever the file is shared with reads this one.
+
+So a file may include another stored text, read with the uploader's rights, and every program that
+calls the file's defs gets that text. A later change to the included text reaches the library when
+the file is uploaded again. An include of a text that is not stored, or that the uploader cannot
+read, refuses the upload (`jq library file text/words.jq includes prompts/words, which does not exist`).
+
+`GET /api/jq-library/files` lists the files you own or are shared, each with its `key`, its owner,
+its copy as `text` and, for your own, the text as typed as `source`. From the command line:
+
+```bash
+tai jq-library list                                   # the files in your reach
+tai jq-library get text/words.jq                      # your own as typed, another's as the copy
+tai jq-library share text/words.jq --with <principal id>
+tai jq-library unshare text/words.jq
+```
+
+`POST /api/jq-library/files/{key}/share` and `.../unshare` are the same acts over HTTP, and
+[My things](/studio/screens#my-things) shares a file in the Studio. See
+[Private until shared](/concepts/ownership#private-until-shared) for whom a file may be shared with.
+
+## Which defs a program can call
+
+There is one library per deployment, and each principal has a **view** of it. A principal's view holds:
+
+- the defs of the enabled files and state templates they own;
+- the defs of the enabled files and state templates shared with them or with everyone, the
+  deployment's own templates among them;
+- the [functions of the attached templates](#the-functions-of-an-attached-template) of every state
+  they may use.
+
+**A program composes in the view of the owner of the text, whoever runs it:**
+
+| The program | Whose view |
+|---|---|
+| A text a record holds: a preset's map, a hook's condition, a route's expression, a state binding, a state template's program | the record's owner |
+| A text given with a call, such as a tool's jq argument or a migration sent with a request | the caller |
+| An argument a preset fixes | the preset's owner |
+| An API key's or a role's policy condition | the account the condition is checked for |
+
+So a shared preset works for everyone who may use it, though the defs it calls are private to its
+owner. A call of a def outside the view reads as a call of one that does not exist:
+`text_trim/1 is not defined`.
+
+**A def calls with its own owner's view.** A shared def carries the private helpers it uses: the
+person it is shared with calls the def, and cannot call the helpers by name.
+
+An ownership act changes the views and no text. After a file or a state template is shared, unshared,
+disabled, enabled, transferred or removed with its owner's account, each program meets the change the
+next time it runs: a def that left its owner's view is not defined, and one that came into it is.
+
+With access control off there is one view, of every enabled file and template.
 
 ## What a library file holds
 
@@ -50,19 +107,21 @@ reach — the defs it names and, in turn, the defs those call — so a large lib
 small program nothing.
 
 An upload checks the files it sends, and one that breaks a rule refuses the upload, naming the
-file and the def:
+file or the def:
 
-- **A def compiles, with every def it calls.** A def that calls a function neither the library nor
-  jq defines is refused (`text_trim/1 is not defined`).
+- **A def compiles, with every def it calls.** A def that calls a function neither jq nor
+  [your view of the library](#which-defs-a-program-can-call) defines is refused
+  (`jq library file text/words.jq: text_trim/1 is not defined`).
 - **A def reads only its arguments.** Every def must compile with no `$variable` declared.
   A def that reads `$declarations`, `$input` or any other outside variable is refused
   (`$declarations is not defined`); pass the value in as an argument instead —
   `def tally($declarations): …` called as `tally($declarations)`. The
   [jq variables](/concepts/jq-variables) a site binds exist at the call, not in the def.
 - **One def per name and arity across the whole library.** Def names are shared by every
-  uploaded file and every state template's file, so two defs with the same name and arity
-  are refused, naming both files. Give each set of defs its own name prefix (`text_…`,
-  `events_…`).
+  uploaded file and every state template's file, whoever owns them, enabled or disabled, and by jq's
+  own functions. A def whose name and arity are taken is refused, naming both places:
+  `jq library def length/0 is defined twice: in jq's builtins and in 'jq-library/files/text/words.jq'`.
+  Give each set of defs its own name prefix (`text_…`, `events_…`).
 - **The `tjq_` prefix is reserved.** It names [the functions of attached
   templates](#the-functions-of-an-attached-template), so a def whose name begins with `tjq_` is
   refused.
@@ -71,9 +130,9 @@ file and the def:
 
 ## Install the library files
 
-`PUT /api/jq-library/files` makes the uploaded library files exactly the set you send. The
-body maps each file's key — a store key ending in `.jq`, relative to `jq-library/files/` — to
-its text:
+`PUT /api/jq-library/files` makes **your own** library files exactly the set you send; it leaves
+everyone else's as they are. The body maps each file's key — a store key ending in `.jq`,
+relative to `jq-library/files/` — to its text:
 
 ```json
 {
@@ -84,16 +143,18 @@ its text:
 }
 ```
 
-The door checks every key (`400`), then makes one [checked write](#one-write-at-a-time):
+The door checks every key (`400`) and renders each file as you, then makes one
+[checked write](#one-write-at-a-time):
 
-1. It renders each file you send as you, reads the stored files and leaves out every file whose
-   text is unchanged.
-2. It checks the files you send by [the rules above](#what-a-library-file-holds). A file that breaks
-   a rule is a `422` naming the file and the def.
-3. A stored file the set leaves out, and that a stored object names, is a `409` naming the
+1. A key of a file someone else owns refuses the set with a `404`
+   (`jq library file text/words.jq is not yours or does not exist`).
+2. It leaves out every file whose text as typed and whose copy are both unchanged.
+3. It checks the files you send by [the rules above](#what-a-library-file-holds). A file that breaks
+   a rule is a `422` naming the file or the def.
+4. A file of yours the set leaves out, and that a stored object names, is a `409` naming the
    holders.
-4. Only then does it delete each stored file the set leaves out and write each file whose
-   text is new or changed. Every worker drops its loaded library in the same step, so the next
+5. Only then does it delete each file of yours the set leaves out and write each file that is
+   new or changed. Every worker drops its loaded library in the same step, so the next
    program on any worker reads the new one (see
    [template-cache eviction](/concepts/worker-bus#template-cache-eviction-over-the-bus)).
 
@@ -105,14 +166,15 @@ The answer names what changed:
 {"data": {"written": ["events/levels.jq"], "deleted": ["old/helpers.jq"], "kept": 1, "fanout": {…}}}
 ```
 
-`written` and `deleted` list keys, `kept` counts the files whose text was unchanged, and
+`written` and `deleted` list keys, `kept` counts the files left as they were, and
 `fanout` is the per-worker eviction report, `null` when the set changes nothing (then
-nothing is written and no worker drops its library). Because the set is the unit, send every file each
-time: a file missing from the body is deleted. With no storage provider registered the door
+nothing is written and no worker drops its library). A file sent again as typed is `written` when a
+text it includes has changed. Because the set is the unit, send every file of yours each
+time: one missing from the body is deleted. With no storage provider registered the door
 answers `501`.
 
 From the command line, `tai jq-library put --dir <tree>` sends every `*.jq` file under a
-directory, each keyed by its path relative to the directory:
+directory as your whole set, each keyed by its path relative to the directory:
 
 ```bash
 tai jq-library put --dir ./jq
@@ -131,7 +193,8 @@ door, `PUT /api/state-templates/{name}`, with the body:
 `jq` is optional, and so is `migration`, the program a replace runs over the records of the
 states that attach the template ([Changing a state's shape](/concepts/states#changing-a-states-shape)).
 The platform stores the file at `jq-library/state-templates/<name>.jq`, so
-its defs join the library and every program can call them, not only the template's own. A
+its defs join the library: the template's own programs call them, and so does any program whose
+[view](#which-defs-a-program-can-call) holds the template. A
 template program body is then a one-line call that hands the def the variables its site
 binds:
 
@@ -149,7 +212,7 @@ def counted_at_least($params): ((.items // []) | length) >= $params.min;
 
 The door checks before it writes:
 
-- An existing name without `?replace=true` is a `409`.
+- An existing name without `?replace=true` is a `409`. Only the template's owner replaces it.
 - The file is one [checked write](#one-write-at-a-time), held to
   [a library file's rules](#what-a-library-file-holds) (`422` naming the file and def).
 - The document is validated and its programs compile against the library with this file in place,
@@ -162,7 +225,8 @@ deletes the document and its file together. It is refused (`409`) while the temp
 or while a stored object names the file; nothing is deleted then.
 
 `GET /api/state-templates/{name}` answers `{"document": …, "jq": …}`, with `jq` `null` when the
-template has no jq file, so a client that replaces a template can send its file back. In the
+template has no jq file. `jq` is the text as typed to the template's owner, so a client that replaces
+a template can send its file back, and the copy the library runs to everyone else. In the
 Studio, a template upload takes the document and an optional `.jq` file; a replace with no `.jq`
 file chosen keeps the stored one unless *Remove its jq file* is ticked. From the command line,
 `tai state-templates put <name> --file <document.json> --jq <file.jq>` sends both, and
@@ -181,18 +245,26 @@ tjq_status__counted__at_least({min: 3})
 
 The function reads the state's own record, at the path the template is attached at, with that
 attachment's parameters and declarations. It takes the record from the variable `$states`, so it can
-be called only where `$states` is bound and holds the state.
+be called only where `$states` is bound and holds the state. It is in the view of everyone who may use
+the state, and the calls its program makes are read in the view of the template's owner.
 
 These functions follow the states: a template saved, attached or detached, an attachment's
-declarations changed, a state deleted or a backup restored each changes what the library holds.
+declarations changed, a state deleted or a backup restored each changes what the library holds. A
+state shared, unshared, disabled, enabled or transferred changes who can call its functions.
 
-Two attachments cannot make a function of one name: the attach that would make the second is
-refused with a `409`, and so is a template save with a `422`, each naming both attachments. As `-` is
+Two attachments cannot make a function of one name. The attach that would make the second is
+refused with a `409`, and a template save with a `422`, each naming both attachments where every state
+in the clash is yours. Where one is someone else's, either is a `409` that counts their states and names none:
+`state template counted cannot be attached on state status: 1 state(s) of others refuse it`. As `-` is
 spelled `_` in the name, the states `a-b` and `a_b` cannot both hold a template `t` that has an
 `input` program.
 
-A plugin can hand functions of its own to one call of the kit: `undefined_calls`, `compile_check` or
-`run_jq_bounded`, as `functions`, each a `FunctionText` from `tai42_contract.jq_library`. They count as functions of the library for that call alone. One that
+A plugin's call of the kit composes in the view the plugin binds around it, with
+`bound_view(<principal id>)` from `tai42_kit.utils.data.jq_library`; with none bound the call raises. The
+plugin can hand functions of its own to one call of the kit: `undefined_calls`, `compile_check` or
+`run_jq_bounded`, as `functions`, each a `FunctionText` from `tai42_contract.jq_library`. They count as
+functions of the library for that call alone, and one's `owner` names the principal in whose view its own
+calls are read, `None` for the view that is bound. One that
 the library already has, or that is given twice, is refused in the words an attach is refused in
 (`JqLibraryError`), naming both owners:
 
@@ -214,7 +286,8 @@ A door renders the files it is sent before it takes the lock; a restore renders 
 lock, a write:
 
 1. reads the files stored now and drops each change that leaves a file as it is;
-2. checks the files it is given by [the rules of a library file](#what-a-library-file-holds);
+2. checks the files it is given by [the rules of a library file](#what-a-library-file-holds), each in
+   its owner's view;
 3. refuses to delete a file a stored object names;
 4. deletes the removed files, then writes the new and changed ones, and every worker drops its
    loaded library once.
@@ -228,11 +301,15 @@ missing def (`counted_add/1 is not defined`), until the def is restored or the p
 
 A backup carries the library in its `jq_library` section as one unit: every file under the
 `jq-library/` place — the uploaded library files and every state template's jq file — each under
-its key relative to the place. The template documents travel in the `states` section, which restores
+its key relative to the place. An uploaded file carries its
+[ownership record](/concepts/ownership#what-every-record-carries), its text as typed (`source`) and
+its copy (`text`); a template's file carries its copy alone. The template documents, with their
+ownership and their files as typed, travel in the `states` section, which restores
 after this one and compiles the archived programs against the library it leaves. The `storage`
 section carries stored files alone, and a restore refuses a `storage` entry under the place.
 
-A restore writes the unit as one [checked write](#one-write-at-a-time). `overwrite` writes every
+A restore writes the unit as one [checked write](#one-write-at-a-time): each file goes back to its
+archived owner, both texts as archived, and is checked in that owner's view. `overwrite` writes every
 archived file; `skip` writes only those the server does not hold. Neither deletes a file the
 archive lacks. An archived file that does not compile, or is not a run of `def`s, is written with the
 others and named in the section's `notes`: a program that calls what is broken in it fails until
@@ -242,9 +319,11 @@ nothing of the unit is written. See [Backup and restore](/operate/backup-and-res
 ## Loading and reloading
 
 Each server process builds its library on the first program that needs it, from the stored library
-files and the attached templates, and holds it until a library write, a
+files and the attached templates, and holds it until a library write, an
+[ownership act](#which-defs-a-program-can-call), a
 [change of the states](#the-functions-of-an-attached-template) or `tai templates clear-cache`
-reaches it. The library is the same for every user.
+reaches it. The process holds one library for everyone, and each program reads it in its
+[owner's view](#which-defs-a-program-can-call).
 
 Building the library compiles nothing: a def is compiled with the program that calls it. So a def
 that is missing or does not compile fails only the programs that call it, with the error naming it,
@@ -257,12 +336,13 @@ until the file is uploaded again.
 A program that calls a def whose text cannot be read is refused, naming the def and its file
 (`calls text_trim/1 of jq library file 'jq-library/files/text.jq', which cannot be read: …`). An upload
 of that file is refused, and a restore notes it, as
-`jq library file 'jq-library/files/text.jq', def text_trim/1 cannot be read: …`.
+`jq library file text.jq, def text_trim/1 cannot be read: …`.
 
 ## See also
 
+- [Ownership](/concepts/ownership) — who shares a thing, with whom, and what a transfer moves.
 - [jq variables](/concepts/jq-variables) — what each jq site binds, and so what a call can hand a def.
 - [States](/concepts/states#template-jq) — template jq programs and how a program is named.
 - [Storage and resources](/concepts/storage-and-resources) — the store the library files live in.
-- [HTTP API reference](/reference/api/index) — `PUT /api/jq-library/files`.
+- [HTTP API reference](/reference/api/index) — the `/api/jq-library/files` routes.
 - CLI reference — [`tai jq-library`](/reference/cli/jq-library) and [`tai state-templates`](/reference/cli/state-templates).

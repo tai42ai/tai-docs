@@ -183,6 +183,38 @@ def test_render_node_keeps_code_spans_raw_in_help_paragraphs():
     assert _HELP_ESCAPED in lines
 
 
+_HELP_WITH_LINE_BREAKS = "Example: ``tai note add \\\n--text 'a\\d' \\\n--pinned``"
+_HELP_ON_ONE_LINE = "Example: `tai note add --text 'a\\d' --pinned`"
+
+
+def test_render_node_joins_an_example_at_the_shells_line_breaks():
+    """An example a command's help breaks over lines is one command on one line; its other backslashes stay."""
+    node = {
+        "path": ["tai", "note", "add"],
+        "usage": [],
+        "help": f"Add a note.\n\n{_HELP_WITH_LINE_BREAKS}",
+        "params": [],
+        "commands": [],
+    }
+    assert _HELP_ON_ONE_LINE in gen_cli._render_node(node, 1)
+
+
+def test_params_tables_join_an_example_at_the_shells_line_breaks():
+    """An example a parameter's help breaks over lines is one command on one line; its other backslashes stay."""
+    node = {
+        "params": [
+            {
+                "kind": "argument",
+                "name": "text",
+                "metavar": "<text>",
+                "required": True,
+                "help": _HELP_WITH_LINE_BREAKS,
+            },
+        ]
+    }
+    assert f"| `<text>` | {_HELP_ON_ONE_LINE} _(required)_ |" in gen_cli._params_tables(node)
+
+
 def test_page_description_carries_no_mdx_entities():
     """The frontmatter description is YAML, so ``<`` and ``{`` stay as written."""
     node = {

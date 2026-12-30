@@ -1,14 +1,14 @@
 ---
 title: "Connections and connectors"
-description: "Accounts at outside services: the connector an installed item ships, the connection a principal makes with it, and the settings beside them."
+description: "Accounts at outside services: the connector an installed item ships or a member makes, the connection a principal makes with it, and the settings beside them."
 icon: "plug"
 ---
 
 A **connection** is an account at an outside service — an OAuth grant, a pasted API key
-or bot token — held by the principal who made it. A **connector** is the recipe an
-installed plugin item ships for making a connection. Installing the item is an
-administrator's act, once per deployment; connecting an account is any principal's,
-to a service an installed item carries.
+or bot token — held by the principal who made it. A **connector** is the recipe for making
+a connection. An installed plugin item ships one, or a member makes one of their own: a
+[custom connector](#a-custom-connector). Installing an item is an administrator's act, once
+per deployment. Connecting an account is any principal's, to any connector they may use.
 
 ## Settings against connections
 
@@ -19,10 +19,13 @@ A value's kind decides its home:
 | What the deployment itself is or pays for — a database password, a signing key, a storage bucket, the vendor app an administrator registers, a deployment-paid model key | a **setting**: typed, set at install, edited on the plugin's settings page, never personal | an administrator |
 | An account at an outside service, secret or not | a **connection**: an [owned record](/concepts/ownership) | the principal who connects; an administrator for a shared one |
 
-A setting never names a principal's connection. The one exception is the deployment's
-**shared** connection, below: a kind's connections setting may name only shared
-connections, and each one is checked against the connection store every time the
-setting is resolved.
+A setting never holds a connection's credential. Two settings name a connection by its id:
+
+- A kind's connections setting may name only the deployment's
+  [**shared**](#the-shared-fallback) connections. Each one is checked against the connection
+  store every time the setting is resolved.
+- A channel's `CHANNEL_<NAME>_DEFAULT_CONNECTION` names the connection that sends a message no
+  route sends. It may be anyone's connection of the channel's connector, shared or not.
 
 ## The connector
 
@@ -34,38 +37,118 @@ connect, and its sub-services — the remote MCP servers or entry points its con
 reach. See the [ConnectorDescriptor reference](/reference/python-sdk/contract-connectors)
 for the full schema.
 
-Each way has an `id`, a `label`, and a credential: `oauth` (a sign-in — its issuer,
-scopes and endpoints, never a client) or `form` (the fields the person fills, each
-marked secret or not; a pasted token is a form with one secret field). A connection
-holds exactly one way's values, and records the way it was made under. A connector
-declares at most one `oauth` way. An `agent-kind` item's connector — the person's own
+Each way has an `id`, a `label`, and a credential of one of four kinds:
+
+| Kind | What the connection holds | How it is made |
+| --- | --- | --- |
+| `oauth` | a grant of the sign-in service | the person signs in at the service; the way declares the service's endpoints and issuer, or neither, and never a client |
+| `form` | the values of the way's fields, each marked secret or not | the person fills the fields; a pasted token is a form with one secret field |
+| `none` | nothing | the person connects, with nothing to fill |
+| `external` | what a page of the connector's plugin yields, beside the way's fields if it has any | the person finishes on that page, and the plugin turns its answer into the credential |
+
+A connection holds exactly one way's values, and records the way it was made under. A
+connector declares at most one `oauth` way. A way that names a `setting` of its item is
+offered only while the deployment sets it. An `agent-kind` item's connector — the person's own
 sign-in for the kind's engine — may also list each way's **hosts**: the hosts a session
 running under a connection of that way may reach, expanded from the connection's
 non-secret field values at each session create (see
 [the sandbox's network reach](/concepts/sandbox#network-reach)).
 
 The connectors the installed items ship are the manifest's `connectors` list, written
-by the install. The server registers each one at boot and on every reload, so listing
-and resolving connectors reads the in-memory registry and never the database.
+by the install, and everyone in the deployment may use them. A custom connector is a record
+in the database, and each use of it asks whether the person may use it.
 
-### The vendor app
+### A custom connector
 
-An OAuth sign-in needs a client registered at the vendor. Where the sign-in service
-gives none by itself, an administrator registers the **vendor app** — its client id and
-secret — through the marketplace's `vendor-app` routes, in the
-[HTTP API reference](/reference/api/index). The secret goes only to the sealed client store,
-and a read says only whether one is set. Removing the vendor app leaves the connections
-already made with their owners.
+A member whose role holds `write` on the `connectors` tag makes a connector for an MCP server
+that no listing carries. It takes no administrator and writes nothing to the manifest. Its
+**type** says how the server is reached:
 
-The vendor app is a setting of the deployment with one home, bound to the sign-in
-service that issued it. A connector names no client environment variable.
+| Type | The server | What a person gives to connect |
+| --- | --- | --- |
+| `mcp-url` | one you reach at an `https` URL | a sign-in, the fields you name, or nothing |
+| `mcp-command` | one the platform starts with a command, such as a package run with `uvx` or `npx`, in a [sandbox](/concepts/sandbox#command-servers) | the fields you name, or nothing |
+| `code-python` | a [code tool](/concepts/sandbox#code-tools): Python functions you write, which the platform runs in your sandbox | nothing |
+
+```bash
+tai connectors types    # each type, its fields, and why it is unavailable here, if it is
+tai connectors add notes --type mcp-command --display-name Notes \
+  --set command=uvx --set args=notes-mcp \
+  --field name=NOTES_TOKEN,label='Notes token'
+```
+
+[Add an MCP server by its URL](/marketplace/install#add-an-mcp-server-by-its-url) shows the
+same for `mcp-url`.
+
+The connector is a team thing: [private until you share it](/concepts/ownership#private-until-shared).
+Sharing it shares its whole definition, the static headers or environment values you wrote
+in it included, and never a connection: each person makes their own. So put a
+secret in a credential field, not in the definition. A [code tool](/concepts/sandbox#code-tools)
+you share still acts with your accounts, whoever calls it.
+
+Its **session life** is how long a connection made with it lasts without being used, in whole
+seconds. Give it with `--session-ttl` on `tai connectors add` or `edit`; without one the
+deployment's applies (see [How long a connection lasts](#how-long-a-connection-lasts)).
+`tai connectors edit <connector> --unset session-ttl` takes it off.
+
+Its owner alone edits and deletes it:
+
+- An edit of the server's URL, command, arguments or environment, or of what a person gives
+  to connect, revokes every connection made with it. Any other edit leaves them.
+- A new name renames its tools. It is refused while a preset, an agent, a schedule or anything
+  else still uses one of them.
+- The delete removes the connector with its client credentials and its tools' settings, and
+  revokes every connection made with it.
+
+### Client credentials
+
+An OAuth sign-in needs a client registered at the sign-in service. The sign-in uses the first
+of these there is:
+
+1. The connector's **client credentials**: a client id and secret someone registered by hand
+   and stored on the connector.
+2. The deployment's client document, where the service accepts one and
+   `CONNECTORS_CLIENT_ID_DOCUMENT` is on.
+3. A client the service registers by itself.
+
+With none of them the connect is refused: `the sign-in at <issuer> needs client credentials:
+<who> sets them on the connector`.
+
+Who stores the client credentials depends on the connector:
+
+- **An installed connector** — an administrator. They are its **vendor app**, a setting of the
+  deployment, stored with `tai connectors vendor-app set <connector>`. See
+  [Register the vendor app](/guides/connect-an-oauth-provider#register-the-vendor-app).
+- **A custom connector** — its owner, with `--client-id` and `--client-secret-file` on
+  `tai connectors add` or `edit`.
+
+They belong to one sign-in service and are sent to no other. The secret goes only to the sealed
+client store, and no read shows it. Removing or replacing them leaves the connections already
+made with their owners; one that signed in with the old client fails at its next renewal. A
+connector's declaration names no client and no environment variable for one.
 
 ## The connection
 
-A connection is a personal thing: its owner's own, never borrowed and reached by no other
-principal. It carries its connector, its way, its credential kind (`oauth` or `form`),
-the sub-services it enables, and a **state**: `connected` (used), `expired` (refreshed
-at its next use), or `revoked` and `error` (refused until its owner reconnects it).
+A connection is a personal thing: its owner's own, reached by no other principal unless
+an administrator [shares theirs](#the-shared-fallback), a channel's
+[default connection](#settings-against-connections) names it, or its owner shares a
+[code tool](/concepts/sandbox#code-tools) whose code uses it. It carries its connector, its
+way, that way's credential kind, the sub-services it enables, the account it belongs to where
+the service names one, and a **state** with the sentence that explains it:
+
+| State | At a use | Its text |
+| --- | --- | --- |
+| `connected` | served; a sign-in whose token is due is renewed first | none |
+| `expired` | the renewal is tried again, and the use is refused where it fails | `the sign-in could not be renewed now: <cause>` |
+| `error` | refused until its owner reconnects it | `the sign-in could not be renewed: <cause>`, or what the connector's plugin wrote when the vendor refused the credential |
+| `revoked` | refused until its owner reconnects it; it holds no secret any more | why it was revoked, where the act gives a reason |
+
+Where the platform let go of a credential and kept the connection, the connection also
+says what the vendor answered: `revoked`, `skipped` or `failed`.
+
+A connection whose connector its reader may no longer use — disabled, or no longer shared
+with them — is **unavailable** to them, whatever its state. It is not served, and its owner
+can still disconnect it.
 
 A connector's **cardinality** comes from its item's kind:
 
@@ -73,15 +156,72 @@ A connector's **cardinality** comes from its item's kind:
 - **`many`** — a principal may hold several, each identified by its id and shown by its
   account identity.
 
+### Channels
+
+A channel's accounts are the connections of its connector: a WhatsApp or Twilio number, a
+Telegram bot, a Slack workspace's bot. Each account is one connection, held by the principal who
+made it, and connects once on a deployment. The web channel has no connector: its routes take a
+typed `our_identity`.
+
+A [conversation route](/reference/conversation-bridge#routes-crud-and-cli) on the channel names
+the connection it answers from, its owner's own or a shared one, and one account answers through
+one route. When a session's agent asks its owner to connect an account, the connect also
+[writes the route](/guides/whatsapp-to-agent#let-a-session-ask-for-the-number) that brings the
+account's messages to that session.
+
+A tool that acts on a channel's account, such as those of
+[`tools-whatsapp`](/plugins/tai42/tools-whatsapp) and
+[`tools-twilio`](/plugins/tai42/tools-twilio), uses the same connections: the caller's own or a
+shared one.
+
+When the vendor refuses an account's credential, the connection goes to `error` with the vendor's
+words and its owner is told. The refusal is found at a send, or at the check the deployment makes
+every `CHANNELS_PROBE_INTERVAL_SECONDS`. A reconnect brings the connection back.
+
+### A connection's own settings
+
+A connection may set values of its own for some of the deployment's settings, such as the size
+of the files a channel's account takes in. A value it sets wins, above or below the
+deployment's; the deployment's value applies to every one it leaves out.
+
+The connector's plugin declares which settings those are, and many connectors have none.
+`tai connectors get <connector>` shows their shape as `connection_settings_schema`, and the
+channel's page under [Plugins](/plugins) says what each one does.
+
+The connection's owner sets them on its card in the Studio, or with a command:
+
+```bash
+tai connections settings <id> --settings '{"media": {"max_image_bytes": 1048576}}'
+tai connections settings <id>    # none of its own any more
+```
+
+What is given replaces all the connection had set. A name the connector does not declare, or a
+value that breaks a rule of the setting, is refused and nothing is written. A reconnect keeps
+the settings. Every read of the connection shows them, so they never hold a secret.
+
+### How long a connection lasts
+
+A connection lasts for its **session life** without being used, and each use restarts it. One
+left unused for longer is no longer served, and its owner connects the account again.
+
+The connector's own session life applies where it has one: an installed connector's plugin
+[declares it](/plugins/authoring-descriptor-plugins#the-connector-block), and a
+[custom connector's](#a-custom-connector) owner sets it. Every other connector uses the
+deployment's `CONNECTORS_MAX_SESSION_TTL`, 180 days by default.
+
+A changed session life ends no connection when it is set. The end a connection already has
+stands until its use next moves it.
+
 ### The shared fallback
 
 An administrator may mark their own connection the deployment's **shared** one of its
-connector. It is shared with the whole deployment or not at all. It is the fallback for a
+connector. They do it signed in to the Studio: a key is refused it, so no command shares a
+connection. It is shared with the whole deployment or not at all. It is the fallback for a
 principal who has **no** connection of that connector: a principal's own connection,
 whatever its state, is never passed over for the shared one. For a `one` connector, an
 administrator's share of another connection replaces the shared one: its grant is
 revoked at the vendor and the record goes back to its owner as a private, `revoked`
-connection.
+connection, its text `replaced by <name>'s shared <noun> on <date>`.
 
 ### Resolved at the moment of use
 
@@ -89,52 +229,106 @@ The connection a call uses is resolved when the call is made, for the acting pri
 
 - For a `one` connector, the principal's own connection decides; only a principal with
   none takes the deployment's shared one. With neither, the call is refused:
-  `no connection for <connector>: <principal> has none and the deployment shares none`.
+  `you have no <noun> for <service>: connect it`.
 - For a `many` connector, the call may name one of the principal's own connections or a
-  shared one; with none named, exactly one candidate is used and several are refused,
-  naming them.
-- A connector no installed item ships is refused: `connector <connector> is not installed`.
+  shared one; with none named, the only candidate is used, and several are refused with a
+  request to name one. A `revoked` connection is no candidate.
+- A connector you may not use, or that does not exist, is refused:
+  `connector <connector> is not yours or does not exist`.
+- A tool you reach through a shared [preset](/concepts/presets) or agent runs with your own
+  connection too, even where its connector is not shared with you: you can connect to it for
+  as long as you may use that preset or agent.
+
+`<noun>` is the connector's own word for its connections, `connection` unless it
+declares another.
 
 The resolver serves a healthy, still-fresh token on the hot path without locking, and
 only takes a lock to refresh a stale one. The credential is injected on the right
-channel for the transport: an `Authorization: Bearer` header for HTTP, or the `_meta`
-token field for a stdio MCP server; a form connection's values go as headers or
-environment as its fields declare.
+channel for the transport: an access token goes in an `Authorization: Bearer` header for
+HTTP, or in the `_meta` token field for a stdio MCP server; a connection with no token
+sends the values of its way's fields as headers or environment, as each field declares.
 
 ### Where connections live
 
 The connection store keeps connections in Redis as a cache and Postgres as the source of
-truth, each connection one encrypted record. It comes up **only when its database is
-configured** — the [named database](/concepts/config-and-secrets#named-databases) the
-core `skeleton` component binds to, on with a non-empty
-`TAI_DATABASE_<NAME>_PG_PASSWORD`. Absent it, connections are off and startup never
+truth. Each connection is one row. Its secrets — the access token, the refresh token and
+every field value — are sealed together in one encrypted blob, and a `revoked`
+connection keeps none. Its other facts are plain columns beside the blob. The blob also
+seals the connector, the owner and the visibility, and a row whose columns disagree with
+it is refused. The store comes up **only when its database is configured** — the
+[named database](/concepts/config-and-secrets#named-databases) the core `skeleton`
+component binds to, on with a non-empty `TAI_DATABASE_<NAME>_PG_PASSWORD`. Absent it, connections are off and startup never
 opens Postgres for them; with the database configured and none reachable, startup fails
 loudly.
 
 ## The tools a connection mounts
 
-A connection's MCP entry mounts every tool its server lists until a pick is saved. The
-pick is the entry's `include` / `exclude`, set with `tai mcp pick` (the Studio's Manifest
-screen shows a connection's entry read-only), and a reconnect keeps it.
+Each sub-service of a connector is an MCP server that the platform mounts beside the ones in the
+manifest's `mcp` list. The manifest holds no entry for it.
+
+**Their names.** A tool is served as `<prefix>__<tool>`: the prefix, two underscores, and the
+server's own name for it, lower-cased with `-` as `_`.
+
+| The connector | The prefix | Example |
+| --- | --- | --- |
+| has one sub-service | the connector's name | `acme__send_message` |
+| has several | `<connector>_<sub_service>` | `acme_mail__search` |
+
+An installed connector's name is its `id`; a custom one's is the name its owner gave it. A tool
+whose served name is longer than 64 characters is not bound.
+
+**When they are listed.** The platform asks a server for its tools with a connection, keeps the
+answer, and binds the tools from it on every worker. It asks at a connect, a reconnect and a
+change of the enabled sub-services. `tai connections list-tools <id>` asks again, for a server
+whose tools changed. A server that lists nothing without a credential has no tools until the
+first person connects.
+
+**Which are offered.** Every tool the server lists, until a pick is saved:
+
+- **An installed connector** — an administrator picks with `tai mcp pick <title>`. The title is
+  the connector's id, or `<id>_<sub_service>` where it has several.
+- **A custom connector** — its owner names the ones not to offer with
+  `tai connectors edit <connector> --exclude-tools <tool>`, by the server's own names.
+
+A reconnect and a plugin update keep the pick. A tool that something still uses cannot be
+taken out of it: the refusal names what uses it.
+
+**Their timeouts and schema depth.** A connector's server uses the installation's values until an
+administrator gives it [its own](/guides/bring-an-mcp-server#a-servers-own-timeouts-and-schema-depth)
+with `tai mcp settings <title>`, on an installed connector or a custom one, which its maker
+[shares](/concepts/ownership#private-until-shared) with them first. `tai mcp status` lists the
+titles. A reconnect, a plugin update and an edit of a custom connector keep them. A start timeout
+leaves a call's own connect, outside a sandbox, under the installation's limit.
+
+A person sees and calls the tools of the connectors they may use. Presets, schedules and
+[extensions](/concepts/tools-and-extensions#on-a-connectors-tool) go on these tools as on any other.
 
 ## Engine settings
 
-The engine's own settings apply to every connector. The keys that encrypt stored connections
-and sign the OAuth `state` are
+The engine's own settings apply to every connector, except the
+[session life](#how-long-a-connection-lasts), which a connector may set for itself. One key
+encrypts the stored connections, the stored client credentials and the values of secret
+variables; another signs the OAuth `state`. Both are in
 [ConnectorCryptoSecrets](/reference/settings#connectorcryptosecrets); the rest are
 [ConnectorEngineConfig](/reference/settings#connectorengineconfig).
 
 The `CONNECTORS_KEK` and `CONNECTORS_STATE_HMAC_KEY` are key material: they are kept out
 of logs and are never part of a settings profile. After a key rotation,
-`tai connections reencrypt-tokens` rewrites every stored connection under the current key.
+`tai connections reencrypt-tokens` rewrites every stored connection, client and secret variable
+under the current key. See [Rotating
+`CONNECTORS_KEK`](/concepts/config-and-secrets#rotating-connectors_kek).
 
 ## Managing connections
 
 ```bash
-tai connections connectors            # the installed services with a connector, and their ways
-tai connections connect <connector>   # connect an account under one of its ways
+tai connectors list                              # the connectors you can connect, and their ways
+tai connectors get <connector>                   # one connector: its ways, its tools, its redirect URLs
+tai connections connect <connector> --way <way>  # connect an account under one of its ways
 ```
+
+A command takes a connector's id or its name.
 
 See [Connect an account](/guides/connect-an-oauth-provider) for the end-to-end flow,
 [`tai connections`](/reference/cli/connections) for every command, and the
-[HTTP API reference](/reference/api/index) for the `/api/connections` routes.
+[HTTP API reference](/reference/api/index) for the `/api/connectors` and `/api/connections`
+routes.

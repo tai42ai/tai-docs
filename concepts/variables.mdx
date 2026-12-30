@@ -1,0 +1,180 @@
+---
+title: "Variables"
+description: "Keep a named value once, plain or secret, and read it by name in your code tools."
+icon: "tag"
+---
+
+A **variable** is one named value that a member owns and their
+[code tools](/concepts/sandbox#code-tools) read by name: an API key, a region, the heading of a
+report. Keep the value once and name it in as many code tools as you like; each call reads the
+value that stands.
+
+A variable is a [team thing](/concepts/ownership#the-two-levels): private to its maker until
+they share it.
+
+## The record
+
+| Field | What it holds |
+| --- | --- |
+| `name` | the name your code reads it by: upper-case letters, digits and underscores, a letter first, at most 64 characters, such as `API_KEY` |
+| `value` | the text as you typed it, line breaks kept; `null` for a secret |
+| `secret` | whether the value is kept encrypted and never shown |
+| `has_value` | `false` for a secret whose value was [emptied](#a-change-of-owner-empties-a-secret), `true` for every other variable |
+
+The record also carries its dates and its [ownership fields](/concepts/ownership#what-every-record-carries).
+
+The name and `secret` are set when the variable is made and never change. One variable stands
+under a name in the whole deployment, so a name somebody else holds is refused, one you
+cannot see included: `variable API_KEY already exists`.
+
+## Plain and secret
+
+- **A plain variable** shows its value to everyone who can read it: its owner, and the people
+  it is shared with.
+- **A secret variable** never shows its value again, its owner included. Every page, command
+  and route answers its name, and code that names it receives the value.
+
+A secret's value is encrypted at rest under the deployment's
+[`CONNECTORS_KEK`](/concepts/config-and-secrets#connector-token-encryption). A deployment
+without that key refuses to make a secret variable, and keeps plain ones.
+
+## Make and replace one
+
+<CodeGroup>
+
+```bash CLI
+tai variables set REGION --value north
+tai variables set API_KEY --secret --value-file key.txt
+```
+
+```bash HTTP
+POST /api/variables          {"name": "API_KEY", "value": "<text>", "secret": true}
+PUT  /api/variables/API_KEY  {"value": "<text>"}
+```
+
+</CodeGroup>
+
+`tai variables set` makes the variable, or replaces the value of one you own, and prints
+`Created <name>` or `Replaced <name>`. Give `--secret` only when you make the variable: a secret
+one stays secret when its value is replaced.
+
+Pass a secret with `--value-file`, or with `-` to read it from standard input. A value on the
+command line shows in the process list and the shell history. The text is kept as it is, so a
+line break at the end of the file is part of the value.
+
+In the Studio, the **Variables** page, under **Capabilities**, lists the variables in your reach
+and holds **Add variable…**. The menu of a variable you own offers **Edit…**, **Share…** and
+**Delete**.
+
+Anyone whose role reads the `variables` feature lists and reads the variables in their reach, and
+making one takes `write` on it. Replacing, sharing and deleting are the owner's alone.
+
+## Read one in code
+
+Name the variable in the code tool's **Variables** field, then read it by the same name:
+
+```python
+from tai42_code_tool import variables
+
+key = variables["API_KEY"]
+```
+
+From the command line, `--set variables=<name>` names one, once for each variable. On an edit,
+the names you give replace the tool's whole list:
+
+```bash
+tai connectors edit reports --set variables=API_KEY --set variables=REGION
+```
+
+- **The value is always a string**, and `variables` holds the names in the tool's field and no
+  other.
+- **The values are the ones the tool's owner may use**, whoever makes the call. A caller's
+  variables are never given to the code.
+- **Each call reads them anew**, all the names in one read. A replaced value reaches the next
+  call, and nothing is held between calls.
+- **They are there inside a call alone.** Code at the top of the module, which runs before any
+  call, finds `variables` empty.
+
+What your code does with a value is its own: one it returns, or puts in an error it raises,
+reaches the caller as it is.
+
+### When a call is refused
+
+A save refuses a name its owner cannot reach: `variable API_KEY is not yours or does not exist`.
+A disabled variable of the owner's own can be named, and the calls are refused until it is
+enabled.
+
+A call asks again, before the function runs. The first variable that gives no value refuses the
+call with the tool's name, the variable's and the reason:
+
+| The refusal | Why |
+| --- | --- |
+| `<tool> cannot read API_KEY: does not exist (deleted)` | no variable stands under the name |
+| `<tool> cannot read API_KEY: not <owner>'s to use` | the tool's owner does not hold it, it is not shared with them, or their role does not read the `variables` feature |
+| `<tool> cannot read API_KEY: disabled` | an administrator disabled it |
+| `<tool> cannot read API_KEY: has no value` | it is a secret whose value was emptied |
+
+`<tool>` is the code tool's display name, and `<owner>` is its owner's. The code tool itself
+stands: its calls run again once the variable gives a value, or once its owner names another.
+
+## Share one
+
+```bash
+tai variables share API_KEY --with <principal id>
+tai variables unshare API_KEY
+```
+
+The people you share a variable with may name it in their own code tools. They see a plain one's
+value, and a secret one's name.
+
+<Warning>
+Sharing a secret gives its value to the code of the people you share it with: their code tools
+receive it in clear.
+</Warning>
+
+Sharing a code tool needs no share of its variables. The people who use the tool run it with its
+owner's values. Unsharing a variable stops the other person's code at its next call.
+
+Sharing with everyone, and what an administrator sees and does, are the same as for every team
+thing: see [Private until shared](/concepts/ownership#private-until-shared).
+
+## Delete one
+
+```bash
+tai variables delete API_KEY
+```
+
+A code tool that names a deleted variable stands, and fails at its next call.
+
+## A change of owner empties a secret
+
+A secret variable that passes to another owner loses its value in the same write, whether an
+administrator transfers it or [its owner's account ends](/concepts/ownership#an-accounts-end). A
+plain variable keeps its value.
+
+Until the new owner enters a value, every call that reads the variable is refused with
+`has no value`. The variable shows it: `has_value` is `false`, `tai variables get` prints
+`has no value`, and the Variables page shows **No value**. The new owner enters one with
+`tai variables set`, or with **Edit…** and **Enter value…**.
+
+A code tool that changes owner keeps its list of names. Its calls read each one with the new
+owner's right.
+
+## In a backup
+
+The `variables` section of a [backup](/operate/backup-and-restore) carries every variable with its
+owner and its sharing. An import restores it before the `connectors` section, whose code tools name
+variables.
+
+A plain value travels as it is, and a secret one encrypted. A restored secret can be read only
+where the server holds the key it was encrypted with, as its `CONNECTORS_KEK` or among
+`CONNECTORS_KEK_PREVIOUS`.
+
+## See also
+
+- [`tai variables`](/reference/cli/variables) and the [HTTP API reference](/reference/api/index)
+  — every command and route.
+- [Write a code tool](/guides/write-a-code-tool) — the walk from the code to a call.
+- [Rotating `CONNECTORS_KEK`](/concepts/config-and-secrets#rotating-connectors_kek) — how the
+  secret values move to a new key.
+- [Secret values](/concepts/secret-values) — a secret a tool returns.

@@ -151,7 +151,7 @@ def load_groups() -> list[dict]:
     placeholder per-named-database group — without booting a server. Each field is
     dumped to the plain metadata mapping the route emits (``name``, ``env_var``,
     ``type``, ``default``, ``required``, ``secret``, ``description``,
-    ``nested_group``); the resolved per-request ``value`` the route adds is
+    ``nested_group``, ``own_of``); the resolved per-request ``value`` the route adds is
     deliberately NOT included, so no runtime value is published. A bundled plugin
     module the environment cannot import aborts the run loudly.
     """
@@ -295,8 +295,9 @@ def render_description(field: dict, resolve_nested: Callable[[str], tuple[str, s
 
     The cell joins the field's own description with what the schema marks on it —
     a link to the nested group's own section below for a nested-group reference
-    field (empty ``env_var``), a ``Secret.`` marker for masked fields and a
-    key-material note. ``resolve_nested`` maps a nested-group
+    field (empty ``env_var``), a ``Secret.`` marker for masked fields, a
+    key-material note and the kind of thing that may set its own value over the
+    field's. ``resolve_nested`` maps a nested-group
     name to the ``(display, anchor)`` of that group's (possibly disambiguated)
     heading; without it the name is used verbatim.
     """
@@ -312,6 +313,9 @@ def render_description(field: dict, resolve_nested: Callable[[str], tuple[str, s
         parts.append("Secret.")
     if field.get("key_material"):
         parts.append("Key material — refused in a settings profile; rotate through its own path.")
+    own_of = field.get("own_of")
+    if own_of:
+        parts.append(f"Each {mdx_table_cell(own_of)} may set its own.")
     return " ".join(parts) if parts else "—"
 
 

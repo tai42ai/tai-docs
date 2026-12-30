@@ -67,7 +67,7 @@ raises without it — and **mutually exclusive** with a sync `timeout`, which bo
 the same wait the other way. `expiry_at` is valid only with `mode="async"`.
 
 A parked question is answered **out of band** — through the ordinary authenticated
-answer door or the channel callback, exactly as a sync question, never inline. When a
+answer door, over its channel or at its callback link, exactly as a sync question, never inline. When a
 human answers, the run resumes on its own: a stored continuation runs under the
 **asker's** identity (never the answerer's), exactly once. It is called with
 `{interaction_id, ask_result}`, where `ask_result` is the `{answer, reply_to, params}`
@@ -465,7 +465,7 @@ Each end of a range of two `date` fields may have a **time**: a `string` with `f
 }
 ```
 
-The answer door enforces the ordering (`end` on or after `start`) and the inclusive
+The platform enforces the ordering (`end` on or after `start`) and the inclusive
 span from the two submitted values — identically whether a surface drew them as two
 inputs or as one native range control mapped to the two fields, so nothing is ever
 recombined:
@@ -483,7 +483,7 @@ recombined:
   so with different offsets the END's written date may be earlier than the START's while
   the range is in order.
 
-A surface may check the order inside the form as well; the answer door checks it in every case.
+A surface may check the order inside the form as well; the platform checks it in every case.
 A range is checked only while its start field is shown: a hidden start is dropped from the
 answer, so the pair is not checked.
 
@@ -553,13 +553,14 @@ exactly one operator per predicate:
 `equals` is visible when the named field equals the value, `in` when it is one of a
 non-empty list, `notEmpty` (which must be `true`) when it is present and not an empty
 string / list / object. The named `field` must be another property declared beside it.
+A field whose controlling field is hidden is hidden with it, on every surface and at the answer.
 
 For a `time` field, `equals` and `in` read `9:30` and `09:30` as the same time; for a
 `date-time` one, a value without an offset is read in the question's `time_zone`.
 
 **The effective-answer rule.** Whether a field is part of the answer is decided by its predicate
 **evaluated on the submitted values** at the single answer facet, so it holds on **every**
-answer door — authenticated, callback, channel-forwarded, and the expiry path alike. A field
+answer door — authenticated, callback, a reply over a channel, and the expiry path alike. A field
 hidden by that evaluation, also one inside a group or a row, is **removed from the answer** the
 consumer receives: it is not required, not validated, and a value submitted for it — filled
 before it was hidden, or filled on a surface that degraded to drawing every field — is
@@ -623,7 +624,8 @@ A page is an **input** page (`kind: "input"`, the default) or a **review** page
 (`kind: "review"`): a terminal summary step that carries **no input fields** (its
 `elements` holds display blocks only). A surface renders a review page as a readback of
 the entered values, a pick by its name, alongside its display blocks and the confirm/submit
-control. WhatsApp leaves a field that was not shown off the page, except where a very large page
+control. On Slack the review takes the form's place at Submit, and its **Back** button draws the
+fields again with every entry kept. WhatsApp leaves a field that was not shown off the page, except where a very large page
 would pass the 100 components it takes: there it may draw such a field too. It reads a choice back
 as text naming the picks; in some forms without the data endpoint it draws the control again,
 greyed.
@@ -697,12 +699,14 @@ instead.
   inbox, where its media renders. When the same question is also delivered to a
   [channel](#delivering-to-a-channel), its media rides the delivery too — the channel
   renders it alongside the question. It is a pure enhancement, not structure: a
-  channel that renders only text simply ignores it (no capability flag, never a
-  refused send). The channel copy carries an **absolute** served url, so a stored
-  `data:image/*` image reaches the medium from the deployment's own
-  `/api/interactions/media/<id>` route rather than as inline bytes — a channel ask
-  that submits a `data:` image therefore needs the deployment's public base URL
-  configured, exactly as a media notification does.
+  channel that renders only text simply ignores it (no capability flag).
+- **Named by an address the reader can fetch.** Media the platform holds — a stored
+  `data:image/*` image or an `/api/interactions/media/<id>` reference — never reaches a
+  channel as inline bytes. A channel whose reader is off the deployment, such as a messaging
+  app, gets an **absolute** address under `TAI_PUBLIC_BASE_URL`, and the send is refused when
+  that setting is unset. A channel whose page the deployment itself serves, such as the web
+  chat, gets the reference as the platform keeps it. A question over a channel needs
+  `TAI_PUBLIC_BASE_URL` whatever its media, for its [callback URL](#the-callback-url-and-its-pin).
 - **Privacy.** A remote `https` image is fetched directly by the reader's
   browser, which discloses the reader's IP (and request timing) to the image
   host. An agent that must avoid that discloses nothing by submitting a
@@ -751,23 +755,24 @@ Every callback URL the platform mints has one shape:
 `{TAI_PUBLIC_BASE_URL}/api/interactions/callback/{ticket}`, where `TAI_PUBLIC_BASE_URL` is
 the deployment's public address. A plugin reads the prefix from
 `tai42_app.interactions.callback_url_prefix()` (`None` when no public address is
-configured). A component that POSTs to a stored callback URL first pins it with
+configured). A component that answers by a stored callback URL first pins it with
 `tai42_kit.interactions.pin_callback_url(url,
 prefix=...)`: only the exact minted shape passes (same scheme, host and effective port,
 no userinfo, query or fragment, one ticket segment), and anything else raises
 `CallbackUrlRefusedError` with a reason
 and the target host — never the URL, which carries the ticket. A
 deployment that changes `TAI_PUBLIC_BASE_URL` while questions are open refuses
-their callbacks loudly.
+their stored callback URLs loudly.
 
 ## Delivering to a channel
 
 By default a pending question surfaces on the authenticated stream — the Studio
 inbox. Passing `channel="<name>"` to `ask` hands delivery to a registered
 **[channel plugin](/plugins)** instead: the question mints a
-public callback ticket exactly like an `external` ask, the plugin pushes it to
-the person on that medium, and the reply comes back through the same callback
-door. The asking tool blocks exactly as before — only the delivery leg changes.
+public callback ticket exactly like an `external` ask, and the plugin pushes it to
+the person on that medium. A reply on the medium is claimed by that ticket [inside the
+deployment](#for-channel-authors); a person who opens the callback link answers at the
+callback door. The asking tool blocks exactly as before — only the delivery leg changes.
 An unknown channel name, or a delivery failure, raises loudly before the run
 would wait on an answer that can never arrive.
 
@@ -810,11 +815,11 @@ it chooses; one that cannot falls back to the plain prompt.
 A `form` question rides a channel only when that channel advertises
 `supports_form_delivery`; a form sent to a channel without the flag raises loudly,
 naming it, before anything is sent. The person fills it on that channel's own form
-surface, and the typed answer returns through the callback door,
-validated against the schema exactly as the in-client door validates it.
+surface, and the typed answer is validated against the schema exactly as the
+in-client door validates it.
 
-Because a channel form is answered on the server-rendered callback page, its
-`schema` must fall in a renderable **subset**, checked when the question is asked —
+A channel form's `schema` must fall in a renderable **subset**: what every channel's form
+surface can show, the callback page among them. It is checked when the question is asked,
 before anything is stored. The root is `{"type": "object"}` with a non-empty
 `properties` map; every property is a scalar (`string`, `boolean`, `integer`, or
 `number`) **or an array whose `items` are strings** (a
@@ -833,7 +838,7 @@ subset binds only a channel-delivered form.
 
 A `string` property may also carry a **`format`** of `date`, `time`, `date-time` or
 `email`; any other `format` value, or a `format` on a non-string property, is refused,
-naming the property. The answer door validates the value's shape: `date` is `YYYY-MM-DD` (a
+naming the property. The platform validates the value's shape: `date` is `YYYY-MM-DD` (a
 real calendar date), `time` is `HH:MM` or `HH:MM:SS`, `date-time` is an RFC 3339
 timestamp (its `Z` or `±HH:MM` offset mandatory where the question has no
 [`time_zone`](#dates-times-and-the-time-zone)), and `email` is one `@`, a dot in the
@@ -850,7 +855,7 @@ they are written.
 Each surface renders a `format` string as its medium's native control where one
 exists, and as a plain text input where none does; a channel's
 [plugin page](/plugins) says what it draws. Where the shape is checked is set out in
-[Shapes are caught inside the form](#shapes-are-caught-inside-the-form); the answer door
+[Shapes are caught inside the form](#shapes-are-caught-inside-the-form); the platform
 always checks it again. A `date` prefill must be `YYYY-MM-DD`, and a prefill a native control
 cannot display is refused when the form is built.
 
@@ -858,10 +863,10 @@ cannot display is refused when the form is built.
 
 A field's declared shape — a required value, a pattern, a format, a bound, a date constraint —
 is checked inside the form wherever the surface can, so the person sees a plain sentence under
-the field before the submit leaves it. Whatever a surface does not check itself, the answer door
+the field before the submit leaves it. Whatever a surface does not check itself, the platform
 checks on submit, and it checks every shape again in any case: it refuses a broken answer with
 the platform's sentence for the first failing field, naming that field. In the in-app inbox the
-door's sentence is led by the field's title, or its name when it has none. In the inbox and over
+sentence is led by the field's title, or its name when it has none. In the inbox and over
 a channel, a sentence about an item of a list says first which item, counted from 1; in the
 inbox it reads *Item 2, Moment: Choose a date on or after 2027-01-04*. An item inside an item
 names both, the outer one first. For a list that is one of the form's own fields, the sender's
@@ -975,21 +980,46 @@ ask-less form is for submissions that are welcome whenever they arrive.
 
 A channel plugin reads the platform's rules from their owners instead of copying them:
 
-- **Identity hint** — a channel may declare a `ClassVar identity_hint: str`: one plain
-  sentence telling an operator what to enter as a conversation route's `our_identity` on
+- **Connector** — a channel whose accounts are [connections](/concepts/connectors) names their
+  connector in a `ClassVar connector_id: str`. A conversation route on it names a connection and
+  takes its `our_identity` from it. Absent or `None` means the channel has no connector, and a
+  route on it is given its `our_identity`. `tai channels list` (`GET /api/channels`) shows each
+  channel's `connector_id`.
+- **Identity hint** — a channel with no connector may declare a `ClassVar identity_hint: str`: one
+  plain sentence telling an operator what to enter as a conversation route's `our_identity` on
   this channel (which address of the medium clients message). It is read with
   `getattr(channel, "identity_hint", None)`; absent means no hint. A declared value must be
   a non-blank string, and registering a channel that declares anything else is refused.
-  The route form and `tai channels list` (`GET /api/channels`) show it.
+  The route form and `tai channels list` show it, for a channel with no connector alone.
+- **Address before a send** — `async def resolve_address(recipient, sender_identity)` returns the
+  `ChannelAddress` a send would go from and to, resolved as `notify` and `deliver` resolve it. It
+  sends nothing. A channel with a connector answers the account identity of the sender's
+  connection, or of its default connection when `sender_identity` is `None`. A target it cannot
+  resolve raises `ChannelAddressError`.
+- **Media the deployment serves** — a channel whose messages are shown by a page this deployment
+  serves declares `ClassVar fetches_media_from_this_deployment: bool = True` and gets a served
+  reference as the platform keeps it. Any other channel gets [an absolute address](#limits).
+- **Answers** — a reply is claimed in the deployment's own process, never by a request to its
+  callback door. A channel that keeps a `CorrelationStore` calls
+  `tai42_app.channels.handle_inbound_answer`, which pins the stored callback URL, claims the
+  reply, and tells the person or hands the reply to the conversation as the outcome asks. A
+  channel that keeps its own question records pins the URL itself and calls
+  `tai42_app.channels.claim_answer(callback_url, answer, medium_message_id=..., params=...)`.
+  The claim makes the same checks of the answer as the callback door. It returns an
+  `AnswerClaim`: its `outcome` says how the claim ended, and a `refused` one carries the
+  `reason`, the failing `field` when it is known, and the submit check's `errors`.
 - **Callback-link formats** — a format in
   `tai42_contract.interactions.CALLBACK_LINK_FORMATS` is completed by opening the callback link
   alone; every other format expects a reply the channel correlates.
-- **Reaction events** — a channel routes a form reaction to `tai42_app.interactions.react`
-  as a typed `FormReactionEvent`. The HTTP react doors take the same
+- **Reaction events** — a channel that holds the interaction's id routes a form reaction to
+  `tai42_app.interactions.react` as a typed `FormReactionEvent`. One that holds the question's
+  callback URL calls `tai42_app.channels.react(callback_url, event, values)` with the event as
+  JSON and gets a `ReactionClaim`: the form `update`, `gone` when the question is no longer an
+  open reacting form, or the reason it was `refused`. The HTTP react doors take the same
   event as JSON; an unknown `kind` or an extra key is refused `400`.
-- **Form vocabulary** — `tai42_kit.interactions` exports the `visibleWhen` evaluator and the form
-  constants, so a channel shows, hides and draws a form
-  exactly as the answer check enforces it.
+- **Form vocabulary** — `tai42_kit.interactions` exports `hidden_fields(properties, values)`, the
+  fields of one group [hidden](#conditional-fields) for its values, and the form constants, so a
+  channel shows, hides and draws a form exactly as the answer check enforces it.
 - **Inbound media faults** — `tai42_kit.net.media_faults`: catch
   `MEDIA_FETCH_AND_INGEST_FAULTS`, re-raise when `media_fault_is_transient(exc)` (so the
   vendor redelivers), else reject with `media_rejection_reason(exc)`;
@@ -1042,7 +1072,7 @@ submit.
 ### When a channel reply doesn't match
 
 On a chat medium the person can type anything, so a channel-delivered ask may receive
-a reply the answer door **rejects** (a `400` — the reply doesn't fit the question's
+a reply the question **refuses** (the reply doesn't fit the question's
 format). What happens next is the ask's **`on_mismatch`** policy, set per ask by the
 tool author:
 
@@ -1050,10 +1080,10 @@ tool author:
   expected, so they can answer again in place. The sender's `wording.answer.rejected`
   replaces the platform's built-in retry line with its own text, and
   `wording.answer.rejected_final` the line sent when a refusal also closes the question.
-  A `{reason}` token in either is filled with the door's rejection reason by a plain
-  substitution, and is empty when the door gave no reason. WhatsApp's re-sent form reads
+  A `{reason}` token in either is filled with the reason of the refusal by a plain
+  substitution, and is empty when the refusal gave no reason. WhatsApp's re-sent form reads
   the sender's `wording.form.error_line` in that place when set. A channel that owns its
-  own correction surface renders the door's specific reason itself.
+  own correction surface renders the specific reason itself.
 - **`bridge`** — an unmatched reply is treated as a **digression**: the ask stays
   parked with **no** notice, and the reply is handed to the
   [conversation](/concepts/client-conversations) as a fresh routed turn so the route's
@@ -1069,9 +1099,8 @@ re-prompts the person or is routed onward as a new turn.
 When the person answers by **tapping** a control the channel offered, the tap may
 carry channel-specific context back with the answer — the tapped option's author-set
 `id`, a template button payload, a referral. A channel surfaces it as opaque
-**`params`** on the answer (for example Slack forwards a tapped reply's id as
-`params.reply_id`; WhatsApp surfaces its tap enrichment on the bridge path
-instead), which the asking run reads **beside** the `answer`. It is the
+**`params`** on the answer (for example Slack and WhatsApp carry a tapped reply's id as
+`params.reply_id`), which the asking run reads **beside** the `answer`. It is the
 answer-path counterpart of the same enrichment a
 [bridged conversation turn](/concepts/client-conversations) carries: bounded as
 transport, carrying **no trust or meaning** the platform attaches — a plain typed
@@ -1098,6 +1127,9 @@ static form:
   - **`page_advanced`** — the page titles whose advance triggers one;
   - **`submitted`** — whether the submission is checked by a reaction before it is
     accepted.
+
+  `reactions` may also set **`deadline_seconds`**, the form's own
+  [deadline](#the-deadline-and-failing-loudly) for one reaction.
 
 ```json
 {
@@ -1163,8 +1195,11 @@ title is refused at the ask door — give each page a unique title.
 
 ### The deadline, and failing loudly
 
-The handler is bounded by a deadline (`INTERACTIONS_REACTION_DEADLINE_SECONDS`, default
-`10`) at the single reaction chokepoint. A handler that raises, times out, or returns
+The handler is bounded by a deadline at the single reaction chokepoint: the form's own
+`reactions.deadline_seconds`, a number above `0`, else the deployment's
+`INTERACTIONS_REACTION_DEADLINE_SECONDS` (default `10`). A form's own may be longer or shorter
+than the deployment's, and holds for every reaction of that form, the `submitted` check
+included. A handler that raises, times out, or returns
 an update naming a field or slot the form does not declare **surfaces loudly** — the
 person sees the surface's error and the server logs it — never a stale or silently
 dropped value. The handler is cut three seconds before the deadline (at half of a deadline
@@ -1176,8 +1211,8 @@ A reaction is **stateless for the durable record**: it never records an answer, 
 resolves the interaction, and never rewrites the stored request. The
 half-filled form lives on the surface until submission; the `submitted` event is where
 the consumer accepts or refuses the whole form. The **server** runs the `submitted` check
-on every answer door before it records — the authenticated answer door, the channel
-callback, and a caller resume alike — so a surface that runs it first only shows errors
+on every answer door before it records — the authenticated answer door, the callback
+door, a reply over a channel, and a caller resume alike — so a surface that runs it first only shows errors
 early and can never bypass it: the handler's per-field errors keep the form open, and only
 a clean run records the answer.
 
@@ -1209,9 +1244,14 @@ the answer door has.
 
 ### WhatsApp data endpoint (operator setup)
 
-A reacting form, or one carrying a shape only the data endpoint can check, is published on
-WhatsApp as a native Flow with a **data endpoint**, which needs the operator to provision key
-material first. See the
+A reacting form, one carrying a shape only the data endpoint can check, or one with a field
+shown for several values of its controlling field, is published on WhatsApp as a native Flow with
+a **data endpoint**. The endpoint's address is derived from `TAI_PUBLIC_BASE_URL`; no setting
+names it.
+
+The endpoint needs one RSA-2048 key pair for the deployment. Set the private key as
+`CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY`: connecting a number registers the matching public key on it.
+Reconnect each connected number after setting or changing the key. See the
 [channel-whatsapp plugin page](/plugins/tai42/channel-whatsapp#form-asks).
 
 ## The doors
