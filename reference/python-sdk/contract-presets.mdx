@@ -95,6 +95,23 @@ PresetActivationCascade = Callable[[str], Awaitable[Sequence[str]]]
 ```
 
 
+## PresetActiveVersionMovedError
+
+`tai42_contract.presets.errors.PresetActiveVersionMovedError`
+
+```python
+class PresetActiveVersionMovedError(PresetError)
+```
+
+The `version` a write was checked against is no longer preset `name`'s active one.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `version` | — |
+
+
 ## PresetBody
 
 `tai42_contract.presets.models.PresetBody`
@@ -298,11 +315,15 @@ class PresetOwnership(OwnedRecord)
 
 A preset's ownership fields: one record per preset, shared by every version, never fired by itself.
 
+`seeded_as` is the name of the declared seed whose create wrote the record; `None` on every
+other record. A preset is a module's own while it still stands under that name.
+
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `ownership_kind` | `OwnedKind` |
+| `seeded_as` | `str \| None` |
 
 
 ## PresetParkStages
@@ -452,6 +473,7 @@ async create_preset(
     state_binding: StateBinding | None = None,
     tags: list[str] | None = None,
     ownership: PresetOwnership,
+    tx: VersionedStoreTransaction | None = None,
 ) -> DocumentRecord
 ```
 
@@ -464,7 +486,8 @@ land in the persisted `PresetBody`. `tags` labels version 1 in the
 SAME create commit (`None` leaves it untagged); a caller that must tag the
 first version does so atomically, never through a separate follow-up write.
 Raise `PresetExistsError` on a duplicate name,
-`PresetNameConflictError` if the name collides with a base tool.
+`PresetNameConflictError` if the name collides with a base tool. Runs within the
+versioned store's `tx` when one is supplied.
 
 **Parameters**
 
@@ -479,6 +502,7 @@ Raise `PresetExistsError` on a duplicate name,
 | `state_binding` | `StateBinding \| None` | `None` | — |
 | `tags` | `list[str] \| None` | `None` | — |
 | `ownership` | `PresetOwnership` | — | — |
+| `tx` | `VersionedStoreTransaction \| None` | `None` | — |
 
 
 #### save_version
@@ -499,6 +523,8 @@ async save_version(
     output_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
     state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
     tags: list[str] | None = None,
+    checked: ActiveVersion[PresetBody] | None = None,
+    tx: VersionedStoreTransaction | None = None,
 ) -> DocumentVersion
 ```
 
@@ -521,8 +547,15 @@ cannot double as "not provided"): omitted = carry forward, an explicit
 `None` = clear, an explicit value = wins.
 `description` is editable per
 version: `None` = carry the active description forward, an explicit
-string = set it. The new body never DROPS a field. Raise
-`PresetNotFoundError` if the preset is absent.
+string = set it. The new body never DROPS a field.
+
+`checked` is the active version the caller judged its new body over: the left-out
+fields are filled from it, never from a version made active since. Omitted, they are
+filled from the version active as the save begins. Either way the save is held to the
+version it was filled from: raise `PresetActiveVersionMovedError`, writing
+nothing, where that version is no longer the active one. Raise
+`PresetNotFoundError` if the preset is absent. Runs within the versioned store's
+`tx` when one is supplied.
 
 **Parameters**
 
@@ -538,6 +571,8 @@ string = set it. The new body never DROPS a field. Raise
 | `output_map` | `TemplatedText \| str \| CarryForward \| None` | `CARRY_FORWARD` | — |
 | `state_binding` | `StateBinding \| CarryForward \| None` | `CARRY_FORWARD` | — |
 | `tags` | `list[str] \| None` | `None` | — |
+| `checked` | `ActiveVersion[PresetBody] \| None` | `None` | — |
+| `tx` | `VersionedStoreTransaction \| None` | `None` | — |
 
 
 #### list_presets
@@ -704,12 +739,22 @@ So reload/startup can re-register from the whole body, not just
 `tai42_contract.presets.PresetStore.rollback`
 
 ```python
-async rollback(self, name: str, version: int) -> DocumentRecord
+async rollback(
+    self,
+    name: str,
+    version: int,
+    *,
+    checked: ActiveVersion[PresetBody] | None = None,
+    tx: VersionedStoreTransaction | None = None,
+) -> DocumentRecord
 ```
 
 Re-point the active version to `version` (no data copy).
 
-Raise `PresetVersionNotFoundError` if that version does not exist.
+`checked` is the active version the caller read: raise
+`PresetActiveVersionMovedError`, writing nothing, where it is no longer the active
+one. Raise `PresetVersionNotFoundError` if `version` does not exist. Runs within
+the versioned store's `tx` when one is supplied.
 
 **Parameters**
 
@@ -717,6 +762,8 @@ Raise `PresetVersionNotFoundError` if that version does not exist.
 |---|---|---|---|
 | `name` | `str` | — | — |
 | `version` | `int` | — | — |
+| `checked` | `ActiveVersion[PresetBody] \| None` | `None` | — |
+| `tx` | `VersionedStoreTransaction \| None` | `None` | — |
 
 
 #### soft_delete
@@ -724,18 +771,20 @@ Raise `PresetVersionNotFoundError` if that version does not exist.
 `tai42_contract.presets.PresetStore.soft_delete`
 
 ```python
-async soft_delete(self, name: str) -> None
+async soft_delete(self, name: str, *, tx: VersionedStoreTransaction | None = None) -> None
 ```
 
 Soft-delete the preset, keeping its version history (audit).
 
-Raise `PresetNotFoundError` if absent.
+Raise `PresetNotFoundError` if absent. Runs within the versioned store's `tx`
+when one is supplied.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `name` | `str` | — | — |
+| `tx` | `VersionedStoreTransaction \| None` | `None` | — |
 
 
 #### rename_preset
@@ -743,7 +792,14 @@ Raise `PresetNotFoundError` if absent.
 `tai42_contract.presets.PresetStore.rename_preset`
 
 ```python
-async rename_preset(self, name: str, new_name: str) -> DocumentRecord
+async rename_preset(
+    self,
+    name: str,
+    new_name: str,
+    *,
+    tx: VersionedStoreTransaction | None = None,
+    checked: ActiveVersion[PresetBody] | None = None,
+) -> DocumentRecord
 ```
 
 Re-key a preset from `name` to `new_name`.
@@ -751,11 +807,14 @@ Re-key a preset from `name` to `new_name`.
 Delegates to the generic store's rename under
 `kind="preset"`. The version history, every per-version
 `tags` label, and the `active_version` pointer are preserved by the store
-contract — a rename moves a key, it never rewrites the body. Raise
+contract — a rename moves a key, it never rewrites the body. `checked` is the active
+version the caller read: raise `PresetActiveVersionMovedError`, writing nothing,
+where it is no longer the active one. Raise
 `PresetNotFoundError` for an absent `name`, `PresetExistsError`
 when `new_name` is already a live preset, and `PresetNameConflictError`
 when the injected collision predicate says `new_name` is held by a live
-non-preset tool (the same predicate `create_preset` consults).
+non-preset tool (the same predicate `create_preset` consults). Runs within the
+versioned store's `tx` when one is supplied.
 
 **Parameters**
 
@@ -763,6 +822,8 @@ non-preset tool (the same predicate `create_preset` consults).
 |---|---|---|---|
 | `name` | `str` | — | — |
 | `new_name` | `str` | — | — |
+| `tx` | `VersionedStoreTransaction \| None` | `None` | — |
+| `checked` | `ActiveVersion[PresetBody] \| None` | `None` | — |
 
 
 

@@ -314,8 +314,9 @@ async reap(self) -> list[str]
 Sleep or destroy every `running` session whose `expires_at` passed.
 
 A persistent session is slept, an ephemeral one destroyed; a session with no TTL is never
-reaped. Returns the ids acted on. A failed act raises `SandboxActsFailedError`
-after the last item, every act tried.
+reaped. A command with a timeout moves `expires_at` as it starts, to the session's ttl
+after the latest moment it may run to. Returns the ids acted on. A failed act raises
+`SandboxActsFailedError` after the last item, every act tried.
 
 
 #### recover_orphans
@@ -669,11 +670,11 @@ output: AsyncIterator[SandboxStreamChunk | SandboxStreamExit]
 The interleaved stdout/stderr stream, terminated by one `SandboxStreamExit`.
 
 On `timeout_seconds` expiry the provider kills the exec and the iterator raises
-`SandboxExecTimeoutError`. A provider that reports a failure of the exec itself,
-such as stdin input it accepted that the exec never got, ends the stream with a
-`SandboxError` instead of the exit item. Once `kill` has returned, the
-stream ends as that method states, after the output the provider received before the
-kill, which it still yields, in order.
+`SandboxExecTimeoutError`; an exec started with `None` has no expiry. A provider
+that reports a failure of the exec itself, such as stdin input it accepted that the exec
+never got, ends the stream with a `SandboxError` instead of the exit item. Once
+`kill` has returned, the stream ends as that method states, after the output the
+provider received before the kill, which it still yields, in order.
 
 
 #### kill
@@ -975,7 +976,7 @@ This session's observable state, read from its ledger row.
 async touch(self) -> None
 ```
 
-Refresh `expires_at` by the session's ttl — a keep-alive turn.
+Refresh `expires_at` by the session's ttl — a keep-alive turn; a later one stands.
 
 Refused with `SandboxSessionHasNoTtlError` on a session with no TTL and with
 `SandboxSessionNotFoundError` on a session whose row is gone, which the call never
@@ -1058,6 +1059,7 @@ The observable state of a session's ledger row, returned by `info()` / `list_ses
 | `state_cause` | `SandboxSleepCause \| None` |
 | `state_detail` | `str \| None` |
 | `created_at` | `datetime` |
+| `ttl_seconds` | `int \| None` |
 | `expires_at` | `datetime \| None` |
 | `cpu` | `SandboxResourceReading` |
 | `memory` | `SandboxResourceReading` |
@@ -1389,16 +1391,19 @@ async exec_start(
     *,
     cwd: str | None = None,
     env: dict[str, SecretStr] | None = None,
-    timeout_seconds: float,
+    timeout_seconds: float | None,
 ) -> SandboxExecHandle
 ```
 
 Start `argv` as an INTERACTIVE exec, returning a `SandboxExecHandle`.
 
 `timeout_seconds` is REQUIRED: on expiry the exec is killed and the handle's
-`output` iterator raises `SandboxExecTimeoutError`. `env` and `cwd`
-follow the same rules as `exec`; output past the exec output bound kills the
-exec and its exit item carries `output_truncated`.
+`output` iterator raises `SandboxExecTimeoutError`; output past the exec
+output bound kills the exec and its exit item carries `output_truncated`. `None`
+starts an exec with no deadline, whose output is under no bound: it runs until it
+exits, `SandboxExecHandle.kill` ends it or its session's compute ends, and it
+does not keep its session from being reaped. `env` and `cwd` follow the same rules
+as `exec`.
 
 **Parameters**
 
@@ -1407,7 +1412,7 @@ exec and its exit item carries `output_truncated`.
 | `argv` | `Sequence[str]` | — | — |
 | `cwd` | `str \| None` | `None` | — |
 | `env` | `dict[str, SecretStr] \| None` | `None` | — |
-| `timeout_seconds` | `float` | — | — |
+| `timeout_seconds` | `float \| None` | — | — |
 
 
 #### put_file
