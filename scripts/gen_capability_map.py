@@ -242,7 +242,7 @@ def load_settings_groups() -> list[dict]:
     """
     try:
         from tai42_kit.settings import registered_settings
-        from tai42_skeleton.app.route_registry import load_api_routes
+        from tai42_skeleton.app.route_registry.scan import load_api_routes
     except ImportError as exc:
         raise MapError(f"tai42_skeleton/tai42_kit not importable ({exc}); run in the skeleton env") from exc
     load_api_routes()
@@ -260,11 +260,11 @@ def load_extensions() -> list[dict]:
     ``MapError`` naming it — never a silently-empty area.
     """
     try:
-        from tai42_skeleton.app import instance
+        from tai42_skeleton.app.build import build_app
     except ImportError:
         return []
     try:
-        return list(instance.app.extensions.available_extensions())
+        return list(build_app().extensions.available_extensions())
     except Exception as exc:
         raise MapError(f"extensions registry unavailable from the skeleton app: {exc}") from exc
 

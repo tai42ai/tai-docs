@@ -432,7 +432,7 @@ def _load_bundled_namespaces(requirements: Path) -> BundledEnvNamespaces:
     """
     bundled_dists = _requirement_names(requirements.read_text(encoding="utf-8"))
     try:
-        from tai42_skeleton.app.route_registry import load_api_routes
+        from tai42_skeleton.app.route_registry.scan import load_api_routes
 
         import _plugin_settings
     except ImportError as exc:

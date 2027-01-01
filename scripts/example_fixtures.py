@@ -230,6 +230,7 @@ def ac_app() -> Iterator[dict[str, str]]:
     from starlette.routing import Route
     from tai42_skeleton.access_control.adapter import AuthAdapter
     from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.app.build import build_app
     from tests.access_control.conftest import fake_app_bound  # type: ignore[import-not-found]
 
     # Snapshot the process-global state this fixture mutates BEFORE mutating any of
@@ -246,6 +247,8 @@ def ac_app() -> Iterator[dict[str, str]]:
         os.environ[_DEFAULT_DATABASE_PASSWORD_ENV] = _DEFAULT_DATABASE_PASSWORD
 
         _register_default_identity_provider()
+
+        build_app()
 
         # The auth backend renders the (empty) policy condition through the bound app, and the
         # block records the registered identity providers as live, as a boot does.
@@ -372,7 +375,7 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     from tai42_skeleton.access_control import policy_version as policy_version_module
     from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.access_control.policy_store import AcPolicyStore
-    from tai42_skeleton.operations import api_keys as ops_api_keys
+    from tai42_skeleton.operations.api_keys import ownership as key_ownership
     from tests._fakes.memory_versioned_store import MemoryVersionedStore  # type: ignore[import-not-found]
 
     redis_ctx = client_ctx_yielding(fake_redis)
@@ -394,8 +397,8 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     # generic versioned store, which would otherwise reach for a real Postgres pool.
     # Point that factory at the skeleton's own in-memory generic store (the pattern
     # its own key-create tests use), so the history write-through runs offline.
-    seams.append((ops_api_keys, "ac_policy_store", ops_api_keys.ac_policy_store))
-    ops_api_keys.ac_policy_store = lambda: AcPolicyStore(MemoryVersionedStore())  # type: ignore[attr-defined]
+    seams.append((key_ownership, "ac_policy_store", key_ownership.ac_policy_store))
+    key_ownership.ac_policy_store = lambda: AcPolicyStore(MemoryVersionedStore())  # type: ignore[attr-defined]
     return seams
 
 
@@ -461,7 +464,8 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
     from tai42_skeleton.access_control import projection as projection_module
     from tai42_skeleton.access_control.adapter import AuthAdapter
     from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.app.route_registry import load_api_routes
+    from tai42_skeleton.app.build import build_app
+    from tai42_skeleton.app.route_registry.scan import load_api_routes
     from tests.access_control.conftest import fake_app_bound  # type: ignore[import-not-found]
 
     # Snapshot every process-global this fixture mutates BEFORE mutating any of it, so the
@@ -487,6 +491,8 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
         load_api_routes()
         from tai42_skeleton.routers import api_keys as api_keys_router
         from tai42_skeleton.routers import login as login_router
+
+        build_app()
 
         # Rebind the storage-bearing fake app the auth backend + projection render the
         # (empty) policy condition through at request time; the block records the registered
