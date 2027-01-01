@@ -31,13 +31,14 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import uvicorn
+    from starlette.applications import Starlette
     from tai42_contract.access_control.identity import IdentityProvider
     from tests.access_control.conftest import FakeAccessControlPg, FakeRedis
 
@@ -73,6 +74,17 @@ def _restore_env(key: str, saved: str | None) -> None:
         os.environ[key] = saved
 
 
+# A module attribute a fixture replaced: the module, the attribute's name, its original value.
+Seam = tuple[ModuleType, str, object]
+
+
+def _swap_seam(module: ModuleType, name: str, value: object) -> Seam:
+    """Replace ``module``'s attribute ``name`` and return the seam that restores it."""
+    seam = (module, name, getattr(module, name))
+    setattr(module, name, value)
+    return seam
+
+
 def _snapshot_identity_registry() -> dict[str, Callable[..., IdentityProvider]]:
     """Copy the identity-provider registry's current names and factories through its public accessors."""
     from tai42_kit.access_control import registry
@@ -105,22 +117,6 @@ def _register_default_identity_provider() -> None:
     registry.register_identity_provider("redis", RedisApiKeyProvider)
 
 
-def _start_uvicorn(app) -> tuple[uvicorn.Server, threading.Thread, int]:
-    """Build a uvicorn server for ``app`` on a free localhost port and start it on a daemon thread.
-
-    Returns the server, its thread, and the port so the caller holds the handles
-    BEFORE awaiting startup — a startup timeout can then still stop the server
-    from the caller's ``finally``.
-    """
-    import uvicorn
-
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    return server, thread, port
-
-
 def _await_started(server: uvicorn.Server, name: str) -> None:
     """Poll until the server reports started.
 
@@ -134,16 +130,47 @@ def _await_started(server: uvicorn.Server, name: str) -> None:
         time.sleep(0.02)
 
 
-def _stop_uvicorn(server: uvicorn.Server | None, thread: threading.Thread | None) -> None:
-    """Ask the server to exit and join its thread.
+@contextmanager
+def _served(app: Starlette, name: str) -> Iterator[str]:
+    """Serve ``app`` on a free localhost port from a daemon thread, yielding its base URL.
 
-    Idempotent over the partial-setup paths: each handle is stopped only if it
-    was created.
+    The server is asked to exit and its thread joined on every way out, a startup
+    timeout included.
     """
-    if server is not None:
+    import uvicorn
+
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        _await_started(server, name)
+        yield f"http://127.0.0.1:{port}"
+    finally:
         server.should_exit = True
-    if thread is not None:
         thread.join(timeout=5)
+
+
+@contextmanager
+def _configured_deployment() -> Iterator[list[Seam]]:
+    """Model a configured deployment with the default identity provider registered.
+
+    Yields the list the caller adds each seam to as it swaps it. The identity registry and
+    the default database's password are snapshotted before either is changed. All of them
+    are restored on every way out.
+    """
+    saved_registry = _snapshot_identity_registry()
+    saved_db_password = os.environ.get(_DEFAULT_DATABASE_PASSWORD_ENV)
+    seams: list[Seam] = []
+    try:
+        os.environ[_DEFAULT_DATABASE_PASSWORD_ENV] = _DEFAULT_DATABASE_PASSWORD
+        _register_default_identity_provider()
+        yield seams
+    finally:
+        for module, name, original in seams:
+            setattr(module, name, original)
+        _restore_identity_registry(saved_registry)
+        _restore_env(_DEFAULT_DATABASE_PASSWORD_ENV, saved_db_password)
 
 
 # Fixed demo credentials + scope for the access-control app. The allowed key's
@@ -167,7 +194,7 @@ def _seed_ac_store() -> tuple[FakeRedis, FakeAccessControlPg]:
     from tai42_contract.access_control import OWNER_USER_ID_CLAIM
     from tai42_identity_redis.settings import redis_identity_settings
     from tai42_kit.utils.data.string_util import hash_api_key
-    from tests.access_control.conftest import (  # type: ignore[import-not-found]
+    from tests.access_control.conftest import (
         FakeAccessControlPg,
         FakeRedis,
     )
@@ -196,10 +223,10 @@ def _seed_ac_store() -> tuple[FakeRedis, FakeAccessControlPg]:
     return fake_redis, fake_pg
 
 
-def _swap_ac_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[tuple[object, str, object]]:
+def _swap_ac_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[Seam]:
     """Point the access-control ``client_ctx`` seams at the fakes.
 
-    Returns the ``(object, attr, original)`` restore list.
+    Returns the swapped seams.
     """
     from tai42_identity_redis import redis_api_key_provider as provider_module
     from tai42_kit.clients.impl.postgres import PostgresClient
@@ -209,13 +236,11 @@ def _swap_ac_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[
 
     redis_ctx = client_ctx_yielding(fake_redis)
     pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
-    seams: list[tuple[object, str, object]] = []
-    for module in (policy_module, provider_module):
-        seams.append((module, "client_ctx", module.client_ctx))
-        module.client_ctx = redis_ctx  # type: ignore[attr-defined]
-    seams.append((store_module, "client_ctx", store_module.client_ctx))
-    store_module.client_ctx = pg_ctx  # type: ignore[attr-defined]
-    return seams
+    return [
+        _swap_seam(policy_module, "client_ctx", redis_ctx),
+        _swap_seam(provider_module, "client_ctx", redis_ctx),
+        _swap_seam(store_module, "client_ctx", pg_ctx),
+    ]
 
 
 @contextmanager
@@ -231,23 +256,9 @@ def ac_app() -> Iterator[dict[str, str]]:
     from tai42_skeleton.access_control.adapter import AuthAdapter
     from tai42_skeleton.access_control.settings import AccessControlSettings
     from tai42_skeleton.app.build import build_app
-    from tests.access_control.conftest import fake_app_bound  # type: ignore[import-not-found]
+    from tests.access_control.conftest import fake_app_bound
 
-    # Snapshot the process-global state this fixture mutates BEFORE mutating any of
-    # it, so the finally can restore exactly. Reading the snapshot is side-effect
-    # free; every mutation (registry, bound app, client_ctx seams) happens inside
-    # the try below, so the restore runs on EVERY exit — including the
-    # uvicorn-startup-timeout path, which raises from inside the try.
-    saved_registry = _snapshot_identity_registry()
-    saved_db_password = os.environ.get(_DEFAULT_DATABASE_PASSWORD_ENV)
-    seams: list[tuple[object, str, object]] = []
-    server = None
-    thread = None
-    try:
-        os.environ[_DEFAULT_DATABASE_PASSWORD_ENV] = _DEFAULT_DATABASE_PASSWORD
-
-        _register_default_identity_provider()
-
+    with _configured_deployment() as seams:
         build_app()
 
         # The auth backend renders the (empty) policy condition through the bound app, and the
@@ -255,7 +266,7 @@ def ac_app() -> Iterator[dict[str, str]]:
         with fake_app_bound():
             settings = AccessControlSettings()
             fake_redis, fake_pg = _seed_ac_store()
-            seams = _swap_ac_seams(fake_redis, fake_pg)
+            seams += _swap_ac_seams(fake_redis, fake_pg)
 
             async def _guarded(_request):
                 return PlainTextResponse("ok")
@@ -264,25 +275,12 @@ def ac_app() -> Iterator[dict[str, str]]:
                 routes=[Route(_GUARDED_PATH, _guarded)],
                 middleware=AuthAdapter(settings).get_middleware(),
             )
-            # Assign the handles BEFORE awaiting startup so a startup-timeout raise still
-            # leaves them in scope for the finally to stop the server.
-            server, thread, port = _start_uvicorn(app)
-            _await_started(server, "ac_app")
-
-            yield {
-                "TAI_BASE_URL": f"http://127.0.0.1:{port}",
-                "TAI_API_KEY": _ALLOW_KEY,
-                "TAI_DENIED_KEY": _DENY_KEY,
-            }
-    finally:
-        # Restore is idempotent and covers every partial-setup path: stop the
-        # server (if it was started), undo whichever seams were swapped, and reinstate the
-        # identity registry.
-        _stop_uvicorn(server, thread)
-        for obj, attr, original in seams:
-            setattr(obj, attr, original)
-        _restore_identity_registry(saved_registry)
-        _restore_env(_DEFAULT_DATABASE_PASSWORD_ENV, saved_db_password)
+            with _served(app, "ac_app") as base_url:
+                yield {
+                    "TAI_BASE_URL": base_url,
+                    "TAI_API_KEY": _ALLOW_KEY,
+                    "TAI_DENIED_KEY": _DENY_KEY,
+                }
 
 
 # Fixed demo identities for the owned-keys app. The owner is a NON-admin human principal
@@ -338,7 +336,7 @@ def _seed_owned_keys_store() -> tuple[FakeRedis, FakeAccessControlPg]:
     Redis starts empty (the owned key is minted into it at boot); the policy store
     gets the routes the owner reaches and the owner's non-admin scope set.
     """
-    from tests.access_control.conftest import (  # type: ignore[import-not-found]
+    from tests.access_control.conftest import (
         FakeAccessControlPg,
         FakeRedis,
     )
@@ -359,12 +357,11 @@ def _seed_owned_keys_store() -> tuple[FakeRedis, FakeAccessControlPg]:
     return fake_redis, fake_pg
 
 
-def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[tuple[object, str, object]]:
+def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[Seam]:
     """Point the six ``client_ctx`` seams the owned-key routes reach at the fakes.
 
     Redirects the key-policy history store to the in-memory generic store so the
-    mint write-through runs offline. Returns the ``(object, attr, original)``
-    restore list.
+    mint write-through runs offline. Returns the swapped seams.
     """
     from tai42_identity_redis import redis_api_key_provider as provider_module
     from tai42_kit.clients.impl.postgres import PostgresClient
@@ -376,39 +373,34 @@ def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) 
     from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.access_control.policy_store import AcPolicyStore
     from tai42_skeleton.operations.api_keys import ownership as key_ownership
-    from tests._fakes.memory_versioned_store import MemoryVersionedStore  # type: ignore[import-not-found]
+    from tests._fakes.memory_versioned_store import MemoryVersionedStore
 
     redis_ctx = client_ctx_yielding(fake_redis)
     pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
-    seams: list[tuple[object, str, object]] = []
-    for module in (
+    redis_modules = (
         policy_module,
         policy_version_module,
         provider_module,
         claim_links_module,
         lifecycle_module,
-    ):
-        seams.append((module, "client_ctx", module.client_ctx))
-        module.client_ctx = redis_ctx  # type: ignore[attr-defined]
-    seams.append((store_module, "client_ctx", store_module.client_ctx))
-    store_module.client_ctx = pg_ctx  # type: ignore[attr-defined]
+    )
+    seams = [_swap_seam(module, "client_ctx", redis_ctx) for module in redis_modules]
+    seams.append(_swap_seam(store_module, "client_ctx", pg_ctx))
 
     # A mint writes the new key's policy to durable version history through the
     # generic versioned store, which would otherwise reach for a real Postgres pool.
     # Point that factory at the skeleton's own in-memory generic store (the pattern
     # its own key-create tests use), so the history write-through runs offline.
-    seams.append((key_ownership, "ac_policy_store", key_ownership.ac_policy_store))
-    key_ownership.ac_policy_store = lambda: AcPolicyStore(MemoryVersionedStore())  # type: ignore[attr-defined]
+    seams.append(_swap_seam(key_ownership, "ac_policy_store", lambda: AcPolicyStore(MemoryVersionedStore())))
     return seams
 
 
-def _pin_projection_seams() -> list[tuple[object, str, object]]:
+def _pin_projection_seams() -> list[Seam]:
     """Pin the projection's live-registry seams to controlled values and reset its cache.
 
     Pins the three live-registry seams a full app would populate — its served
     ``/api/*`` routes, its sub-MCP registrations and its tool names; the
-    store-backed route derivation stays real. Returns the ``(object, attr,
-    original)`` restore list.
+    store-backed route derivation stays real. Returns the swapped seams.
     """
     from tai42_skeleton.access_control import projection as projection_module
 
@@ -424,14 +416,11 @@ def _pin_projection_seams() -> list[tuple[object, str, object]]:
             SimpleNamespace(path="/api/tools", methods=["GET"]),
         ]
 
-    seams: list[tuple[object, str, object]] = []
-    for name, value in (
-        ("_registry_routes", _projection_routes),
-        ("_sub_mcp_routes", _empty_sub_mcp),
-        ("_all_registry_tools", _empty_tools),
-    ):
-        seams.append((projection_module, name, getattr(projection_module, name)))
-        setattr(projection_module, name, value)
+    seams = [
+        _swap_seam(projection_module, "_registry_routes", _projection_routes),
+        _swap_seam(projection_module, "_sub_mcp_routes", _empty_sub_mcp),
+        _swap_seam(projection_module, "_all_registry_tools", _empty_tools),
+    ]
     projection_module.reset_projection_cache()
     return seams
 
@@ -466,75 +455,51 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
     from tai42_skeleton.access_control.settings import AccessControlSettings
     from tai42_skeleton.app.build import build_app
     from tai42_skeleton.app.route_registry.scan import load_api_routes
-    from tests.access_control.conftest import fake_app_bound  # type: ignore[import-not-found]
+    from tests.access_control.conftest import fake_app_bound
 
-    # Snapshot every process-global this fixture mutates BEFORE mutating any of it, so the
-    # finally restores exactly. ``seams`` is a list of ``(object, attr, original)`` so one
-    # restore loop covers both the ``client_ctx`` module seams and the projection's
-    # live-registry seams. Every mutation happens inside the try, so restore runs on EVERY
-    # exit path — including the uvicorn-startup-timeout raise.
-    saved_registry = _snapshot_identity_registry()
-    saved_db_password = os.environ.get(_DEFAULT_DATABASE_PASSWORD_ENV)
-    seams: list[tuple[object, str, object]] = []
-    server = None
-    thread = None
-    try:
-        os.environ[_DEFAULT_DATABASE_PASSWORD_ENV] = _DEFAULT_DATABASE_PASSWORD
+    with _configured_deployment() as seams:
+        try:
+            _register_owner_session_provider()
 
-        _register_default_identity_provider()
-        _register_owner_session_provider()
+            # The delegation routes register onto the app's HTTP surface at import; importing
+            # them needs a bound app. ``load_api_routes`` binds the skeleton's own offline
+            # capture app and imports every router module, so the real handlers become
+            # importable without booting a server.
+            load_api_routes()
+            from tai42_skeleton.routers import api_keys as api_keys_router
+            from tai42_skeleton.routers import login as login_router
 
-        # The delegation routes register onto the app's HTTP surface at import; importing
-        # them needs a bound app. ``load_api_routes`` binds the skeleton's own offline
-        # capture app and imports every router module, so the real handlers become
-        # importable without booting a server.
-        load_api_routes()
-        from tai42_skeleton.routers import api_keys as api_keys_router
-        from tai42_skeleton.routers import login as login_router
+            build_app()
 
-        build_app()
+            # Rebind the storage-bearing fake app the auth backend + projection render the
+            # (empty) policy condition through at request time; the block records the registered
+            # identity providers as live, as a boot does.
+            with fake_app_bound():
+                settings = AccessControlSettings()
+                fake_redis, fake_pg = _seed_owned_keys_store()
+                seams += _swap_owned_keys_seams(fake_redis, fake_pg)
+                seams += _pin_projection_seams()
+                owned_key = _mint_owned_key()
 
-        # Rebind the storage-bearing fake app the auth backend + projection render the
-        # (empty) policy condition through at request time; the block records the registered
-        # identity providers as live, as a boot does.
-        with fake_app_bound():
-            settings = AccessControlSettings()
-            fake_redis, fake_pg = _seed_owned_keys_store()
-            seams = _swap_owned_keys_seams(fake_redis, fake_pg)
-            seams += _pin_projection_seams()
-            owned_key = _mint_owned_key()
-
-            app = Starlette(
-                routes=[
-                    Route("/api/auth/me", api_keys_router.get_me, methods=["GET"]),
-                    Route("/api/auth/api-keys", api_keys_router.create_api_key, methods=["POST"]),
-                    Route("/api/auth/claim-links", api_keys_router.create_claim_link, methods=["POST"]),
-                    Route("/api/login/claim", login_router.exchange_claim_token, methods=["POST"]),
-                ],
-                middleware=AuthAdapter(settings).get_middleware(),
-            )
-            # Assign the handles BEFORE awaiting startup so a startup-timeout raise still
-            # leaves them in scope for the finally to stop the server.
-            server, thread, port = _start_uvicorn(app)
-            _await_started(server, "owned_keys_app")
-
-            base_url = f"http://127.0.0.1:{port}"
-            yield {
-                "TAI_BASE_URL": base_url,
-                "TAI_SERVER_URL": base_url,
-                "TAI_API_KEY": _OWNER_SESSION,
-                "TAI_OWNED_KEY": owned_key,
-            }
-    finally:
-        _stop_uvicorn(server, thread)
-        for obj, attr, original in seams:
-            setattr(obj, attr, original)
-        # projection_module may be unbound if an import failed before it — nothing to reset.
-        with suppress(NameError):
+                app = Starlette(
+                    routes=[
+                        Route("/api/auth/me", api_keys_router.get_me, methods=["GET"]),
+                        Route("/api/auth/api-keys", api_keys_router.create_api_key, methods=["POST"]),
+                        Route("/api/auth/claim-links", api_keys_router.create_claim_link, methods=["POST"]),
+                        Route("/api/login/claim", login_router.exchange_claim_token, methods=["POST"]),
+                    ],
+                    middleware=AuthAdapter(settings).get_middleware(),
+                )
+                with _served(app, "owned_keys_app") as base_url:
+                    yield {
+                        "TAI_BASE_URL": base_url,
+                        "TAI_SERVER_URL": base_url,
+                        "TAI_API_KEY": _OWNER_SESSION,
+                        "TAI_OWNED_KEY": owned_key,
+                    }
+        finally:
             projection_module.reset_projection_cache()
-        tai42_app.bind(None)
-        _restore_identity_registry(saved_registry)
-        _restore_env(_DEFAULT_DATABASE_PASSWORD_ENV, saved_db_password)
+            tai42_app.bind(None)
 
 
 @contextmanager
@@ -549,7 +514,7 @@ def no_fixture() -> Iterator[dict[str, str]]:
 # Fixture name (declared as ``#| fixture: <name>`` in an example) -> factory. The
 # harness boots the named fixture once and runs every example that references it
 # inside that live context.
-FIXTURES: dict[str, Callable[[], object]] = {
+FIXTURES: dict[str, Callable[[], AbstractContextManager[dict[str, str]]]] = {
     "none": no_fixture,
     "ac_app": ac_app,
     "owned_keys_app": owned_keys_app,

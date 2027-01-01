@@ -11,16 +11,17 @@
 #
 # The jobs, selected by trigger:
 #
-#   * `checks` runs on every pull request and on push to `main`: lint and
-#     format of the `scripts/` tooling.
+#   * `checks` runs on every pull request and on push to `main`: the shared
+#     lints over the Python of `scripts/` and over the repository as a whole.
 #
 #   * `gate` runs on every pull request and on push to `main`. It re-runs the
 #     generators against a snapshot and FAILS if the committed reference has
 #     drifted (`scripts/check_drift.py`), then runs the registry cross-check,
-#     the examples type-check, a check that the MDX escaper's Markdown packages are
-#     at the versions the pinned Mintlify CLI installs, and a Mintlify build + link
-#     check. It never mutates the tree. While a pending regeneration PR
-#     (below) is unmerged the drift gate stays red; merging that PR clears it.
+#     the examples type-check, the shared lints over the MDX escaper, a check
+#     that the escaper's Markdown packages are at the versions the pinned
+#     Mintlify CLI installs, and a Mintlify build + link check. It never mutates
+#     the tree. While a pending regeneration PR (below) is unmerged the drift
+#     gate stays red; merging that PR clears it.
 #
 #   * `refs-drift` runs on the source-repo push hook, manual dispatch, and the
 #     daily schedule (the triggers `gate` does not cover). It re-runs the
@@ -71,11 +72,10 @@ env:
 
 jobs:
   checks:
-    # Lint and format this repo's own tooling under `scripts/`. The test suite
-    # runs in `gate`, which provisions the generator toolchain those tests drive.
-    # Type-checking is deliberately absent: the shipped `examples/` are
-    # type-checked by the `gate` job from the synced tai42-skeleton env, where the
-    # real runtime deps resolve.
+    # Lint this repo's own tooling under `scripts/`. The test suite runs in `gate`,
+    # which provisions the generator toolchain those tests drive, and so does the
+    # type-check of the shipped `examples/`, from the synced tai42-skeleton env,
+    # where the real runtime deps resolve.
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -108,17 +108,18 @@ jobs:
         working-directory: tai-docs
         run: uv sync
 
-      - name: Lint
-        working-directory: tai-docs
-        run: uv run ruff check .
+      - name: Lint the Python tooling
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        with:
+          run: python
+          directory: tai-docs
 
-      - name: Format check
-        working-directory: tai-docs
-        run: uv run ruff format --check .
-
-      - name: Module length
-        working-directory: tai-docs
-        run: uv run python scripts/check_file_size.py
+      - name: Lint the repository
+        if: ${{ !cancelled() }}
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        with:
+          run: repo
+          directory: tai-docs
 
   gate:
     # Drift / registry / examples / build gate. Fails on drift; never mutates.
@@ -170,6 +171,12 @@ jobs:
         # The generators escape their Markdown for MDX through the site's own
         # Markdown reader and writer, at the versions MINT_VERSION installs.
         run: npm --prefix tai-docs/scripts/mdx_escape_remark ci
+
+      - name: Lint the MDX escaper
+        uses: tai42ai/tai42-lint/.github/actions/lint@v0.1.0
+        with:
+          run: typescript
+          directory: tai-docs/scripts/mdx_escape_remark
 
       - name: Install the Studio SDK docs toolchain
         # gen_studio_sdk.py (run by check_drift.py) shells out to a pinned TypeDoc
@@ -376,7 +383,7 @@ jobs:
       - name: Install the MDX escaper's Markdown packages
         # The generators escape their Markdown for MDX through the site's own
         # Markdown reader and writer, at the versions MINT_VERSION installs.
-        run: npm --prefix tai-docs/scripts/mdx_escape_remark ci
+        run: npm --prefix tai-docs/scripts/mdx_escape_remark ci --omit=dev
 
       - name: Install the Studio SDK docs toolchain
         # gen_studio_sdk.py shells out to a pinned TypeDoc

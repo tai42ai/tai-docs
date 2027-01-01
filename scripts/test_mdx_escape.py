@@ -14,11 +14,8 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import mdx_escape  # noqa: E402
-from mdx_escape import (  # noqa: E402
+import mdx_escape
+from mdx_escape import (
     escape_mdx_text,
     map_outside_code_fences,
     mdx_code_cell,

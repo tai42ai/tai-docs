@@ -46,6 +46,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from kit_docs import DocsValidationError, validate_docs_payload
+from mdx_escape import escape_mdx_text, mdx_code_span
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
 PLUGINS_DIR = DOCS_ROOT / "plugins"
@@ -57,10 +60,6 @@ DOCS_JSON = DOCS_ROOT / "docs.json"
 # registry. The prune step keeps them (see ``prune_stale_outputs``); they carry
 # their own nav entry outside the generated Plugins group.
 HAND_AUTHORED_PAGES: frozenset[str] = frozenset({"authoring-descriptor-plugins.mdx", "authoring-skill-plugins.mdx"})
-
-sys.path.insert(0, str(SCRIPT_DIR))
-from kit_docs import DocsValidationError, validate_docs_payload  # noqa: E402
-from mdx_escape import escape_mdx_text, mdx_code_span  # noqa: E402
 
 DEFAULT_MARKETPLACE_URL = "https://marketplace.mgmt.tai42.ai"
 
@@ -159,9 +158,25 @@ def _base_url() -> str:
     return os.environ.get("MARKETPLACE_URL", DEFAULT_MARKETPLACE_URL).rstrip("/")
 
 
+def _web_opener() -> urllib.request.OpenerDirector:
+    """An opener that reads http and https URLs alone, through the environment's proxies and across redirects."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.UnknownHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 def _get(url: str) -> bytes:
     try:
-        with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 - HTTPS marketplace fetch
+        with _web_opener().open(url, timeout=30) as resp:
             return resp.read()
     except (urllib.error.URLError, urllib.error.HTTPError, OSError) as exc:
         raise GenError(f"marketplace request failed for {url}: {exc}") from exc

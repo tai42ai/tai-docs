@@ -23,16 +23,12 @@ zero-cost ``none`` fixture and temporary example trees:
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import run_examples  # noqa: E402
-import sync_examples  # noqa: E402
+import run_examples
+import sync_examples
 
 
 def _wire_tmp(monkeypatch, tmp_path: Path) -> Path:

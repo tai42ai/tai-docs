@@ -32,7 +32,7 @@ from page_frontmatter import frontmatter
 from sdk_mdx import normalize_rst
 
 try:
-    from griffe import Alias, Class, Docstring, Function, GriffeLoader, Object
+    from griffe import Alias, Attribute, Class, Docstring, Function, GriffeLoader, Object
 except ImportError as exc:  # pragma: no cover - environment guard
     print(f"gen_sdk: griffe is not importable: {exc}", file=sys.stderr)
     raise SystemExit(1) from exc
@@ -63,12 +63,12 @@ DOCS_JSON = DOCS_ROOT / "docs.json"
 
 def resolve(member: Object | Alias) -> Object | None:
     """Resolve an alias to its concrete target; return None if unresolvable."""
-    if member.is_alias:
+    if isinstance(member, Alias):
         try:
-            return member.final_target  # type: ignore[attr-defined]
+            return member.final_target
         except Exception:
             return None
-    return member  # type: ignore[return-value]
+    return member
 
 
 def _deref_export_target(module: Object, name: str, target: Object) -> Object:
@@ -101,7 +101,7 @@ def _deref_export_target(module: Object, name: str, target: Object) -> Object:
     return target
 
 
-def public_targets(module: Object) -> list[Object]:
+def public_targets(module: Object) -> list[Class | Function | Attribute]:
     """The public, source-defined objects a module exposes, in stable order.
 
     Honours ``__all__`` when present (resolving re-exports to their target);
@@ -116,7 +116,7 @@ def public_targets(module: Object) -> list[Object]:
     module) cannot be rendered — that raises rather than silently dropping a
     declared export.
     """
-    targets: list[Object] = []
+    targets: list[Class | Function | Attribute] = []
     seen: set[str] = set()
 
     exports = module.exports  # list[str] from __all__, or None/False
@@ -136,7 +136,7 @@ def public_targets(module: Object) -> list[Object]:
             continue
         if from_all:
             target = _deref_export_target(module, name, target)
-        if target.kind.value not in ("class", "function", "attribute"):
+        if not isinstance(target, (Class, Function, Attribute)):
             continue
         if target.path in seen:
             continue
@@ -180,33 +180,32 @@ def _param_pieces(func: Function) -> list[str]:
     return pieces
 
 
-def render_signature(obj: Object) -> str:
+def render_signature(obj: Class | Function | Attribute) -> str:
     """Render an object's signature line — function/method, class, or attribute — as code."""
-    if isinstance(obj, Function) or obj.kind.value == "function":
-        params = _param_pieces(obj)  # type: ignore[arg-type]
-        ret = f" -> {obj.returns}" if getattr(obj, "returns", None) is not None else ""
+    if isinstance(obj, Function):
+        params = _param_pieces(obj)
+        ret = f" -> {obj.returns}" if obj.returns is not None else ""
         # griffe tags coroutine functions with an ``async`` label; surface it so
         # a coroutine renders as ``async name(...)`` and never masquerades as a
         # plain synchronous callable (mirrors the ``property`` label read below).
-        labels = getattr(obj, "labels", set()) or set()
-        prefix = "async " if "async" in labels else ""
+        prefix = "async " if "async" in obj.labels else ""
         multiline = len(", ".join(params)) > 76 and len(params) > 1
         if multiline:
             body = ",\n    ".join(params)
             return f"{prefix}{obj.name}(\n    {body},\n){ret}"
         return f"{prefix}{obj.name}({', '.join(params)}){ret}"
 
-    if isinstance(obj, Class) or obj.kind.value == "class":
-        bases = [str(b) for b in getattr(obj, "bases", [])]
+    if isinstance(obj, Class):
+        bases = [str(b) for b in obj.bases]
         bases = [b for b in bases if b and b != "object"]
         base_str = f"({', '.join(bases)})" if bases else ""
         return f"class {obj.name}{base_str}"
 
     # attribute / property
     line = obj.name
-    if getattr(obj, "annotation", None) is not None:
+    if obj.annotation is not None:
         line += f": {obj.annotation}"
-    if getattr(obj, "value", None) is not None:
+    if obj.value is not None:
         line += f" = {obj.value}"
     return line
 
@@ -246,15 +245,6 @@ def _docstring_mdx(text: str) -> str:
     return escape_mdx_text(normalize_rst(text))
 
 
-def _first_line(text: str) -> str:
-    text = text.strip()
-    if not text:
-        return ""
-    # First sentence / first line, whichever is shorter, as a one-line summary.
-    line = text.splitlines()[0].strip()
-    return _docstring_mdx(line)
-
-
 def render_params_table(func: Function, param_docs: dict[str, str]) -> str:
     """Render a function's parameters as a Markdown "Parameters" table, or "" when it has none."""
     rows = []
@@ -284,15 +274,12 @@ def render_attrs_table(cls: Object) -> str:
     """
     rows = []
     for name, member in cls.members.items():
-        if name.startswith("_") or member.is_alias:
-            continue
-        if member.kind.value != "attribute":
+        if name.startswith("_") or not isinstance(member, Attribute):
             continue
         if _has_docstring(member):
             continue
-        labels = getattr(member, "labels", set()) or set()
-        typ = mdx_code_cell(member.annotation) if getattr(member, "annotation", None) is not None else "—"
-        note = " *(property)*" if "property" in labels else ""
+        typ = mdx_code_cell(member.annotation) if member.annotation is not None else "—"
+        note = " *(property)*" if "property" in member.labels else ""
         rows.append(f"| {mdx_code_cell(name)}{note} | {typ} |")
     if not rows:
         return ""
@@ -300,7 +287,7 @@ def render_attrs_table(cls: Object) -> str:
     return "**Attributes**\n\n" + header + "\n".join(rows) + "\n"
 
 
-def render_object(obj: Object, level: int = 2) -> str:
+def render_object(obj: Class | Function | Attribute, level: int = 2) -> str:
     """Render one top-level object (class / function / attribute) to MDX."""
     hashes = "#" * level
     parts: list[str] = [f"{hashes} {obj.name}\n"]
@@ -312,7 +299,7 @@ def render_object(obj: Object, level: int = 2) -> str:
     if prose:
         parts.append(_docstring_mdx(prose) + "\n")
 
-    if isinstance(obj, Class) or obj.kind.value == "class":
+    if isinstance(obj, Class):
         attrs = render_attrs_table(obj)
         if attrs:
             parts.append(attrs)
@@ -321,15 +308,13 @@ def render_object(obj: Object, level: int = 2) -> str:
         detailed = [
             m
             for n, m in obj.members.items()
-            if not n.startswith("_")
-            and not m.is_alias
-            and (m.kind.value == "function" or (m.kind.value == "attribute" and _has_docstring(m)))
+            if not n.startswith("_") and (isinstance(m, Function) or (isinstance(m, Attribute) and _has_docstring(m)))
         ]
         if detailed:
             parts.append(f"{'#' * (level + 1)} Members\n")
             parts.extend(render_object(member, level + 2) for member in detailed)
-    elif isinstance(obj, Function) or obj.kind.value == "function":
-        table = render_params_table(obj, param_docs)  # type: ignore[arg-type]
+    elif isinstance(obj, Function):
+        table = render_params_table(obj, param_docs)
         if table:
             parts.append(table)
         if returns_doc:

@@ -80,10 +80,19 @@ you change it, keep it green:
 uv venv --python 3.13
 uv pip install --no-sources --group dev
 npm --prefix scripts/mdx_escape_remark ci   # the site's Markdown reader and writer, which the generators escape through
-uv run --no-sync ruff check .
-uv run --no-sync ruff format --check .
 uv run --no-sync pytest
 ```
+
+The lints CI runs need `tai42` and `tai42-lint` checked out beside this repository:
+
+```bash
+uv sync
+python3 ../tai42-lint/scripts/lint.py --run python --directory . --check false
+python3 ../tai42-lint/scripts/lint.py --run typescript --directory scripts/mdx_escape_remark --check false
+python3 .tai42-lint/check_import_cycles.py
+```
+
+CI also refuses repeated code, which jscpd finds by `.tai42-lint/jscpd.json`.
 
 With the `tai-distribution` sibling checked out, `check_docs_refs.py` and `pytest` need the bundled plugins installed, so run them from the monorepo skeleton environment (`cd ../tai42/core/skeleton && uv sync --all-packages --all-extras && uv run --no-sync pytest ../../../tai-docs/scripts -q`); a docs-only clone runs the plain flow above and the distribution-dependent checks report a note and pass.
 

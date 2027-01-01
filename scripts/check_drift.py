@@ -119,7 +119,7 @@ def _walk_dircmp(cmp: filecmp.dircmp, prefix: Path) -> list[str]:
 
 def _run_generators() -> None:
     for gen in GENERATORS:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
+        proc = subprocess.run(  # noqa: S603 - one of the generators GENERATORS names
             [sys.executable, str(SCRIPT_DIR / gen)],
             capture_output=True,
             text=True,
@@ -143,7 +143,7 @@ def _check_examples_sync() -> int:
             "example-snippet sync check (owned separately; CI runs it unconditionally)."
         )
         return 0
-    proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
+    proc = subprocess.run(  # noqa: S603 - the example check beside this script
         [sys.executable, str(SYNC_EXAMPLES), "--check"],
         capture_output=True,
         text=True,

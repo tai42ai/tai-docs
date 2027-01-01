@@ -51,11 +51,8 @@ from pathlib import Path
 
 import yaml
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import sync_examples  # noqa: E402
-from example_fixtures import FIXTURES  # noqa: E402
+import sync_examples
+from example_fixtures import FIXTURES
 
 # A ``tai`` command renders its help through rich/typer, which highlights each
 # option — including splitting the leading ``--`` of a flag into its own styled
@@ -179,8 +176,8 @@ def _run_shell(example: Example, env: dict[str, str]) -> Result:
         handle.write(example.body)
         script = handle.name
     try:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
-            ["bash", script],  # noqa: S607 - trusted tool resolved from PATH
+        proc = subprocess.run(  # noqa: S603 - running the repo's own example is the purpose
+            ["bash", script],  # noqa: S607 - the bash a reader of the example has on PATH
             capture_output=True,
             text=True,
             env=env,
@@ -254,7 +251,7 @@ def run(examples: list[Example]) -> _Run:
                     Result(example, ok=False, detail=f"unknown fixture {fixture_name!r} (known: {sorted(FIXTURES)})")
                 )
             continue
-        with factory() as fixture_env:  # type: ignore[operator]
+        with factory() as fixture_env:
             env = {**os.environ, **fixture_env}
             for example in group:
                 result = _run_shell(example, env) if example.suffix == ".sh" else _run_yaml(example)

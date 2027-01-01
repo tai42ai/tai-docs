@@ -27,31 +27,39 @@ Five guarantees are asserted:
 
 from __future__ import annotations
 
-import sys
+import functools
 import tempfile
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
+import gen_studio_sdk
+from studio_sdk_ref import collect, config, pages
+from studio_sdk_ref.errors import GenerationError
+from studio_sdk_ref.typestr import collect_refs
 
-import gen_studio_sdk  # noqa: E402
-from studio_sdk_ref import collect, config, pages  # noqa: E402
-from studio_sdk_ref.errors import GenerationError  # noqa: E402
-from studio_sdk_ref.typestr import collect_refs  # noqa: E402
+# Required symbols whose section MUST carry a parameters/props table (functions
+# with parameters, React components, and interfaces). Zero-argument functions and
+# constants legitimately have no table, so they are left out of this stricter check.
+REQUIRED_WITH_TABLE = [
+    "SchemaForm",
+    "ToolPicker",
+    "ExtensionPicker",
+    "ElicitationForm",
+    "StructuredOutput",
+    "PluginContext",
+    "loadPlugin",
+    "checkPluginApiVersion",
+]
 
-# Rendered once and shared across the coverage assertions (TypeDoc is slow-ish).
-_PROJECT = None
-_PAGES = None
-_PAGE_SYMBOLS = None
-_ALL_SYMBOLS = None
+
+# Run and rendered once, shared across the coverage assertions (TypeDoc is slow-ish).
+@functools.cache
+def _project() -> dict:
+    return collect.run_typedoc()
 
 
-def _render():
-    global _PROJECT, _PAGES, _PAGE_SYMBOLS, _ALL_SYMBOLS
-    if _PAGES is None:
-        _PROJECT = collect.run_typedoc()
-        _PAGES, _PAGE_SYMBOLS, _ALL_SYMBOLS = pages.build_reference(_PROJECT)
-    return _PAGES, _PAGE_SYMBOLS, _ALL_SYMBOLS
+@functools.cache
+def _render() -> tuple[dict[str, str], dict[str, list[str]], set[str]]:
+    return pages.build_reference(_project())
 
 
 def test_checklist_coverage() -> None:
@@ -73,7 +81,7 @@ def test_checklist_coverage() -> None:
         assert "```ts" in section, f"required symbol {sym!r} has no signature code block"
 
     # The table-bearing required symbols render a parameters/props table.
-    for sym in config.REQUIRED_WITH_TABLE:
+    for sym in REQUIRED_WITH_TABLE:
         idx = all_text.index(f"## {sym}\n")
         # Slice up to the next symbol heading so the check is scoped to this section.
         rest = all_text[idx + 1 :]
@@ -84,7 +92,7 @@ def test_checklist_coverage() -> None:
         )
 
     required = len(config.REQUIRED_SYMBOLS)
-    with_table = len(config.REQUIRED_WITH_TABLE)
+    with_table = len(REQUIRED_WITH_TABLE)
     print(f"  checklist: all {required} required symbols present across {len(rendered_pages)} pages")
     print(f"            ({with_table} verified to carry a params/props table)")
 
@@ -158,8 +166,7 @@ def test_fail_loud_missing_typedoc(tmp_path: Path) -> None:
 
 def test_modules_follow_entry_point_order() -> None:
     """TypeDoc hands back one module per entry point, in ``config.ENTRY_POINTS`` order."""
-    _render()
-    modules = [m for m in _PROJECT.get("children", []) if m.get("kind") == config.KIND_MODULE]
+    modules = [m for m in _project().get("children", []) if m.get("kind") == config.KIND_MODULE]
     module_files = [m["sources"][0]["fileName"] for m in modules]
     assert len(module_files) == len(config.ENTRY_POINTS), module_files
     for module_file, entry_point in zip(module_files, config.ENTRY_POINTS, strict=True):

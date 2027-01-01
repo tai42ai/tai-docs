@@ -277,7 +277,7 @@ def type_str(t: dict | None) -> str:
     """Render a TypeDoc type object to a readable TypeScript type string."""
     if not isinstance(t, dict):
         return "unknown"
-    handler = _TYPE_RENDERERS.get(t.get("type"))
+    handler = _TYPE_RENDERERS.get(t.get("type", ""))
     return handler(t) if handler else "unknown"
 
 

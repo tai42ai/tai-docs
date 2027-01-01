@@ -26,13 +26,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+from mdx_escape import mdx_code_cell
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
 E2E_DIR = DOCS_ROOT.parent / "tai42" / "e2e"
 PAGE = DOCS_ROOT / "concepts" / "doors.mdx"
-sys.path.insert(0, str(SCRIPT_DIR))
 
-from mdx_escape import mdx_code_cell  # noqa: E402
 
 # The owners of the e2e suite's fake items. The export's environment has them installed, but no
 # reader can install one, so the page leaves their doors out.
@@ -164,8 +164,8 @@ def export_registry(dest: Path) -> None:
     if not E2E_DIR.is_dir():
         raise GenerationError(f"tai42 e2e checkout not found at {E2E_DIR}")
     try:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
-            ["uv", "run", "tai", "doors", "export", "--out", str(dest)],  # noqa: S607 - trusted tool resolved from PATH
+        proc = subprocess.run(  # noqa: S603 - the one argument that is no literal is the caller's output file
+            ["uv", "run", "tai", "doors", "export", "--out", str(dest)],  # noqa: S607 - uv is what runs the e2e project's own `tai`
             cwd=E2E_DIR,
             capture_output=True,
             text=True,

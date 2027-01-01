@@ -31,15 +31,15 @@ from typing import TYPE_CHECKING
 
 import yaml
 
+from registry import load_registry
+
 if TYPE_CHECKING:
     from _plugin_settings import BundledEnvNamespaces
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
 WORKSPACE_ROOT = DOCS_ROOT.parent
-sys.path.insert(0, str(SCRIPT_DIR))
 
-from registry import load_registry  # noqa: E402
 
 # The tai-distribution compose bundle: the home of the env presets the
 # bundled-plugin-env block mirrors.

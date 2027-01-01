@@ -21,6 +21,9 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from marked_block import replace_marked_block
+from mdx_escape import mdx_code_cell, mdx_table_cell
+
 try:
     from tai42_contract.conversations import PluralForms, ReplyTextDeclaration
     from tai42_skeleton.conversations import reply_codes
@@ -45,11 +48,6 @@ GROUPS: dict[str, Sequence[ReplyTextDeclaration]] = {
     "reply-texts-reason-table": reply_codes._REASON_REPLIES,
     "reply-texts-field-table": reply_codes._FIELD_REPLIES,
 }
-
-sys.path.insert(0, str(SCRIPT_DIR))
-
-from marked_block import replace_marked_block  # noqa: E402
-from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
 def built_in_text(declaration: ReplyTextDeclaration) -> str:

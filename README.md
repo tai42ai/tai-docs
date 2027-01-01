@@ -105,9 +105,8 @@ python3 scripts/check_docs_refs.py                    # hand-written package/rep
 The scripts' own tests run with `pytest`; see [CONTRIBUTING.md](CONTRIBUTING.md) § Dev for
 the environment.
 
-The Python under `scripts/` is linted with `ruff` (config in `pyproject.toml`,
-aligned with the monorepo): `ruff check scripts/` and
-`ruff format --check scripts/`.
+`scripts/` is held to the lints of `tai42-lint`, whose files stand in `.tai42-lint/`;
+see [CONTRIBUTING.md](CONTRIBUTING.md) § Dev for how to run them.
 
 ## CI freshness pipeline
 

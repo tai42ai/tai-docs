@@ -8,15 +8,9 @@ Runnable from this project::
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import yaml
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-from page_frontmatter import frontmatter  # noqa: E402
+from page_frontmatter import frontmatter
 
 
 def test_frontmatter_values_read_back_exactly() -> None:

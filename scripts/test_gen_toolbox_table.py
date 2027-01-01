@@ -18,16 +18,12 @@ Two guarantees are asserted:
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import gen_toolbox_table  # noqa: E402
-from marked_block import markers, replace_marked_block  # noqa: E402
+import gen_toolbox_table
+from marked_block import markers, replace_marked_block
 
 START, END = markers(gen_toolbox_table.BLOCK)
 

@@ -14,15 +14,11 @@ loud failure; a failed export leaves the page untouched.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import gen_doors  # noqa: E402
+import gen_doors
 
 
 def _door(name: str, **fields: object) -> dict:

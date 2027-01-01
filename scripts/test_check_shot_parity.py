@@ -6,14 +6,10 @@ uv run pytest scripts/test_check_shot_parity.py
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import check_shot_parity  # noqa: E402
-from check_shot_parity import ShotSet  # noqa: E402
+import check_shot_parity
+from check_shot_parity import ShotSet
 
 KEYS = ("holder-panel", "ask-exit", "warm-start")
 THEMED = ShotSet(embed_prefix="/images/studio/", themes=("light", "dark"))
@@ -164,7 +160,9 @@ def test_excluded_subtree_embeds_are_unread(tmp_path: Path) -> None:
     _write_page(pages / "editor" / "nested", "page.mdx", ("ask-exit",))
     _write_page(pages / "editor-notes", "page.mdx", ("warm-start",))
     embedded = check_shot_parity.find_embedded_shots(pages, THEMED, excluded=pages / "editor")
-    assert {THEMED.split(filename)[0] for filename in embedded} == {"holder-panel", "warm-start"}
+    assert {THEMED.split(filename) for filename in embedded} == {
+        (key, theme) for key in ("holder-panel", "warm-start") for theme in THEMED.themes
+    }
 
 
 def test_manual_shot_embedded_in_every_theme_and_unstaged_passes(tmp_path: Path) -> None:

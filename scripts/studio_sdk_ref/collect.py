@@ -56,7 +56,7 @@ def run_typedoc(entry_points: list[str] | None = None) -> dict:
             "--logLevel",
             "Error",  # warnings (unresolved @links etc.) are non-fatal noise
         ]
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
+        proc = subprocess.run(  # noqa: S603 - the pinned TypeDoc, on the SDK's entry points
             cmd,
             cwd=str(config.STUDIO_SDK_DIR),
             capture_output=True,

@@ -41,15 +41,15 @@ import json
 import sys
 from pathlib import Path
 
+from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell
+from registry import load_registry
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
 OPENAPI = DOCS_ROOT / "openapi.json"
 OUT_FILE = DOCS_ROOT / "reference" / "capability-map.mdx"
 DOCS_JSON = DOCS_ROOT / "docs.json"
 
-sys.path.insert(0, str(SCRIPT_DIR))
-from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_table_cell  # noqa: E402
-from registry import load_registry  # noqa: E402
 
 MONOREPO_TREE = "https://github.com/tai42ai/tai42/tree/main"
 # The top-level module prefix -> monorepo member path, for the source anchor. A

@@ -13,17 +13,13 @@ cannot serve makes it exit non-zero and write nothing.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 from tai42_contract.conversations import PluralForms, ReplyTextDeclaration
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import gen_reply_texts  # noqa: E402
-from marked_block import markers, replace_marked_block  # noqa: E402
+import gen_reply_texts
+from marked_block import markers, replace_marked_block
 
 
 def _page(*groups: str) -> str:
@@ -75,7 +71,7 @@ def test_a_row_shows_the_plural_forms() -> None:
         description="Too few are chosen.",
         default=PluralForms({"one": "Choose {min} item", "other": "Choose {min} items"}),
         tokens=("min",),
-        plural_token="min",  # noqa: S106 - a placeholder name, no secret
+        plural_token="min",
     )
     assert gen_reply_texts.render_table([declaration]).splitlines()[-1] == (
         "| `few` | Too few are chosen. | `Choose {min} item` / `Choose {min} items` |"

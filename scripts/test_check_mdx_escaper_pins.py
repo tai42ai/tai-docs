@@ -7,15 +7,11 @@ uv run pytest scripts/test_check_mdx_escaper_pins.py
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import check_mdx_escaper_pins  # noqa: E402
+import check_mdx_escaper_pins
 
 LOCK = {
     "lockfileVersion": 3,
@@ -50,14 +46,14 @@ def _mint_tree(root: Path) -> Path:
 
 
 def test_tree_at_the_locked_versions_matches(tmp_path: Path) -> None:
-    assert check_mdx_escaper_pins.pin_mismatches(LOCK, _mint_tree(tmp_path)) == []
+    assert check_mdx_escaper_pins.compare_pins(LOCK, _mint_tree(tmp_path)) == ([], 5)
 
 
 def test_declared_package_at_another_version_is_named(tmp_path: Path) -> None:
     root = _mint_tree(tmp_path)
     manifest = root / "node_modules" / "micromark-extension-gfm" / "package.json"
     manifest.write_text(json.dumps({"name": "micromark-extension-gfm", "version": "3.1.0"}), encoding="utf-8")
-    mismatches = check_mdx_escaper_pins.pin_mismatches(LOCK, root)
+    mismatches, _ = check_mdx_escaper_pins.compare_pins(LOCK, root)
     assert mismatches == [
         "micromark-extension-gfm: the escaper locks 3.0.0, mint installs 3.1.0 at node_modules/micromark-extension-gfm"
     ]
@@ -66,7 +62,7 @@ def test_declared_package_at_another_version_is_named(tmp_path: Path) -> None:
 def test_dependency_resolved_nearer_at_another_version_is_named(tmp_path: Path) -> None:
     root = _mint_tree(tmp_path)
     _install(root / "node_modules" / "micromark" / "node_modules", "debug", "4.3.0", {"ms": "^2.1.3"})
-    mismatches = check_mdx_escaper_pins.pin_mismatches(LOCK, root)
+    mismatches, _ = check_mdx_escaper_pins.compare_pins(LOCK, root)
     assert mismatches == [
         "debug: the escaper locks 4.4.3, mint installs 4.3.0 at node_modules/micromark/node_modules/debug"
     ]
@@ -76,7 +72,7 @@ def test_copy_the_page_parser_resolves_nearer_is_the_one_compared(tmp_path: Path
     root = _mint_tree(tmp_path)
     parser_modules = root / "node_modules" / "@mintlify" / "common" / "node_modules"
     _install(parser_modules, "micromark", "4.0.4", {"debug": "^4.0.0"})
-    mismatches = check_mdx_escaper_pins.pin_mismatches(LOCK, root)
+    mismatches, _ = check_mdx_escaper_pins.compare_pins(LOCK, root)
     nested = "node_modules/@mintlify/common/node_modules/micromark"
     assert mismatches == [f"micromark: the escaper locks 4.0.3, mint installs 4.0.4 at {nested}"]
 
@@ -84,27 +80,27 @@ def test_copy_the_page_parser_resolves_nearer_is_the_one_compared(tmp_path: Path
 def test_copy_of_a_declared_package_the_page_parser_does_not_resolve_is_ignored(tmp_path: Path) -> None:
     root = _mint_tree(tmp_path)
     _install(root / "node_modules" / "mint" / "node_modules", "micromark", "4.0.4", {"debug": "^4.0.0"})
-    assert check_mdx_escaper_pins.pin_mismatches(LOCK, root) == []
+    assert check_mdx_escaper_pins.compare_pins(LOCK, root) == ([], 5)
 
 
 def test_copy_of_a_dependency_the_chain_does_not_resolve_is_ignored(tmp_path: Path) -> None:
     root = _mint_tree(tmp_path)
     _install(root / "node_modules" / "mint" / "node_modules", "debug", "2.6.9")
-    assert check_mdx_escaper_pins.pin_mismatches(LOCK, root) == []
+    assert check_mdx_escaper_pins.compare_pins(LOCK, root) == ([], 5)
 
 
 def test_declared_package_missing_from_the_tree_is_named(tmp_path: Path) -> None:
     root = _mint_tree(tmp_path)
     (root / "node_modules" / "micromark-extension-gfm" / "package.json").unlink()
     (root / "node_modules" / "micromark-extension-gfm").rmdir()
-    mismatches = check_mdx_escaper_pins.pin_mismatches(LOCK, root)
+    mismatches, _ = check_mdx_escaper_pins.compare_pins(LOCK, root)
     assert mismatches == ["micromark-extension-gfm: the escaper locks 3.0.0, @mintlify/common resolves no copy"]
 
 
 def test_dependency_missing_from_the_tree_is_named(tmp_path: Path) -> None:
     root = _mint_tree(tmp_path)
     (root / "node_modules" / "ms" / "package.json").unlink()
-    mismatches = check_mdx_escaper_pins.pin_mismatches(LOCK, root)
+    mismatches, _ = check_mdx_escaper_pins.compare_pins(LOCK, root)
     assert mismatches == ["ms: the escaper locks 2.1.3, mint does not install it for node_modules/debug"]
 
 
@@ -112,7 +108,7 @@ def test_tree_without_the_page_parser_raises(tmp_path: Path) -> None:
     root = _mint_tree(tmp_path)
     (root / "node_modules" / "@mintlify" / "common" / "package.json").unlink()
     with pytest.raises(ValueError, match="no @mintlify/common"):
-        check_mdx_escaper_pins.pin_mismatches(LOCK, root)
+        check_mdx_escaper_pins.compare_pins(LOCK, root)
 
 
 def test_main_fails_and_names_each_mismatch(
@@ -131,10 +127,11 @@ def test_main_passes_on_a_matching_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     lock = tmp_path / "package-lock.json"
-    lock.write_text(json.dumps(LOCK), encoding="utf-8")
+    unloaded = {"node_modules/lint-tool": {"version": "1.0.0", "dev": True}}
+    lock.write_text(json.dumps({**LOCK, "packages": {**LOCK["packages"], **unloaded}}), encoding="utf-8")
     monkeypatch.setattr(check_mdx_escaper_pins, "ESCAPER_LOCK", lock)
     assert check_mdx_escaper_pins.main([str(_mint_tree(tmp_path / "mint"))]) == 0
-    assert "5 packages match what @mintlify/common loads" in capsys.readouterr().out
+    assert "escaper's 5 packages match what @mintlify/common loads" in capsys.readouterr().out
 
 
 def test_main_fails_on_a_directory_holding_no_install(tmp_path: Path) -> None:
@@ -146,4 +143,4 @@ def test_lockfile_missing_a_dependency_it_names_raises(tmp_path: Path) -> None:
     lock = json.loads(json.dumps(LOCK))
     del lock["packages"]["node_modules/ms"]
     with pytest.raises(ValueError, match="resolves no copy of ms for node_modules/debug"):
-        check_mdx_escaper_pins.pin_mismatches(lock, _mint_tree(tmp_path))
+        check_mdx_escaper_pins.compare_pins(lock, _mint_tree(tmp_path))
