@@ -246,16 +246,19 @@ No `on_expiry` action runs and nothing is delivered to the door.
 
 Each reaper pass also drives the work that was recorded but has not finished: a resume whose
 run never returned (a worker crash after the answer was taken, for example) and a run's
-teardown that has not completed. Such work is first driven again
-`INTERACTIONS_REDELIVERY_DELAY_SECONDS` (30 seconds by default) after it was recorded, so a
-resume or teardown still running inside that wait is not driven a second time. Later attempts
-back off from the same base, the wait doubling each time and never longer than
-`INTERACTIONS_IDLE_TTL_SECONDS`. A resume that broke off before it could finish (a store that
-failed, a caller cancelled while it waited) is due at once where a caller was waiting for its
-end, so the reaper's next pass drives it again. Where nobody was, the next attempt keeps to that
-growing wait. A run that had already ended is not run again: its recorded end is delivered. The reaper
-interval only sets how often the reaper looks; the redelivery delay sets when a recorded resume
-or teardown is first due.
+teardown that has not completed. The answer or the teardown is first delivered again
+`INTERACTIONS_REDELIVERY_DELAY_SECONDS` (30 seconds by default) after it was recorded. A run whose
+drive had not begun is driven when the answer comes again. What a resume does with a failure
+before the run's first step is its driver's: a paused model call ends failed at once with the
+cause, but for a thread hold lost or a cancel, which the platform tries again. One whose drive had
+begun is not driven a second time, since what it started may have run: it ends failed, unless it
+recorded its end. Later attempts back off from the same base, the wait doubling each time and never longer
+than `INTERACTIONS_IDLE_TTL_SECONDS`. A resume that broke off before it could finish (a store
+that failed, a caller cancelled while it waited) is due at once where a caller was waiting for
+its end, so the reaper's next pass delivers it again. Where nobody was, the next attempt keeps
+to that growing wait. A run that had already ended is not run again: its recorded end is
+delivered. The reaper interval only sets how often the reaper looks; the redelivery delay sets
+when a recorded resume or teardown is first due.
 
 A model call holds its asks to a tighter deadline. The platform may still deliver an ask's
 answer or expiry up to that retention horizon after the deadline, so a
@@ -877,8 +880,11 @@ inside its own form is on its [plugin page](/plugins).
 
 In the inbox and, from version 23.2.0 on, the web chat, a date, a time or a number typed only in
 part (a day without its year, an hour without its minutes) holds the form until it is whole or
-emptied. The field reads *Enter a date*, *Enter a time*, *Enter a number* or, for a date and time,
-*Enter a date and a time*, or the sender's `invalid` sentence where one is set.
+emptied. The field reads the sender's `invalid` sentence where one is set. Else the inbox reads
+*Enter a date*, *Enter a time*, *Enter a number* or, for a date and time, *Enter a date and a time*.
+The web chat reads the route's [reply text](/reference/conversation-bridge#the-platforms-codes):
+`field_format_date`, `field_format_time`, `field_type_number` or, for a date and time,
+`field_format_datetime_local`.
 
 A required field left empty is not answered: it reads as a missing value. Left empty is a text with
 nothing in it but blanks (one typed and removed again too), a list with nothing picked or with blank
@@ -909,8 +915,12 @@ The sender may set the sentence the person reads, in the person's own language:
 `wording.form.fields[<name>].required` for a missing required value. A required field missing
 inside a group shows the `required` sentence of the form's own field that holds it; the door
 says *This field is required*. A surface that shows its own form errors uses them in place of
-its own words. The door's own sentence is wrapped by the sender's `wording.answer.rejected` when
-set.
+its own words.
+
+In a conversation, where the sender sets no sentence for a field, the person reads the route's
+[reply text](/reference/conversation-bridge#the-routes-reply-texts) for the broken shape
+(`field_required`, `field_format_email` and the other `field_` codes), else the platform's
+built-in one. A check the browser or the chat app makes itself shows that app's own message.
 
 <Frame caption="The callback page showing the platform's sentence under a field whose value is not an email address.">
   <img src="/images/callback-page/form-field-error.png" alt="A callback form with an Email address field holding alice@ and the sentence Enter a valid email address under it." />
@@ -998,6 +1008,12 @@ A channel plugin reads the platform's rules from their owners instead of copying
   `getattr(channel, "identity_hint", None)`; absent means no hint. A declared value must be
   a non-blank string, and registering a channel that declares anything else is refused.
   The route form and `tai channels list` show it, for a channel with no connector alone.
+- **Reply texts** — a channel with fixed sentences of its own declares them in a `ClassVar
+  reply_texts: tuple[ReplyTextDeclaration, ...]`, each with its code, when a person reads it, its
+  built-in English text and its marks. A route on the channel may then set them. Registering a
+  channel that declares a code twice, or one of the platform's codes, is refused. The channel asks
+  `tai42_app.conversations.reply_texts(...)` for the conversation's texts, its own and the
+  platform's, at the moment it shows one, and keeps none.
 - **Address before a send** — `async def resolve_address(recipient, sender_identity)` returns the
   `ChannelAddress` a send would go from and to, resolved as `notify` and `deliver` resolve it. It
   sends nothing. A channel with a connector answers the account identity of the sender's
@@ -1011,8 +1027,9 @@ A channel plugin reads the platform's rules from their owners instead of copying
   `tai42_app.channels.handle_inbound_answer`, which pins the stored callback URL, claims the
   reply, and tells the person or hands the reply to the conversation as the outcome asks. A
   channel that keeps its own question records pins the URL itself and calls
-  `tai42_app.channels.claim_answer(callback_url, answer, medium_message_id=..., params=...)`.
-  The claim makes the same checks of the answer as the callback door. It returns an
+  `tai42_app.channels.claim_answer(callback_url, answer, medium_message_id=..., params=...,
+  locale=...)`, `locale` the [language hint](/concepts/client-conversations#the-conversations-language)
+  of the request that carried the answer, or `None`. The claim makes the same checks of the answer as the callback door. It returns an
   `AnswerClaim`: its `outcome` says how the claim ended, and a `refused` one carries the
   `reason`, the failing `field` when it is known, and the submit check's `errors`.
 - **Callback-link formats** — a format in
@@ -1020,8 +1037,8 @@ A channel plugin reads the platform's rules from their owners instead of copying
   alone; every other format expects a reply the channel correlates.
 - **Reaction events** — a channel that holds the interaction's id routes a form reaction to
   `tai42_app.interactions.react` as a typed `FormReactionEvent`. One that holds the question's
-  callback URL calls `tai42_app.channels.react(callback_url, event, values)` with the event as
-  JSON and gets a `ReactionClaim`: the form `update`, `gone` when the question is no longer an
+  callback URL calls `tai42_app.channels.react(callback_url, event, values, locale=...)` with the
+  event as JSON and gets a `ReactionClaim`: the form `update`, `gone` when the question is no longer an
   open reacting form, or the reason it was `refused`. The HTTP react doors take the same
   event as JSON; an unknown `kind` or an extra key is refused `400`.
 - **Form vocabulary** — `tai42_kit.interactions` exports `hidden_fields(properties, values)`, the
@@ -1084,18 +1101,18 @@ format). What happens next is the ask's **`on_mismatch`** policy, set per ask by
 tool author:
 
 - **`retry`** (the default) — the ask stays parked and the person is told what's
-  expected, so they can answer again in place. The sender's `wording.answer.rejected`
-  replaces the platform's built-in retry line with its own text, and
-  `wording.answer.rejected_final` the line sent when a refusal also closes the question.
-  A `{reason}` token in either is filled with the reason of the refusal by a plain
-  substitution, and is empty when the refusal gave no reason. WhatsApp's re-sent form reads
-  the sender's `wording.form.error_line` in that place when set. A channel that owns its
+  expected, so they can answer again in place. The line is the conversation's
+  [reply text](/reference/conversation-bridge#the-routes-reply-texts) `answer_rejected`, or
+  `answer_rejected_final` when the refusal also closes the question. A `{reason}` in either
+  is filled with the reason of the refusal: a reply text too, or the sentences of the form's own
+  check at `submitted`, each led by its field's label. The route sets the lines, the same for
+  every question of the conversation. A channel that owns its
   own correction surface renders the specific reason itself.
 - **`bridge`** — an unmatched reply is treated as a **digression**: the ask stays
   parked with **no** notice, and the reply is handed to the
   [conversation](/concepts/client-conversations) as a fresh routed turn so the route's
   target handles it. The ask then ends only by a real answer or its timeout, never by
-  unmatched input. `wording.answer.rejected` is not sent under this policy — a
+  unmatched input. `answer_rejected` is not sent under this policy — a
   digression never notifies.
 
 Both policies keep the ask alive; they differ only in whether an off-format reply
@@ -1178,8 +1195,8 @@ carries a schema and an output map on its preset: an `input_schema` for
 `interaction_id`, `event` and `values`, which reach the flow as its
 `flow_graph_kwargs`, and an `output_map` that picks the update out of the envelope —
 `.result.<surface>`, where `<surface>` is the result surface that holds it. Without the
-map the reaction is refused for its unknown keys, and the person sees the surface's
-error.
+map the reaction is refused for its unknown keys, and the person reads the
+`form_update_failed` text.
 
 ### Reaction-fed choices
 
@@ -1210,7 +1227,8 @@ The handler is bounded by a deadline at the single reaction chokepoint: the form
 than the deployment's, and holds for every reaction of that form, the `submitted` check
 included. A handler that raises, times out, or returns
 an update naming a field or slot the form does not declare **surfaces loudly** — the
-person sees the surface's error and the server logs it — never a stale or silently
+person reads the conversation's [reply text](/reference/conversation-bridge#the-routes-reply-texts)
+`form_update_failed` and the server logs the failure — never a stale or silently
 dropped value. The handler is cut three seconds before the deadline (at half of a deadline
 under six seconds), so its own failure handling still runs in the time that is left.
 The platform also fires [`interactions_reaction_failed`](/concepts/hooks#platform-events), at

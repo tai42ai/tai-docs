@@ -29,6 +29,10 @@ platform hands the channel a `ChannelSettlement` through the channel's optional
 `settle` member, so the channel releases what it kept for that question and settles what its
 medium shows of it.
 
+A channel whose medium has emoji reactions hands a participant's one over as a
+`MessageReactionIn`, and puts a `MessageReaction` on a participant's message through
+its optional `react_to_message` member.
+
 A channel whose medium limits free-form replies to a window after the client's last message
 reports that window as a `ReplyWindow` through its optional `reply_window` member.
 
@@ -143,13 +147,13 @@ minted. A channel never reaches the interactions store directly: it claims the
 human's reply through `tai42_app.channels` (`handle_inbound_answer` or
 `claim_answer`) by the delivery's `callback_url`, or sends the human that URL.
 
-A channel MAY advertise richer support with eight OPTIONAL, class-level
+A channel MAY advertise richer support with OPTIONAL, class-level
 capability flags — `supports_media_notifications`,
 `supports_template_notifications`, `supports_interactive_notifications`,
 `supports_location_notifications`, `supports_form_notifications` (all
 five for `notify`), `supports_form_delivery`,
-`supports_form_reaction` and `supports_form_date_time` (all three for `deliver`) — set
-as plain class
+`supports_form_reaction` and `supports_form_date_time` (all three for `deliver`), and
+`supports_message_reactions` (for `react_to_message`) — set as plain class
 attributes. They are a documented convention, NOT Protocol members: a
 channel that supports the richer form sets the matching attribute to
 `True`; a channel that omits it advertises no support (absent =
@@ -268,6 +272,15 @@ Protocol member, read with `getattr(channel, "identity_hint", None)`. Absent mea
 channel offers no hint. A declared value must be a non-blank string; registering a channel
 that declares anything else is refused.
 
+A channel MAY also declare an OPTIONAL `ClassVar reply_texts: tuple[ReplyTextDeclaration, ...]`
+— the replies only its own medium has a moment for, each a
+`ReplyTextDeclaration` with its built-in text. The same
+documented-member convention, NOT a Protocol member, read with `getattr(channel, "reply_texts",
+())`. A route on the channel's door may set a text of its own for each of them beside the
+platform's codes, and the channel draws them all from
+`tai42_app.conversations.reply_texts` at the moment it shows one. Registering a channel that
+declares anything else, one code twice or a code of the platform's is refused.
+
 A channel MAY also declare the OPTIONAL "working-on-it" (typing) signal — the
 same documented-member convention as `validate_form_schema`
 and the capability flags, NOT Protocol members (so declaring them never tightens
@@ -295,6 +308,15 @@ channel that emits explicit frames sends a start frame on `True` and a stop fram
 on `False`. It is fire-and-forget, carries no reply, and raises
 `ChannelDeliveryError` ONLY on a genuine send failure the caller logs, never
 for a transient it can ignore.
+
+A channel that advertises `supports_message_reactions` MUST also declare the method `async
+def react_to_message(self, reaction: MessageReaction) -> None` — the same documented-member
+convention, NOT a Protocol method. It puts `reaction.emoji` on the participant's message
+`reaction.medium_message_id`, in the conversation of `reaction.recipient` and
+`reaction.sender_identity`. A return means the medium accepted the reaction. An emoji the
+vendor does not take raises `ChannelInputError` with the vendor's own error in the words;
+any other failure raises `ChannelDeliveryError`. The platform refuses a reaction to a
+channel without the flag.
 
 A channel that keeps something per delivered question, or whose medium shows a question's state,
 MAY also declare one OPTIONAL method, `async def settle(self, settlement: ChannelSettlement) ->
@@ -915,7 +937,8 @@ inline Block-Kit error) can render the claim's SPECIFIC message rather than a ge
 line. Both are populated when the claim refused the answer's content — on
 `InboundAnswerOutcome.RETRY_KEPT` (either `notice_owner` variant) and on a
 hard-mismatch `InboundAnswerOutcome.BRIDGED` — and are `None` on every other
-outcome (no correlation, a recorded answer, the bridge of an ended ask). A channel that
+outcome (no correlation, a recorded answer, the bridge of an ended ask). The sentence a
+person reads is `refused_answer_text`'s. A channel that
 renders no correction of its own simply ignores them and maps `outcome`.
 
 **Attributes**
@@ -972,6 +995,10 @@ passed to `accept` as its `params` — so enrichment is never dropped on either 
 SAME transport vocabulary (`validate_entry_params`) bounds
 it; the platform attaches no meaning and NO TRUST. `None` means no enrichment.
 
+`locale` is the language hint of the message, as
+`accept` takes it: a refusal of the answer is
+told by it, and a bridged turn enters with it.
+
 **Attributes**
 
 | Attribute | Type |
@@ -987,6 +1014,7 @@ it; the platform attaches no meaning and NO TRUST. `None` means no enrichment.
 | `bridge_text` | `str` |
 | `owns_retry_notice` | `bool` |
 | `params` | `dict[str, str] \| None` |
+| `locale` | `str \| None` |
 
 
 ## LinkOption
@@ -1011,6 +1039,58 @@ button text. The URL-button / call-to-action case. Frozen.
 | `kind` | `Literal['link']` |
 | `label` | `str` |
 | `url` | `str` |
+
+
+## MessageReaction
+
+`tai42_contract.channels.delivery.MessageReaction`
+
+```python
+class MessageReaction(BaseModel)
+```
+
+One emoji a channel puts on a participant's message.
+
+`recipient` is the participant's address and `sender_identity` the identity the reaction
+goes from. `medium_message_id` is the medium's id of the message reacted to. `emoji` is in
+the medium's own form: a character, or a name where the medium names its emoji.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `recipient` | `str` |
+| `sender_identity` | `str` |
+| `medium_message_id` | `str` |
+| `emoji` | `str` |
+
+
+## MessageReactionIn
+
+`tai42_contract.channels.inbound.MessageReactionIn`
+
+```python
+class MessageReactionIn(BaseModel)
+```
+
+A participant's emoji on a message, or its removal, as the channel received it.
+
+`event_id` is the channel's id of the reaction itself. `emoji` is the channel's value
+unchanged, `None` where a removal names none. `removed` says the emoji was taken off.
+`participant` is the channel's id of the person who reacted, `None` where the medium names
+none. `medium_message_id` is the medium's id of the message reacted to.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `event_id` | `str` |
+| `emoji` | `str \| None` |
+| `removed` | `bool` |
+| `participant` | `str \| None` |
+| `medium_message_id` | `str` |
 
 
 ## Option
@@ -1053,11 +1133,12 @@ text; a link action is a button, never a list row). A present `rows` is non-empt
 class ReactionClaim
 ```
 
-The result of one reaction of an open form: exactly one of the three is set.
+The result of one reaction of an open form: exactly one of the four is set.
 
 `update` is the form update to apply; `gone` says the question is no longer an open
 reacting form; `refused` is the reason no update was made: the event or the values were
-malformed, or the form's handler failed.
+malformed; `failed` is the whole sentence the person is told where the form's handler failed,
+never a reason to put into another.
 
 **Attributes**
 
@@ -1066,6 +1147,7 @@ malformed, or the form's handler failed.
 | `update` | `dict[str, Any] \| None` |
 | `gone` | `bool` |
 | `refused` | `str \| None` |
+| `failed` | `str \| None` |
 
 
 ## ReplyOption
@@ -1202,7 +1284,7 @@ A header is a SINGLE display-media item shown above an interactive message.
 None means
 none; a present item is display media (image/document/video/audio), never a `link` (an
 anchor is content, not a header). The item's own url/kind shape is `MediaItem`'s
-concern. Raises `ValueError`.
+concern; the item is taken as its sender gave it. Raises `ValueError`.
 
 **Parameters**
 

@@ -3,10 +3,10 @@
 
 Re-runs every reference generator and compares their output against the files
 committed in this repository. If a merged code change altered the HTTP API, CLI,
-Python SDK, the door registry, the settings reference, the standard-toolbox table, or the capability
-map without the reference being regenerated, the committed files differ from a
-fresh run and this exits non-zero -- the standard "generated files are checked in
-AND verified fresh in CI" pattern.
+Python SDK, the door registry, the settings reference, the standard-toolbox table, the
+platform's reply texts, or the capability map without the reference being regenerated, the
+committed files differ from a fresh run and this exits non-zero -- the standard
+"generated files are checked in AND verified fresh in CI" pattern.
 
 The check is non-mutating. It snapshots the committed generated files, runs the
 generators (which write in place), diffs the fresh output against the snapshot,
@@ -49,6 +49,7 @@ GENERATORS = [
     "generate-settings-reference.py",
     "gen_toolbox_table.py",
     "gen_gated_features.py",
+    "gen_reply_texts.py",
     "gen_capability_map.py",
 ]
 
@@ -63,6 +64,7 @@ GENERATED_PATHS = [
     "reference/capability-map.mdx",
     "guides/standard-toolbox.mdx",
     "concepts/config-and-secrets.mdx",
+    "reference/conversation-bridge.mdx",
 ]
 
 # The example-snippet sync is owned by a separate generator (sync_examples.py).

@@ -94,8 +94,9 @@ See [Advisories](/marketplace/advisories) for how a server checks.
 Every plugin describes itself with a `tai-plugin.yml` — the plugin descriptor —
 at its repository root and, when it ships one, inside its built wheel. It names
 the listing, the version, the contract range, the `provides` list of every item
-the plugin carries, and — for a plugin that owns database tables — the
-`migrations` folder that holds its [migration chain](#the-migrations-contract).
+the plugin carries, and — for a plugin that owns database tables, or that converts what
+its earlier versions saved — the `migrations` folder that holds its
+[migration chain](#the-migrations-contract).
 It also names the `package`, the pip distribution that backs the listing — but
 `package` is **optional**: a plugin whose every item is data can omit it and
 ship no code at all (see [Delivery](#delivery-package-or-descriptor)).
@@ -247,35 +248,51 @@ guesses:
 
 ## The migrations contract
 
-A plugin that owns tables ships its schema as a **migration chain**, not a
-one-shot DDL apply. The framework runs the chain: `tai db migrate` discovers every
+A plugin that owns tables, or that changes the form of anything it saved, ships the change
+as a **migration chain**: one folder of numbered files, each run once on every server and
+recorded there. The framework runs the chain: `tai db migrate` discovers every
 component — the core, each plugin in the image, the plugin layer, or a server
 package's own environment that declares one, whether or not the manifest loads it,
-and each plugin the manifest loads — and applies its pending files in order. A plugin author owns the files; the
-runner owns the mechanism.
+and each plugin the manifest loads — and applies its pending files in order. A live
+[install](/marketplace/install#what-install-does) or [update](/marketplace/install#update)
+runs the plugin's chain too. A plugin author owns the files; the runner owns the mechanism.
 
 The framework also checks the chain: the [boot gate](/self-hosted/upgrades#the-boot-gate)
-refuses to start a server, or to apply a reload, while a chain of a plugin the manifest
-loads is pending or rewritten, so a plugin needs no schema check of its own.
+refuses to start a server, to apply a reload, or to store a manifest, while a chain of a
+plugin the manifest loads is pending or rewritten, so a plugin needs no schema check of its own.
+
+### Declare the chain
 
 **Declare the folder.** Point the descriptor's `migrations` field at a directory
-packaged inside the wheel:
+packaged inside the wheel. A plugin with no tables of its own declares one the same way
+when it has saved data to convert:
 
 ```yaml tai-plugin.yml
 package: tai42-accounts-postgres
 migrations: migrations
 ```
 
-**Number the files.** Each file is `NNNN_short_name.sql` — one or more leading
-digits, an underscore, a name, the `.sql` suffix — applied in ascending numeric
-order. A `.sql` file that does not match the pattern, or two files claiming the
-same number, is a loud discovery error, never a silent skip.
+**Number the files.** Each file is `NNNN_short_name.sql` or `NNNN_short_name.py` — one or
+more digits, an underscore, a name, the suffix — applied in ascending numeric order:
 
 ```text
 migrations/
   0001_baseline.sql
-  0002_add_invite_index.sql
+  0002_accounts_users_display_name.sql
+  0003_convert_saved_records.py
 ```
+
+- One number is one file, whatever its suffix: two files claiming the same number are a
+  loud discovery error.
+- A `.sql` file that does not match the pattern is a loud discovery error.
+- A `.py` file that does not match it, such as `__init__.py` or a helper, is not a
+  migration: it is passed over and nothing says so.
+- A new file takes a number above every released one. A pending file numbered below one the
+  server has already applied is refused.
+
+Each file runs in one transaction together with its row in the per-database
+`tai_schema_history` table. A file that fails leaves no row and stops the chain, and the
+error names the file. Chains roll forward only; there are no down-migrations.
 
 **The chain's component identity.** By default the chain is recorded in the
 per-database `tai_schema_history` table under the plugin's **distribution name**
@@ -318,27 +335,176 @@ distribution '<distribution>' is an editable install served by an import hook; i
 With `--json`, it is listed under `unlocatable` as `{"distribution": ..., "reason": ...}`,
 beside `skipped_chains`.
 
-**Checksum immutability — never edit a shipped file.** The runner records a
-SHA-256 of every applied file. On the next migrate or [boot gate](/self-hosted/upgrades#the-boot-gate)
-check it re-verifies each recorded version against the file that produced it; a
-changed checksum reads as a **rewritten chain** and is a hard error, never a
-silent re-run. A shipped migration is immutable. A correction — even a typo — is a
-**new** numbered file appended to the chain, never an edit to the old one. Chains
-roll forward only; there are no down-migrations.
+### A SQL migration
 
-**Breaking changes: expand then contract.** Because there is no down-migration and
-older replicas may still be running during a rollout, split a breaking change
-across releases rather than rewriting a column in place:
+A `.sql` file is the form for every change SQL can make inside a transaction: a table, a
+column, an index, a rewrite of rows. `CREATE INDEX CONCURRENTLY` cannot run in one.
 
-1. **Expand** — add the new shape additively (a new nullable column, a new table)
-   in one migration. Old and new code both run against it.
-2. **Backfill and cut over** — ship code that writes both shapes, or backfills the
-   new one, until every replica is on the new release.
-3. **Contract** — in a later release, once nothing reads the old shape, add a
-   migration that drops it.
+```sql 0002_accounts_users_display_name.sql
+ALTER TABLE accounts_users ADD COLUMN display_name TEXT;
+```
 
-Each step is its own numbered file, so the chain records the whole transition and
-a from-scratch replay reproduces it exactly.
+The file reaches one database: the default one, which holds the platform's tables and those
+of every chain not bound elsewhere, or the one the operator
+[bound the component to](/concepts/config-and-secrets#component-bindings). A statement over
+another owner's table fails at every try on a server where that table is not there, because
+its chain is bound elsewhere, its plugin is not installed or its component is off. A Python
+migration can ask first.
+
+### A Python migration
+
+A `.py` file is the form for everything else: a conversion SQL cannot express, or data that
+is not in the chain's database. It defines one coroutine, `run`, which the runner calls with
+the chain's connection: an async psycopg connection to the component's database, under the
+migrator identity, inside the transaction that writes the file's history row.
+It is one connection for every file and chain of that database in the run, so leave it as you got
+it: ask your own cursor for what one query needs, as in `conn.cursor(row_factory=dict_row)`. A
+setting made on `conn` itself reaches every migration that runs after yours.
+
+Take a plugin with no tables that renames its tool `current_time_info` to `current_time`.
+The first file of its chain writes the new name into every saved [hook](/concepts/hooks)
+that calls the old one:
+
+```python 0001_hook_target_current_time.py
+"""Every saved hook that calls the tool `current_time_info` calls its new name `current_time`."""
+
+import json
+
+from pydantic_settings import SettingsConfigDict
+from tai42_kit.clients import RedisConnectionSettings, client_ctx
+from tai42_kit.clients.impl.redis import RedisClient
+
+
+class _Hooks(RedisConnectionSettings):
+    model_config = SettingsConfigDict(env_prefix="HOOKS_")
+    prefix: str = "hooks"
+
+
+async def run(conn) -> None:
+    """Rewrite the target of every saved hook that calls the old name."""
+    settings = _Hooks()
+    if settings.redis_url is None:
+        return
+    async with client_ctx(RedisClient, settings) as redis:
+        async for key in redis.scan_iter(f"{settings.prefix}:topic:*"):
+            for name, text in (await redis.hgetall(key)).items():
+                hook = json.loads(text)
+                if hook.get("target_kind") == "tool" and hook.get("target_name") == "current_time_info":
+                    hook["target_name"] = "current_time"
+                    await redis.hset(key, name, json.dumps(hook))
+```
+
+**Write it to run twice.** A failed file runs again from its start at the next migrate. Only
+its writes through `conn` are rolled back; what it committed on a connection it opened
+itself, Redis or another database, stays. Running the file twice must give the same end.
+
+**What it can import.** The file has the standard library, `tai42_kit`, `tai42_contract` and
+the libraries the kit uses (`psycopg`, `redis`, `pydantic_settings`), and the plugin's own
+package with its dependencies. It is loaded as a module that belongs to no package, so it
+names every import in full; a relative import fails.
+
+The migration of a [server package](#delivery-package-or-descriptor) has the platform's
+packages only, since no platform process imports that package, and holds in its file
+whatever else it needs.
+
+**Work on the data as it was saved.** Read and write plain values: rows, JSON text, hashes,
+strings. Do not import your live models or feature modules: they describe the version that
+ships the file, while the file runs on servers several releases behind. Keep whatever a
+migration does import from your package for as long as that migration references it.
+
+**What it can reach.** `conn` reaches the chain's database. The file opens every other store
+itself, by the settings the server resolves:
+
+| Store | How the file reaches it |
+| --- | --- |
+| Redis | A settings class declared in the file with the owner's prefix, as above. It returns where `redis_url` is `None`: the server keeps that store in memory. |
+| The platform's database, from a chain bound elsewhere | `tai42_kit.db.component_migrator_settings("skeleton")` |
+| A separate component's own database | The same call with the component's name, where `tai42_kit.db.component_binding_declared` returns a binding for it. With `None` the component is off and has no tables. |
+
+**What it may find missing.** Another owner's table may not exist on a server. Ask with
+`SELECT to_regclass('<table>')`, which answers `NULL` for a name that is not there, and
+return where it is missing. A fresh server runs every file too, over empty stores.
+
+### What a migration converts
+
+A migration converts what its author writes it to convert; the framework rewrites nothing by
+itself. Convert what your plugin saved wherever it is: its tables, its own database, its
+Redis keys.
+
+A name you rename may also be saved by another owner: a preset's `base_tool`, a hook's
+`target_name`, a flow's node. Your migration may rewrite those uses, by plain SQL and Redis
+over the stores above, or the holder rewrites them in a migration of its own chain once it
+reads your [release notes](#say-it-in-the-release-notes). A use no migration rewrites keeps
+the old name; [Upgrades](/self-hosted/upgrades) says what it meets.
+
+When your migration touches another owner's records, write it for every form they may have:
+
+- The platform's records on the default database are in their newest form: that chain runs
+  before a plugin's there.
+- Another plugin's records, and the states records when they have a database of their own,
+  are in whatever form their chain has reached. Do not count on the order.
+
+A chain whose database is not configured does not run, its Python files included, so on a
+server without Postgres nothing is converted in Redis either.
+
+### Change a released chain
+
+Once a release ships a file, make the next change to that data in a new file with the next
+number. A server several releases behind runs every file it lacks, in order, so each file
+meets the form the files before it made.
+
+You may still edit a released file. What the edit does on a server depends on its form:
+
+| The edited file | A server that has not run it | A server that ran it |
+| --- | --- | --- |
+| `.sql` | Runs the edited text | Refuses the chain: the runner records each file's SHA-256, and `tai db migrate` and the [boot gate](/self-hosted/upgrades#the-boot-gate) name the component and the version whose text differs |
+| `.py` | Runs the edited text | Keeps what the old text did, and nothing tells it the file changed: the recorded checksum is compared with nothing |
+
+An operator takes a server past an edited `.sql` file by setting the history row's checksum
+to the file's: see [An edited migration file](/self-hosted/upgrades#an-edited-migration-file).
+That records the file as run and applies nothing of the edit.
+
+An edit is the cure for a file that fails: an import a later kit moved, or a statement that
+some server's data refuses at every try. The next number is not, since the runner never
+reaches it on a server where the file before it fails.
+
+### Package the files
+
+A `.py` file ships in the wheel as the package's other modules do, with no package-data line.
+A `.sql` file needs one:
+
+```toml pyproject.toml
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+tai42_accounts_postgres = ["tai-plugin.yml", "migrations/*.sql"]
+```
+
+A wheel with a `.py` migration requires `tai42-kit` at or above the first release that runs
+one, which that release's notes name. An older kit passes the file over without a word, its
+boot gate too, and the new version serves with the data unconverted. The range keeps such a
+wheel off an older server; it keeps nothing off for a server package, whose environment
+resolves a kit of its own.
+
+### The platform's structure file
+
+`e2e/structure.sql` in the [tai42 repository](https://github.com/tai42ai/tai42) describes the
+latest structure of the default database: the tables of the `skeleton`, `states` and
+`tai42-accounts-postgres` chains. A check in the e2e suite compares it with the database
+those chains build, and fails with the difference and the command that regenerates the file.
+Run that command and commit the file when you change the schema of one of the three. The
+tables of every other plugin are described by its chain alone.
+
+### Say it in the release notes
+
+Give each change a saved thing meets one line in your release notes, with a migration or
+without one: a renamed tool, argument, extension, option or setting, or a changed tool
+result. The line names the saved thing, what changes, and what a person does by hand where
+nothing converts it, such as a name to replace in the manifest or a field a saved jq reads.
+
+With release-please, write the line in the header of the commit that makes the change, or in
+its `BREAKING CHANGE:` footer. It lands on the release of the package the commit touches.
 
 ## Installing into a server
 

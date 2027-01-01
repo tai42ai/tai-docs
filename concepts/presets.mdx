@@ -164,6 +164,13 @@ stored credential — and the backup export stays verbatim. When the base tool c
 be resolved (its plugin is absent), the read fails closed and masks every baked
 value.
 
+At a write the mask is never a value. A new version keeps the stored value where the
+mask is sent back in its place, so a body read and saved again keeps its credentials.
+A mask that stands for no stored value — at a create, or at a new version under a key
+the active version does not hold — is refused: `send the value itself`. A preset whose
+base tool is not registered reads with every value masked, so a new preset is never made
+from that read; the backup export holds the stored values.
+
 <Warning>
 A literal baked value is present in the running tool's context and may appear in
 anything the tool or an agent emits — output, tool-call arguments, traces, error
@@ -509,9 +516,11 @@ every write, so a map that does not compile is refused before anything is stored
   caller's input, validated first against the preset's `input_schema`; an input map needs
   that schema, because the schema describes what the caller sends, and a write with an
   input map and no input schema is refused. The stored fixed kwargs are readable as
-  `$fixed`. The map must produce an object. The fixed kwargs are then merged over it, and a
-  key both set is refused (`preset '<name>' input map sets <key>, which the preset fixes; a
-  fixed value cannot be overridden`), so a fixed value is never overridden by the map.
+  `$fixed`, and the [converted files](#convert-the-callers-files) as `$converted`. The map
+  must produce an object. The fixed kwargs are then merged over it: two objects under one key
+  merge key by key, and any other key both set is refused (`preset '<name>' input map sets
+  <key>, which the preset fixes; a fixed value cannot be overridden`), so a fixed value is
+  never overridden by the map.
 - **The output map** reshapes the base tool's result. `.` is the result, and the map reads
   no variables. The preset's `output_schema` then validates what the map produced, or the
   raw result when there is no map. A map's result is plain JSON: where the model should not
@@ -536,6 +545,36 @@ applies to the result a resume hands back, at every level of a nested run, so a 
 reads the same mapped value whether the ask was answered live or parked and resumed. A
 stage that fails on resume ends the run `FAILED`, where the same failure on a live call is
 a tool error.
+
+### Convert the caller's files
+
+A preset can turn a file its caller gives, a PDF for example, into another format before the
+base tool runs. [Media conversions](/concepts/media-conversions) explains the model; a preset
+takes part in it with three things:
+
+- **The lines.** The body's `conversions` lists the formats to convert, each as a
+  `from_format` and a `to_format`. It is part of the versioned body, and a save that leaves it
+  out carries the active version's lines forward.
+- **The file mark.** `"x-tai42-attachment": true` on a string of the input schema says that the
+  string is a file: a media id, or a served reference of this deployment. Any other string there
+  is not converted. The mark may stand on an argument, inside an object or on a list's items. A
+  preset with no `input_schema` of its own goes by the marks in its base tool's.
+- **`$converted` in the input map.** Its keys are the files as the caller wrote them, so the
+  caller's own value finds the result: `$converted[.document].text` for one file,
+  `[.documents[] | $converted[.].text]` for a list. The
+  [fields of a result](/concepts/media-conversions#where-the-result-shows) are the same at every
+  place.
+
+A file that failed to convert, or that is gone, has its reason in `.error` and null in `.text`.
+A file whose format no line names has no key and reads as null. Let the map say what the tool
+gets then: in jq, a string with null added to it stays the string, so a map that adds `.text`
+alone loses the reason.
+
+Without an input map the base tool gets its arguments as the caller gave them. The conversion
+still runs, and its result is kept on the file.
+
+[Convert a file for the tool](/guides/create-and-version-a-preset#convert-a-file-for-the-tool)
+builds such a preset over a model call.
 
 ## State binding on a version
 

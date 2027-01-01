@@ -1,26 +1,73 @@
 ---
 title: "Upgrades"
-description: "Move to a new image tag: run the migrations, recreate the app services, leave the data untouched."
+description: "Move to a new image tag: back up, run the migrations, start the new version, and go back if you have to."
 icon: "arrow-up-right-dots"
 ---
 
-Upgrading is a tag change plus a migration run. A new image can carry pending
-schema **migrations**; a one-shot runner applies the chain before the app
-services start, and each container refuses to serve on an out-of-date database
-(the [boot gate](#the-boot-gate)). The image carries no state, so the data
-volumes are never touched — only the app containers are replaced.
+Upgrading is a backup, a tag change and a migration run. A new image can carry pending
+**migrations**, which change the saved data to the form the new version reads; a one-shot
+runner applies them before the app services start, and each container refuses to serve on an
+out-of-date database (the [boot gate](#the-boot-gate)). Migrations only go forward: the way back
+to the old version is the backup.
+
+## Back up the server
+
+Take a backup before every update, a plugin's update on a running server included. Run the block in
+the bundle's `compose` directory, as a user who may read `config/`, which belongs to the image's
+user (uid 1000) since the first start. It needs `jq` on the host.
+
+```bash
+P="$(docker compose config --profiles | paste -sd, -)"
+B="../backup/$(date +%F-%H%M)"; mkdir -p "$B"
+COMPOSE_PROFILES="$P" docker compose stop
+for v in $(COMPOSE_PROFILES="$P" docker compose config --format json | jq -r '.volumes[].name'); do
+  docker run --rm -v "$v:/v:ro" -v "$(cd "$B" && pwd):/b" alpine tar czf "/b/$v.tgz" -C /v .
+done
+cp -a . "$B/compose"
+git rev-parse HEAD > "$B/commit"
+```
+
+It stops the whole stack, then copies every volume of the stack, the `compose` directory with your
+`.env` and `config/`, and the commit the checkout stands on into a new folder, `backup/<date>`,
+beside `compose`. The stack stays stopped: go on with the upgrade, or start it again with
+`docker compose up -d` and the `--profile` options you start it with.
+
+A managed Postgres or Redis is in no volume: take a snapshot of it with the provider's own tool
+while the stack is stopped, so that it is of the same moment as the rest. For a server that runs
+without the bundle, see
+[Recovering from a bad migration](/operate/backup-and-restore#recovering-from-a-bad-migration).
 
 ## Upgrade the Compose bundle
 
+Run every step in the bundle's `compose` directory. The stack is down from the first step to the
+last.
+
+<Note>
+[Read the release notes](#where-the-release-notes-are) before the first step, while the old version
+still runs. A release that needs a step beyond the migration run names it, and some of those steps
+need the old version running. The kinds of step are under
+[Steps a release can ask for](#steps-a-release-can-ask-for), and what a renamed tool or setting does
+to what you saved is under [When a name or a result changes](#when-a-name-or-a-result-changes).
+</Note>
+
 <Steps>
-  <Step title="Snapshot the database first">
-    A migration rolls **forward** only — there are no down-migrations. Before an
-    upgrade that carries schema changes, take a Postgres snapshot (a managed
-    provider's point-in-time restore, or `pg_dump`) so a bad release is a restore
-    away. Recovery is restore-then-re-migrate, never a rollback.
+  <Step title="Back up the server">
+    Run the block of [Back up the server](#back-up-the-server). It leaves the whole stack
+    stopped, and no app service may run before the last step: a server of the old image loads
+    its plugins through the environments a later step rebuilds.
   </Step>
-  <Step title="Pin the new tag">
-    Set `TAI_VERSION` in `.env` to the release you are moving to.
+  <Step title="Move to the new tag">
+    Move the checkout to the release you are moving to, so the compose file fits the image:
+
+    ```bash
+    git fetch --tags
+    git checkout v1.6.33
+    ```
+
+    Where you edited a file of the bundle that the release changes too, git refuses the checkout.
+    Put your edit aside with `git stash` before it, and take it back with `git stash pop` after.
+
+    Then set `TAI_VERSION` in `.env` to the same release:
 
     ```bash TAI_VERSION in .env
     TAI_VERSION=1.6.33
@@ -31,24 +78,17 @@ volumes are never touched — only the app containers are replaced.
     docker compose pull
     ```
   </Step>
-  <Step title="Stop the app services">
-    ```bash
-    docker compose stop serve backend metrics
-    ```
-
-    The app containers stop and their volumes stay; Postgres and Redis keep running for
-    the steps below. A server of the old image loads its plugins through the plugin
-    environments the next step rebuilds, so none may run while they are rebuilt.
-  </Step>
   <Step title="Run the migrations">
     ```bash
     docker compose run --rm db-migrate
     ```
 
-    The one-shot `db-migrate` service runs `tai db migrate`, which applies every
-    pending migration across every component — the core chain, each installed
-    plugin that owns one, and each plugin the manifest loads — in order, recording each in the `tai_schema_history`
-    table. It is idempotent: a run with nothing pending reports so and exits `0`.
+    The one-shot `db-migrate` service starts Postgres and Redis and runs `tai db migrate`, which
+    applies every pending migration across every component — the core chain, each installed
+    plugin that owns one, and each plugin the manifest loads — in order, recording each in the
+    `tai_schema_history` table. It is idempotent: a run with nothing pending reports so and
+    exits `0`. A migration that fails stops the run, which names it and exits non-zero: see
+    [A migration that fails](#a-migration-that-fails).
     It reads the database settings as the server does, the
     [stored settings](/concepts/config-and-secrets) included, and names each chain it
     leaves out because its database is not configured; with no database configured at
@@ -66,24 +106,111 @@ volumes are never touched — only the app containers are replaced.
     to start on environments that no longer match the image. See
     [Rebuild the plugin environments](#rebuild-the-plugin-environments).
   </Step>
-  <Step title="Start the app services on the new image">
+  <Step title="Start the stack">
     ```bash
-    docker compose run --rm config-init
-    docker compose up -d --no-deps serve backend metrics
+    docker compose up -d
     ```
 
-    `config-init` hands `config/` and the host sandboxes' volume to the image's user,
-    as a full `up` does before the app services start. `--no-deps` then recreates the three stopped app services
-    against the new image without restarting Postgres or Redis, so the datastores
-    — and their volumes — stay up.
+    Put the `--profile` options you start the server with before `up`, as in
+    `docker compose --profile minio up -d`. The one-shots run again and find nothing to do,
+    then the app services start on the new image.
   </Step>
 </Steps>
 
-<Note>
-Read the release notes before pinning. A release that needs a step beyond the
-migration run — a data backfill, a manual expand/contract cutover — names it. The kinds
-of step are under [Steps a release can ask for](#steps-a-release-can-ask-for).
-</Note>
+Then [update the plugins](#update-the-plugins).
+
+### Where the release notes are
+
+The bundle's own release says in one line that the platform moved. What changed is on the releases
+of the packages the image moved to, each in its own repository. The bundle's pin file names those
+packages; fetch the tags and compare it between your old tag and the new one, in the `compose`
+directory:
+
+```bash
+git fetch --tags
+git diff v<old> v<new> -- ../docker/pypi-requirements.txt
+```
+
+Read the notes of every release between the two versions of each package, and those of each
+plugin you installed yourself.
+
+### Run the migrations without the bundle
+
+Run `tai db migrate` with the environment the server runs with. A migration can also convert what
+is kept in Redis, and it finds each store by the server's settings. Where an address such as
+`HOOKS_REDIS_URL` is set for the server alone, the migration finds no store, converts nothing, and is
+still recorded as done.
+
+### If the upgrade stops part-way
+
+- **Before the migrations**, the data is unchanged. Move the checkout and `TAI_VERSION` back to the
+  old release and start the stack.
+- **During the migrations**, those applied before the failure stay applied, and the old version then
+  refuses to start because the database is ahead of its code. Clear the cause and
+  [run the migrations again](#a-migration-that-fails), or
+  [go back to the old version](#go-back-to-the-old-version).
+- **After the migrations**, the data fits the new version. Go on with the steps that are left. A
+  server started before its plugin environments are rebuilt refuses to start and names the rebuild
+  command.
+
+## Go back to the old version
+
+The way back restores the whole backup, on the release that made it. What was saved after the
+backup is lost. Run the block in the `compose` directory, as a user who may replace `config/`, with
+your backup's folder in the first line:
+
+```bash
+B=../backup/<date>
+COMPOSE_PROFILES="$(docker compose config --profiles | paste -sd, -)" docker compose stop
+git checkout -f "$(cat "$B/commit")"
+for f in "$B"/*.tgz; do
+  v="$(basename "$f" .tgz)"
+  docker run --rm -v "$v:/v" -v "$(cd "$B" && pwd):/b:ro" alpine sh -c "find /v -mindepth 1 -delete && tar xzf /b/$v.tgz -C /v"
+done
+rm -rf config && cp -a "$B/compose/." .
+docker compose up -d
+```
+
+Put the `--profile` options you start the server with before `up`. The migrations' record came back
+with the data, so nothing is pending and the old version serves. Restore a managed Postgres or Redis
+with the provider's own tool, from the snapshot of the same moment, before that last line.
+
+- **Pin `TAI_VERSION`.** The saved `.env` names the image. Where it says `latest`, a host that no
+  longer holds the old image under that tag starts the newest release, which migrates the data again.
+- **Jobs that waited in the `celery` profile's broker** may not come back: after a release that changed
+  the broker's service, or on a new machine, its queue starts empty.
+- **Persistent workspaces of the `sandbox` profile** come back whole. An image its engine built or
+  pulled may come back damaged: remove that image, and the next session that needs it makes it again.
+
+## When a name or a result changes
+
+A release can rename a tool, an event or a field of a tool's result. Its migrations may rewrite what
+you saved under the old name; where they do not, the release notes name the new one and you change
+it by hand.
+
+Some uses of an old name fail where you see it:
+
+- **A preset, an agent, a hook or a paused flow run** that calls a renamed tool fails at its next call.
+- **A schedule or a waiting job** of a renamed tool fails at its run, in the task's result.
+- **The manifest** stops the server from starting where it names a renamed module, or names a renamed
+  tool in the `include` list or the `extensions` of a `tools` entry, anywhere in `api_tools`, or in
+  the `extensions` of an `mcp` entry whose `include` list does not name it too. The refusal names
+  the module, the tool or its place in the manifest. Write the new name and start again.
+
+Others go on without an error, so look for them after the upgrade:
+
+- **A hook on a renamed event** is never delivered again.
+- **A jq program** that reads a field the result no longer has gets an empty value and goes on.
+- **An `include` list of an `mcp` entry or of a connector** that names the old tool: the server runs
+  without the renamed tool.
+- **An `exclude` list** of a `tools` or `mcp` entry, or a tool you took off a connector: the tool is
+  served again under its new name.
+- **An agent's tool pattern**, such as `docs_*`, may no longer match the renamed tool.
+- **A sub-MCP app** is served without the renamed tool, with one warning in the server's log.
+- **What is kept under the tool's name**, its folder, tags and hidden mark and its state records,
+  stays with the old name.
+
+A renamed setting is one of the [steps a release can ask for](#steps-a-release-can-ask-for).
 
 ## Steps a release can ask for
 
@@ -105,33 +232,44 @@ settings it renamed or removed. Do the first three while the old version still r
   [reply texts](/reference/conversation-bridge#the-routes-reply-texts), note the field, save the
   route without it before the upgrade, and save it with the field in its new form after. Each
   save of an `api` route with a callback URL makes a new callback secret.
-- **Recreate the states schema**, when its baseline was rewritten:
+- **Recreate the states schema**, when its baseline was rewritten. With Postgres running, as after
+  the migration step:
   [Recreate the states schema](#recreate-the-states-schema).
 - **Start on a new server**, when the skeleton baseline was rewritten: on the old database the
   [boot gate](#the-boot-gate) names `skeleton` with `checksum mismatch on version(s) 1`.
   - While the old version runs, [export](/operate/backup-and-restore#export) the sections you keep. Where `storage`
-    fails on a file with `no object in the store`, its owner deletes that file, and you export again.
+    fails on a file with `no object in the store`, its owner deletes that file, and you export again. Where the server
+    has [publications](/concepts/publications), export their files then: they travel in
+    [an archive of their own](/operate/backup-and-restore#the-publication-files-archive).
+  - Note the schedules that call a tool: [`tai schedules list`](/reference/cli/schedules) shows their names, tools and
+    times, and the export's `schedules` section their arguments. Where the old version's schedules hold no
+    [retry choice](/concepts/tools-and-extensions#retrying-a-tool-call), an imported one fails at each run: make it
+    again on the new server.
   - [Bring up](/self-hosted/quickstart) the new one on its own config directory with a fresh manifest, and on its own
     empty Postgres, Redis, content store and plugins directory, with the old `CONNECTORS_KEK`.
   - [Set it up](/guides/access-control#initialize-the-deployment): `--user` with the old owner's id keeps that owner,
     and `--key-user` with an id no old key has lets the old keys, and what runs as them, come back.
   - [Install](/marketplace/install) its plugins again, and set the variables the old manifest's `!ENV` markers name.
   - [Import](/operate/backup-and-restore#import), without `env` where it names the old stores. Where `manifest` is
-    refused, as one that lists a connector of the old form is, leave it out and set its other entries by hand.
+    refused, as one that lists a connector of the old form is, leave it out and set its other entries by hand. Then
+    import the archive of the publication files, where you made one.
   - An `env` section that holds `TAI_SESSIONS_IDLE_SHUTDOWN_SECONDS` or `TAI_SESSIONS_DISK_CLASS` is refused whole, with
     the name, and a server whose own environment sets one does not boot. Take the name out, and set the idle time and
     the disk class in a [sandbox profile](/concepts/sandbox#sandbox-profiles).
   - An agent whose active version holds a `network` field is refused, named in `errors` with `unknown field network`:
     make it again, with a sandbox profile. An older version that holds the field is left out, and the agent restores.
   - Each old API key gets a new secret, and each person connects again where `connector_connections` is refused. The
-    sessions, the run history, the limits set for single persons and whatever else no section carries stay behind.
+    sessions, the run history and whatever else no section of the old version's export carries stay behind: the
+    limits set for single persons too, where that export has no `person_limits` section.
 - **Let the built-in roles follow the server**, an optional step for a server made by a version
   whose `editor` and `viewer` did not:
   [Let the built-in roles follow the server](#let-the-built-in-roles-follow-the-server).
-- **Reset the checkpoint store**, when its format changed:
+- **Reset the checkpoint store**, when its format changed. With every app service stopped and Redis
+  and Postgres running, as after the migration step:
   [Reset the store](/operate/checkpoints#reset-the-store).
 - **Delete the stored hook runs and questions**, when the new version cannot read them. With
-  every app service stopped, run the command below on the Redis that holds them, with your own
+  every app service stopped and Redis running, as after the migration step, run the command below
+  on the Redis that holds them, with your own
   prefixes where `HOOKS_PREFIX` or `INTERACTIONS_KEY_PREFIX` is set: it deletes the hook runs
   that wait or failed and every question with its history, and keeps the hooks, trigger links,
   topic verifiers and in-app notifications.
@@ -194,6 +332,15 @@ takes a change up and what else is shared. A job on a shared queue may be picked
 a backend worker of either major, and the release notes name any step a major needs
 beyond the migration run.
 
+The migrations run once, before the first new node starts, and the old nodes then run their old code
+on the converted data. The boot gate runs only at a start and at a reload, so an old node keeps
+serving, but until you update it:
+
+- a call of its code that uses a renamed tool or a changed table fails;
+- what it saves is in the old form, and no later migration run converts it, since the migration is
+  recorded as done;
+- its next restart or reload is refused, because the database is ahead of its code.
+
 Plugins installed through the marketplace do not overlap this way. Every node loads
 them from the one plugins directory, and
 [`tai marketplace rebuild`](#rebuild-the-plugin-environments) switches that directory's
@@ -233,11 +380,12 @@ credential need no change.
 
 ## Recreate the states schema
 
-A release can rewrite the states baseline in place. On an existing deployment the
-[boot gate](#the-boot-gate) then refuses to start with:
+This step is for a release whose notes ask for it, because its states schema starts from another
+baseline than your database did. On such a database the [boot gate](#the-boot-gate) refuses to start
+with:
 
 ```text
-database schema is out of date — refusing to start: states: checksum mismatch on version(s) 1. For a database ahead of the code: run the version that wrote it, or restore the database. For a changed migration file: recreate that component's schema. For a pending migration: Run 'tai db migrate' to apply the pending migrations, then restart.
+database schema is out of date — refusing to start: states: checksum mismatch on version(s) 1. For a database ahead of the code: run the version that wrote it, or restore the database. For a changed migration file: once the database matches the new file (change it by hand if it does not), realign the history row: UPDATE tai_schema_history SET checksum = '<sha256 of the file>' WHERE component = '<component>' AND version = <N>; or, where the file is the chain's baseline, recreate that component's schema. For a pending migration: Run 'tai db migrate' to apply the pending migrations, then try again.
 ```
 
 and `tai db migrate` refuses too:
@@ -352,7 +500,8 @@ Two more copies stay as they are until you renew them, and nothing breaks in the
 
 ## The boot gate
 
-Each `serve` and `backend` container checks, at startup and on every reload, that
+Each `serve` and `backend` container checks, at startup, on every reload and before a
+config change is saved, that
 every schema chain it depends on is fully applied: the core `skeleton` and `states`
 chains, and the chain of every plugin the manifest loads, however that plugin is
 installed, editable installs included. `tai setup --recover` runs the same check
@@ -362,7 +511,7 @@ not configured is left out and named in the log. A chain whose plugin names a
 [`migrations_component`](/concepts/marketplace#the-migrations-contract) that is bound to
 a database that is not configured refuses boot and names the missing setting.
 
-A chain is out of date for one of three causes: a pending migration, a migration file
+A chain is out of date for one of three causes: a pending migration, a `.sql` migration file
 changed since it was applied (`checksum mismatch on version(s) …`), or a database ahead
 of the code, which holds a migration this version does not have (`version(s) … applied
 but absent from this version, so the database is ahead of the code`). Each is a **loud
@@ -370,7 +519,7 @@ refusal**, not a half-migrated serve. It names every stale chain with its cause 
 with the fix of each cause:
 
 ```text
-database schema is out of date — refusing to start: skeleton: 1 pending (0002_add_index.sql). For a database ahead of the code: run the version that wrote it, or restore the database. For a changed migration file: recreate that component's schema. For a pending migration: Run 'tai db migrate' to apply the pending migrations, then restart.
+database schema is out of date — refusing to start: skeleton: 1 pending (0002_add_index.sql). For a database ahead of the code: run the version that wrote it, or restore the database. For a changed migration file: once the database matches the new file (change it by hand if it does not), realign the history row: UPDATE tai_schema_history SET checksum = '<sha256 of the file>' WHERE component = '<component>' AND version = <N>; or, where the file is the chain's baseline, recreate that component's schema. For a pending migration: Run 'tai db migrate' to apply the pending migrations, then try again.
 ```
 
 For a pending migration, run the migration step above, then let the container
@@ -381,14 +530,48 @@ entirely.
 
 `tai db migrate` fixes neither of the other two causes and refuses both. A database is
 ahead of the code when an older image starts on a database a newer one migrated: run the
-newer image again, or restore the snapshot taken before the upgrade. A changed file on
-the `states` chain is fixed by
-[recreating the states schema](#recreate-the-states-schema), and one on the `skeleton` chain by
-starting on a new server, one of the [steps a release can ask for](#steps-a-release-can-ask-for).
+newer image again, or [go back to the old version](#go-back-to-the-old-version) with the backup
+taken before the upgrade. For a changed file, see
+[An edited migration file](#an-edited-migration-file).
 
-A reload the gate refuses answers `500` with this message as its `error`, and the
-server keeps serving its current configuration. `tai setup --recover` prints it as
+A config change the gate refuses answers `400` with this message in its `error`, and nothing
+is stored: fix the cause as above, then save again, with no restart. A `tai config reload` the
+gate refuses, after the store was changed by hand, answers `500` with this message as its
+`error`. Either way the server keeps serving its current configuration. `tai setup --recover` prints it as
 `Error: …` and exits non-zero.
+
+### An edited migration file
+
+A `.sql` migration that was edited after your server ran it is refused by its checksum, and the
+refusal names the component and the version. What to do depends on what the edit changed:
+
+- **The file still does the same**, or you have made the difference in the database by hand: record
+  the file as it is now. This applies nothing of it.
+
+  ```sql
+  UPDATE tai_schema_history SET checksum = '<sha256 of the file>' WHERE component = '<component>' AND version = <N>;
+  ```
+
+  `sha256sum <file>` prints the value, and `tai db migrate` prints it too, after `but is now`. Run
+  the statement on the database the component is bound to (`TAI_DB_BINDING_<COMPONENT>`, the
+  `default` database unless set).
+- **The file is the chain's baseline, version 1, and it now does something else**: do what the
+  release notes say. For the `states` chain that is
+  [recreating the states schema](#recreate-the-states-schema), and for the `skeleton` chain starting on
+  a new server, one of the [steps a release can ask for](#steps-a-release-can-ask-for).
+
+An edited `.py` migration is not refused. A server that has not run it runs the new text, and one that
+ran it keeps what the old text did.
+
+### A migration that fails
+
+`tai db migrate` stops at the first migration that fails and prints an error that names its component
+and its file, with the cause. The failed one is not recorded and the ones before it stay applied, so
+the next run starts again from the failed one.
+
+Where it fails at every try, the cause is in this server's data: put right what the error names and run
+the migrations again, or wait for a release that mends the migration. Until then,
+[go back to the old version](#go-back-to-the-old-version).
 
 ## Runtime-installed plugins
 
@@ -491,7 +674,8 @@ of date to the boot check, and `tai marketplace rebuild` puts it right.
 
 ### Update the plugins
 
-Update them as a step of their own, after the image upgrade:
+Update them as a step of their own, after the image upgrade. An update runs the plugin's own
+migrations on the running server, so [back up the server](#back-up-the-server) first and start it again:
 
 ```bash
 tai marketplace upgrade --all
@@ -575,14 +759,15 @@ cannot load — **aborts boot loudly**: the process exits naming the module, its
 kind, and the reason, rather than coming up missing a plugin the manifest asked
 for. Fix or update the plugin, point the manifest at a working one, or remove it
 — from the manifest, or with `tai marketplace uninstall <ref> --offline` — then boot
-again. A plugin that cannot load during a live config reload aborts that reload
-instead: the previous generation keeps serving and the reload call returns the
-failure (a non-2xx naming the module, which `tai config reload` prints before
-exiting non-zero). Keep the plugins directory on persistent storage so the
+again. On a running server, a config change that names a plugin that cannot load is
+refused with a `400` naming the module: nothing is stored, and the server keeps
+serving. When the store was changed by hand, `tai config reload` fails instead: it
+prints the failure, naming the module, and exits non-zero, and the previous
+generation keeps serving. Keep the plugins directory on persistent storage so the
 installed set survives the container recreation an upgrade performs.
 </Warning>
 
 ## See also
 
 - [Verify artifacts](/self-hosted/verify) — confirm the new tag before you run it.
-- [Back up and restore](/operate/backup-and-restore) — capture state before an upgrade.
+- [Back up and restore](/operate/backup-and-restore) — export stored state, and back up a server that runs without the bundle.

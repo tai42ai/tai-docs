@@ -28,6 +28,7 @@ DOCS_ROOT = SCRIPT_DIR.parent
 GUIDE = DOCS_ROOT / "guides" / "standard-toolbox.mdx"
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from marked_block import replace_marked_block  # noqa: E402
 from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
 from registry import load_registry  # noqa: E402
 
@@ -36,8 +37,7 @@ TOOLBOX_PACKAGE = "tai42-toolbox"
 # Only these kinds appear in the table (tools and their clip-on extensions).
 TOOLBOX_KINDS = ("tool", "extension")
 
-START_MARKER = "{/* GENERATED:toolbox-table START */}"
-END_MARKER = "{/* GENERATED:toolbox-table END */}"
+BLOCK = "toolbox-table"
 
 # Human labels for the kind column, in stable section order.
 KIND_LABELS = {"tool": "Tool", "extension": "Extension"}
@@ -90,30 +90,6 @@ def render_table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def inject(guide_text: str, table: str) -> str:
-    """Replace the marked block in the guide with the freshly rendered table."""
-    if START_MARKER not in guide_text or END_MARKER not in guide_text:
-        print(
-            f"gen_toolbox_table: {GUIDE.name} is missing the '{START_MARKER}' ... '{END_MARKER}' markers",
-            file=sys.stderr,
-        )
-        raise SystemExit(1)
-
-    start = guide_text.index(START_MARKER)
-    # Search unbounded (not from `start`) so a reversed order -- END before START
-    # -- is caught by the guard below with a clean diagnostic, rather than
-    # .index(END_MARKER, start) raising a bare "substring not found" ValueError.
-    end = guide_text.index(END_MARKER)
-    if end < start:
-        print("gen_toolbox_table: toolbox-table END marker precedes START", file=sys.stderr)
-        raise SystemExit(1)
-
-    before = guide_text[:start]
-    after = guide_text[end + len(END_MARKER) :]
-    block = f"{START_MARKER}\n\n{table}\n\n{END_MARKER}"
-    return before + block + after
-
-
 def main() -> int:
     """Refresh the toolbox table in its guide page; return 0 on success, 1 on failure."""
     if not GUIDE.is_file():
@@ -125,7 +101,7 @@ def main() -> int:
     table = render_table(rows)
 
     guide_text = GUIDE.read_text(encoding="utf-8")
-    updated = inject(guide_text, table)  # raises SystemExit if markers absent
+    updated = replace_marked_block(guide_text, BLOCK, table)  # raises SystemExit if markers absent
     GUIDE.write_text(updated, encoding="utf-8")
 
     print(f"gen_toolbox_table: wrote {len(rows)} toolbox rows into {GUIDE.relative_to(DOCS_ROOT)}")

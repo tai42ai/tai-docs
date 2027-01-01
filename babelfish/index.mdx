@@ -27,8 +27,9 @@ Babelfish Flows ships as one installable plugin carrying two halves:
   it is being driven does not cut that drive short: the abort is **requested** of it
   (`flow_abort` reports `found: true` with `mode: "requested"`) and the drive honours it.
   An abort taken for a run live in another worker is left for that worker. Both requests
-  outlive the platform's redelivery horizon: where the worker is dead, the run ends aborted
-  when its answer is delivered again. An abort reported
+  outlive the platform's redelivery horizon: where the worker is dead, the run is driven
+  when its answer is delivered again where its drive had not begun, and honours the abort;
+  where it had, the run ends failed, the abort request lapsing with it. An abort reported
   `found: false` lapses within 60 seconds and never aborts a later resume.
 - **A flow editor in the Studio.** A front-end bundle the runtime serves to the
   [Studio](/studio) through its integrity-pinned import map, contributing a
@@ -271,7 +272,10 @@ tool call becomes a pause the run resumes from — when its own tool can pause (
 an async ask, any [tool that can pause](/guides/build-a-tool#tools-that-can-pause)), when
 its On Error handler tool can pause, or, inside a loop body, when any tool of the body (its
 On Error handlers and nested bodies included) can pause or the body holds a holder. A
-stepped run (`flow_step`) pauses at every tool call, since its caller runs the tools.
+stepped run (`flow_step`) pauses at every tool call, since its caller runs the tools. Each call
+it hands the caller carries its [`retry`](#trying-a-failed-tool-again). `POST /api/run-tool`
+and `POST /api/tool-runs` take it as their own `retry` and make the second try; a caller that runs
+the tool outside the platform makes that try itself.
 
 `config.max_iterations` (default 100) is the ceiling on the loop rounds a flow may run:
 the items or rounds an iterate may plan, a `while` loop's default cap, and the bound a
@@ -341,7 +345,8 @@ A loop is an iterate node: a cycle of edges, conditional branch paths or holder 
 (`on_ask`) is refused at validation.
 
 A cooperative `flow_abort` stops the run before or after a node's tool call, or between
-graph invocations; a running tool call finishes first (`hard=True` cancels it). The abort
+graph invocations; a running tool call finishes first (`hard=True` cancels it), and one that fails
+then is not [tried again](#trying-a-failed-tool-again). The abort
 reaches every worker by event, and a worker that misses the event still sees the request
 within 20 seconds.
 
@@ -995,6 +1000,37 @@ purpose, so it returns the `aborted` status with the missing results listed in
 are the flow's own logic: the flow-level On Error sees it, and it is not retried as an
 infrastructure fault.
 
+## Trying a failed tool again
+
+A node that calls a tool carries a `retry`, **Try again if the tool fails** on its card. It says
+whether a failed call is made once more, at once. A failure left after that goes on to the node's
+[On Error](#handling-a-nodes-error). The four choices, each holding the ones above it:
+
+- **Never** (`never`).
+- **Only if the tool was never reached** (`never_reached`), the default.
+- **Also when it is not known whether the tool ran** (`not_known`). The tool could act twice.
+- **Also after the tool returned a failure** (`returned_failure`). The tool could act twice.
+
+What each one covers for each kind of tool is in [Retrying a tool
+call](/concepts/tools-and-extensions#retrying-a-tool-call). For a tool that is itself a flow:
+
+- a flow that could not be started was never reached, but one whose input does not match its input
+  schema counts as ran;
+- a flow cut by a failure of the platform's own connections is not known;
+- a flow that ended in error ran, so `returned_failure` runs the whole flow again from its first
+  step. A flow that waited for a person's answer is not run again, whatever the choice.
+
+A step that calls a flow which asks is done once the question is put: its choice does nothing after
+that. The steps still to come keep their own.
+
+Choices inside each other multiply. A hook set to `returned_failure`, over a flow whose step is set
+to it too, can run that step's tool four times.
+
+The tool of an On Error, the body step of a **Map** and a call made
+[after the reply](#run-after-the-reply) each have a `retry` of their own. On a **Model card** the
+choice is **Try again if a tool the model calls fails**: it is the `retry` of the call's arguments,
+and covers the tools the model calls, not the model call itself.
+
 ## Handling a node's error
 
 A node — a **runnable**, a **Model card**, a conditional's **branch**, or the flow itself
@@ -1020,7 +1056,7 @@ beside the node keys; an error key shadows a node of the same name:
 | `.upstream_outputs.<node>` | The node's stored output history, newest last — `.upstream_outputs.<node>[-1]` is its latest output. |
 | `.upstream_outputs.error` | The exception payload as raised — a dict is carried verbatim so jq can navigate it (`.upstream_outputs.error.code == 404`), anything else is its string form. In a flow-level On Error it can be the text of an engine wrapper around a failed step's or condition's error instead of the raised dict. For a loop's failure see [When a loop's failure reaches the flow's On Error](#when-a-loops-failure-reaches-the-flows-on-error). |
 | `.upstream_outputs.error_type` | The exception class name, for gating on a specific type. In a flow-level On Error it can be the class of that engine wrapper, such as `FlowNodeFailureError`, instead of the error's own class; route on `.upstream_outputs.error_kind` there. |
-| `.upstream_outputs.error_kind` | The platform's stable error label. It survives class renames, so it is the durable key to route on. |
+| `.upstream_outputs.error_kind` | The platform's stable error label. It survives class renames, so it is the durable key to route on. A platform tool that got no answer from the service it called reads `timed_out` or `unavailable`. |
 | `.upstream_outputs.additional` | Where the failure happened, and its source. `.failed_node` is the id of the node that failed; for an **iterate** or **map** whose failure reaches the flow's On Error the id is under `.failed_iterate_node` instead, alongside the per-iteration detail described in [When a loop's failure reaches the flow's On Error](#when-a-loops-failure-reaches-the-flows-on-error). When a **route**'s or **branch**'s On Error is the one that runs, `.failed_branch` and `.failed_conditional` also name the branch and the conditional it belongs to; a failing branch step carries those two without `.failed_node`. `.error_source` is `"app"`: a failure of source `"infrastructure"` runs no On Error (see [Who handles a failure](#who-handles-a-failure)). |
 | `.upstream_inputs` | The `.upstream_inputs` the failing node or branch step reads; `null` when the flow-level On Error runs on the run's terminal failure. |
 | `.branch_payload` | What a branch handed the failing node or, for a branch step's failure, its conditional — the same the node's own expressions read; `null` when no branch did, on an item of a **Map** card (read what a branch handed the map in its list expression), and when the flow-level On Error runs for a failure no node carries. |
@@ -1092,9 +1128,10 @@ run — uses that sealed default, even after the setting changes. A run that nev
 such as one its start refused, runs no flow-level On Error, neither its own nor the
 default.
 
-A stored id in the default's `condition`, `expr` or `reply_expr` that is not stored, or a
-`tool` that is not registered, fails only when a failure reaches it, not when the setting is
-written or a run starts; the rest of the default runs. While it names them, a stored
+Saving the setting is refused where its `condition`, `expr` or `reply_expr` names a stored
+template that does not exist, or its `tool` is not registered. A default set in the server's own
+environment is not checked: such a name fails only when a failure reaches it, not when a run
+starts, and the rest of the default runs. While it names them, a stored
 template its `condition`, `expr` or `reply_expr` names cannot be deleted, and the tool it
 names cannot be renamed or deleted: the refusal (`409`) names it, for example
 `setting 'FLOW_DEFAULT_ON_ERROR' names 'jq/notify' at default_on_error.expr`. A stored
@@ -1207,9 +1244,11 @@ failure when it is refused, and reaches the node's On Error. Even when the node 
 fails at its next write or at its end. A called flow that shares its caller's save and writes
 nothing more ends as it would, and the caller's run fails.
 
-**Whether it is retried — the error kind.** A tool that opts into the platform's retries is
-retried on the error kinds the platform treats as retryable. A transport error carries a
-kind too, so `.upstream_outputs.error_kind` names it rather than `unknown`.
+**Whether the tool is tried again — the node's `retry`.** The
+[choice](#trying-a-failed-tool-again) goes by whether the tool was reached and whether it ran, not
+by who handles the failure. An On Error runs only on the failure left after the second try. A
+transport error carries a kind too, and so does a platform tool's call that its service did not
+answer, so `.upstream_outputs.error_kind` names it rather than `unknown`.
 
 ### When a loop's failure reaches the flow's On Error
 
@@ -1331,13 +1370,15 @@ The node has no output and no place in the rest of the flow, so the engine refus
   flow restored in that state, at the run's start.
 
 A failed call — one whose tool raises, its own `CancelledError` included, or answers an error
-result — is not reported to the flow: the run has already answered. A transient failure
-is retried; any other failure marks the save failed, loudly. The records the run wrote stay in
+result — is not reported to the flow: the run has already answered. The call is made once more only
+where the node's [`retry`](#trying-a-failed-tool-again) admits the failure; after that the save is
+marked failed, loudly. The records the run wrote stay in
 place, and reads and writes of them go on. Until an operator retries or discards the save, no new
 run starts on its subjects and the after-reply calls of newer saves on them wait (see
-[held subjects](/concepts/states#held-subjects)). Delivery is at least once: a call
-interrupted before its end was recorded runs again only when its tool declares
-`tai42/crash_resume` and an attempt remains, and otherwise the save fails. A call that parks for
+[held subjects](/concepts/states#held-subjects)). An operator's retry starts the call again. A
+transient failure met before the tool started is tried again by the platform. A call
+interrupted before its end was recorded is not started again, since its tool may have acted
+already, and the save fails. A call that parks for
 an answer fails the save, since nothing waits for it after the reply. The node needs the
 [state store](#enable-the-state-store).
 
@@ -2297,7 +2338,14 @@ same bound counted from then.
 next step runs. `exit` writes only when the graph stops — at a pause (a tool that declares it
 pauses, a holder hand-over) or at the run's end. A plain tool call is no pause: under `exit`
 every step and every tool call since the last pause is persisted only at the next pause or the
-end, so a crash in between makes those calls again on recovery.
+end, so a crash in between loses them: a run whose drive had begun is not driven again and
+ends failed at the next delivery of its answer.
+
+A failure before the run goes on is told by where it happens: a run whose stored graph is refused
+(the flow or template it was started from gone, its checkpoint gone or unreadable) ends failed at
+once; one whose compile or leg fails otherwise keeps the answer, which is delivered again; one
+whose preparation fails after that ends failed with the cause. A worker that has lost its hold on
+the run by then ends nothing, and the answer is delivered again.
 
 ## A Model card's memory across loops
 

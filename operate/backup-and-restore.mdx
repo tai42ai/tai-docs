@@ -38,6 +38,11 @@ tai backup import backup.json --section access_control
 Importing a section applies its payload over the live state. Export the current state first so you have a document to roll back to, and import only the sections you mean to restore.
 </Warning>
 
+Import a document on the version that wrote it, unless a release's notes ask you to
+[start on a new server](/self-hosted/upgrades#steps-a-release-can-ask-for). No migration runs on what an import
+brings in: a later version takes the old names and forms as they stand, without a word. Only a section whose format
+carries a version number, such as `states` or `accounts`, refuses a format the server does not read.
+
 ### Skip or overwrite
 
 An import runs under one **mode**, applied per record: `skip` (the default) or `overwrite`. The mode is decided against each record's **natural key** — the field that identifies it within its section:
@@ -47,9 +52,9 @@ An import runs under one **mode**, applied per record: `skip` (the default) or `
 
 The natural key is per section: a hook by its `name`, for example, or a stored object by its path. New records are created under both modes; the mode only decides what happens when a key collides with a live one.
 
-A section that a plugin registers runs under the same mode. Its importer applies it, unless the section [ignores mode](#the-sections-that-ignore-mode): the importer reads the mode of the import in progress with `current_import_mode()` from `tai42_kit.backup.import_mode`, as the platform's own sections do. The web channel's `channel_web_words` section, for example, is keyed by web route: `skip` leaves the words a route already has, and `overwrite` replaces them.
+A section that a plugin registers runs under the same mode. Its importer applies it, unless the section [ignores mode](#the-sections-that-ignore-mode): the importer reads the mode of the import in progress with `current_import_mode()` from `tai42_kit.backup.import_mode`, as the platform's own sections do. The web channel's `channel_web_settings` section, for example, is keyed by web route: `skip` leaves the settings a route already has, and `overwrite` replaces them.
 
-Mode is a property of the HTTP import door, not the CLI: `POST /api/backup/import` takes a `"mode"` field in its body (an unrecognized value is a `400`). The Studio's **Backup** tab asks at each import, **Keep what is here** (`skip`, chosen at first) or **Overwrite it with the backup** (`overwrite`), and sends the one you choose. The `tai backup import` command sends no mode, so **the CLI always restores in the default `skip`** — the non-destructive choice. To overwrite, choose it in the Studio or call the door with `"mode": "overwrite"`.
+Mode is a property of the HTTP import door, not the CLI: `POST /api/backup/import` takes a `"mode"` field in its body (an unrecognized value is a `400`). The Studio's **Backup** tab asks at each import, **Keep what is here** (`skip`, chosen at first) or **Overwrite it with the backup** (`overwrite`), and sends the one you choose. The `tai backup import` command sends no mode, so **the CLI always restores a document in the default `skip`** — the non-destructive choice. To overwrite, choose it in the Studio or call the door with `"mode": "overwrite"`.
 
 ### The sections that ignore mode
 
@@ -74,6 +79,22 @@ Restoring one archive twice therefore changes nothing the second time. A restore
 
 Of an agent or a preset, live or deleted, a version whose body the server's model does not read is left out and named in `errors` with its reason, and the rest of the document restores. Where that version is the active one, the whole document is refused.
 
+### Media conversions
+
+The `media_formats` section carries the [media conversions](/concepts/media-conversions): the list for everyone, and every person's own list with its owner. A conversion is matched by its list, its pair of formats and its tool, and a pair's default is decided beside it:
+
+| | `skip` | `overwrite` |
+|---|---|---|
+| A conversion that stands | stays as it is | is written from the backup |
+| A conversion the server lacks | is added | is added |
+| A conversion the backup lacks | stays | stays |
+| A pair with a default in that list | keeps it | takes the backup's |
+| A pair with no default in that list | takes the backup's | takes the backup's |
+
+A new server starts with conversions and defaults of its own in the list for everyone, so under `skip` those defaults stay. To bring back a default you chose for one of these pairs, import the section with `overwrite`.
+
+The lines set on a place are not in this section. They are part of the place's record: a route's travel in `conversations`, an agent template's and a preset's in `versioned_documents`.
+
 ### Access-control routes are canonical
 
 The route table holds every url in its canonical form (each segment decoded once, slashes collapsed, `.` and `..` segments resolved except a `.` that ends the path, which is kept, no trailing slash), and an `access_control` import matches an archive url against the live table by that form. Two archive urls that reduce to one canonical route (`/api/x` and `/api//x/`) would overwrite each other, so the whole section is **refused before its first write**, the collision named in the section's `errors`; an archive url with no canonical form is refused the same way. Correct the archive and import again.
@@ -91,6 +112,40 @@ member's role lives in their access-control policy, restored by the
 `access_control` section. An archive of another format version than the server's is refused before anything is
 written, and the section's report names the version: recreate the archive from a
 deployment on the current baseline, then import it.
+
+### The publication files archive
+
+The files of [publications](/concepts/publications) are not in the backup document. They travel in
+an archive of their own, a tar with one entry for each stored object of the published versions:
+
+```bash
+tai backup export-files publication-files.tar
+tai backup import-files publication-files.tar --mode overwrite
+```
+
+The routes are `GET /api/backup/publication-files` and
+`POST /api/backup/publication-files?mode=skip|overwrite`. Both read and write one object at a time,
+so the size of the archive does not matter to the server's memory. Without a storage provider both
+answer `501`.
+
+- **Order.** Export the document first, then the archive: every version the document holds then has
+  its files in the archive, but for what was deleted between the two. Import in the same order. Files
+  whose publication the server does not hold are written all the same, and nothing reads them until a
+  version names them.
+- **Mode.** `skip`, the default, leaves a file the server already holds; `overwrite` writes it again.
+- **Bound.** An import takes an archive of at most `TAI_BACKUP_MAX_ARCHIVE_BYTES`, 68719476736 bytes
+  (64 GiB) by default. A larger one is refused with a `413` that names the setting.
+- **Report.** The import answers how many entries it `written` and `skipped`, and names each one it
+  `refused`: an entry that is not under `publications/`, one that is larger than
+  `TAI_PUBLICATIONS_MAX_VERSION_BYTES`, or one the store does not take. The rest is written, and the
+  command exits `1`. A body that is not a whole tar archive is refused with a `400`, and the entries
+  before the fault stay written.
+
+**An app's own data is in neither.** What an app saved in its sandbox, outside the files of its
+version, is carried by the [backup of the whole server](/self-hosted/upgrades#back-up-the-server)
+alone, with the sandboxes' disks. Where the restore adds the publication anew, the app starts with
+its files and without what it saved. Where the publication already stands on the server, a restore
+under either mode leaves the app its sandbox and its data.
 
 ### API keys and the identity store
 
@@ -115,13 +170,13 @@ A section that fails part-way does not end the import: its report carries the fa
 
 A trigger link that expired or was revoked since the backup is not restored, and that is no rejection: the `webhooks` report names it under `details.not_restored_links` with the reason, `expired` or `revoked`, and counts it neither in `skipped` nor in `errors`.
 
-Restoring the `manifest` or `env` section applies **live and fleet-wide**: the import runs the same [mutation pipeline](/concepts/live-operations#the-mutation-pipeline) a config change does — validate, persist, reload the calling process, then broadcast on the [worker bus](/concepts/worker-bus). The import report carries the per-origin fleet report of that reload, so a worker a restore did not reach is named rather than hidden.
+Restoring the `manifest` or `env` section applies **live and fleet-wide**: the import runs the same [mutation pipeline](/concepts/live-operations#the-mutation-pipeline) a config change does — validate, build, persist, then broadcast on the [worker bus](/concepts/worker-bus). A `manifest` or `env` section the server cannot start with is refused and stores nothing: its `errors` give the reason, or an `error_id` for the server log, and the other sections still restore. Fix the cause, then import that section again. The import report carries the per-origin fleet report of that reload, so a worker a restore did not reach is named rather than hidden.
 
 The `connectors` section carries every custom connector with its owner and sharing, and, for the MCP servers of every connector, an installed one's among them, the tool pick and extensions set on each and the tools it last listed. It holds no credential: client credentials travel in `connector_oauth_clients` and connections in `connector_connections`, which restore after it. The mode decides each row by itself: a connector by its id, a server's settings by the server, a list of tools by the server's title. A connector that is refused, because its name is taken for example, is named in `errors`, and the settings and tools of its servers are left out with it. Settings that would store a secret's value in plain text are refused too. Once the rows are written, every worker mounts the servers of each restored connector; a connector whose servers could not be mounted is named in `errors` and stays restored.
 
 A restore that writes the `connector_connections` section also moves each restored connection's token cache entry to the restored version once the database write commits, so no worker keeps serving the pre-restore token. A connection restored with an already-lapsed session leaves no cached token behind. If that cache write fails — the connector-store Redis is unreachable — the section reports the error beside zero counts and the import answers `ok: false`, although the restored rows are already committed; once Redis is back, re-import the section with `"mode": "overwrite"` to rewrite the cache.
 
-The `storage` section carries one entry per stored file: each file a principal added through the storage or template doors, with its object's bytes and its [ownership record](/concepts/ownership). It carries no other object of the content store. The platform's own objects are no stored files: the files under the `jq-library/` place travel in the `jq_library` section, and a restore refuses a `storage` entry under that place, naming its path in `errors`; [inbound media](/operate/storage#inbound-media) is in no section. A stored file whose bytes are UTF-8 text travels as `content_text`, any other as `content_base64`, and every entry carries the `content_type` the store reports and the file's `ownership`. A stored file whose record stands with no object in the store is left out of the export, and the server's log names it. A restore writes each entry back byte for byte; a storage provider that records content types keeps the entry's `content_type`, and one that infers the type from the path infers it again on the restored object. A storage provider that holds text only cannot keep a binary object, so it rejects such an entry, naming its path in the section's `errors`; the rest of the section still restores. A restore writes each entry's record with its object, and refuses the same way an entry whose key holds an object that is no stored file. An archive whose store section is named `templates` restores nothing from it: selecting `templates` reports `unknown section: 'templates'`.
+The `storage` section carries one entry per stored file: each file a principal added through the storage or template doors, with its object's bytes and its [ownership record](/concepts/ownership). It carries no other object of the content store. The platform's own objects are no stored files: the files under the `jq-library/` place travel in the `jq_library` section and those under `publications/` in [the publication files archive](#the-publication-files-archive), and a restore refuses a `storage` entry under either place, naming its path in `errors`; [inbound media](/operate/storage#inbound-media) is in no section. A stored file whose bytes are UTF-8 text travels as `content_text`, any other as `content_base64`, and every entry carries the `content_type` the store reports and the file's `ownership`. A stored file whose record stands with no object in the store is left out of the export, and the server's log names it. A restore writes each entry back byte for byte; a storage provider that records content types keeps the entry's `content_type`, and one that infers the type from the path infers it again on the restored object. A storage provider that holds text only cannot keep a binary object, so it rejects such an entry, naming its path in the section's `errors`; the rest of the section still restores. A restore writes each entry's record with its object, and refuses the same way an entry whose key holds an object that is no stored file. An archive whose store section is named `templates` restores nothing from it: selecting `templates` reports `unknown section: 'templates'`.
 
 A restore that writes the `storage` section clears the compiled-template cache **fleet-wide** over the same bus and cycles the prefork pool once, so no worker — and no forked pool child — keeps serving a template compiled from the pre-restore content.
 
@@ -130,6 +185,10 @@ The `jq_library` section carries the [jq library](/concepts/jq-library) as one u
 The `states` section carries the state templates, the rendered text of each template's `template_jq` programs (`template_programs`), the state declarations, their template attachments, subject aliases and records. A template's jq file travels in `jq_library`, which restores first, and the archived program texts are compiled against the library that section leaves. A restore renders no stored text: a template's `declarations.check` or `reconcile` body that reads one is compiled when it runs. An archived template without a text for each of its programs is refused, named in `errors`, and so is each state the import would write with that template attached; the rest of the section still restores. Every kind follows the import mode: under `skip` a declaration, attachment, alias or record the server already holds is left untouched and counted `skipped_existing` in the section's `details`; under `overwrite` it is replaced. One stored row still moves under `skip`: when the restore merges the subject a stored alias points at, the alias is moved on to the subject that survives. An archive of any other format version than the server's is refused before anything is written, and the section's report names the version: recreate the archive from a server on the current baseline, then import it.
 
 In the `states` section, a record refused for its person, its subject or its document refuses all records of its state, and an alias that names a person being erased refuses all aliases of its state; each is counted in the report. A row without its state, or one a merge stands against, is refused alone. A record of a person who is gone has to leave the archive before the other records of that state restore.
+
+The `person_limits` section carries each person's override of the [per-person settings](/reference/cli/limits), keyed by the person: a member's id, or the id of a human principal that no accounts provider claims. A field the person has no override of is absent. `skip` leaves the override a person already has; `overwrite` replaces it. The defaults for everyone are settings, and travel in `env` where they are stored there. A member's override restores before the member does, because the accounts provider's section comes later, and it applies once the member exists. No count of what a person uses travels: each limit is measured against what the person holds on the server you restore to.
+
+The `publication_settings` section carries what each [publication](/concepts/publications)'s owner set — its tools, sandbox profile, target and custom domain — and which version of an app is under test, keyed by the publication's name. The publications and their versions are in `versioned_documents`. `skip` leaves the settings a publication already has; `overwrite` replaces them. An entry is refused, and named in `errors`, when the server holds no publication of its name, when no version of the publication is the one it names as under test, or when another publication holds its custom domain. A publication restored without its entry is no error: it stands with the default settings until the section is imported or its owner saves them.
 
 ### Restore order
 
@@ -140,6 +199,14 @@ that decides its records against state another section restores replays after it
 you restore in more than one import, keep that order yourself: each record is checked against
 what the server holds then, so one that names a stored file or a state not yet restored is
 refused.
+
+`env` restores first, then `manifest`, then `storage`: the manifest's `!ENV` markers find the
+values of the backup's env, and the files are written into the storage provider the backup's
+manifest names. `versioned_documents` restores before `webhooks`, `conversations`,
+`conversation_target_config` and `schedules`, so a hook or a schedule that runs an agent, and a
+route to a preset, find it. `publication_settings` restores right after `versioned_documents`, which
+holds the publications. [The publication files archive](#the-publication-files-archive) is imported
+after the document.
 
 Inside `access_control`, the route mappings restore first, then the principals, then the API
 keys, so one import restores a principal or a key whose scopes come in the same archive. A
@@ -154,6 +221,29 @@ disabled.
 
 A deployment has one owner. Where the server already has one of its own, the archive's owner
 restores as an ordinary principal that the standing owner added, with its policy and its keys.
+
+### When one import is not enough
+
+A refused `env` or `manifest` section stores nothing, and the sections after it restore on the
+config the server had. Three backups need a second import:
+
+- **A setting in `env` names a stored file or a tool the server does not hold yet**, as
+  `SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT` can. `env` is refused with
+  `stored id '<id>' at <field> is not a stored template`, or with a line naming the setting and
+  the tool. Import `env` again once `storage` and `manifest` have restored. Where `manifest` is
+  refused too, because it needs a value of that `env`, set that value on the server first, with
+  [`tai config env set`](/reference/cli/config), then import `manifest`, and `env` after it.
+- **`ACCESS_CONTROL_AUTH_PROVIDERS` in `env` names an identity provider the server has not
+  loaded**, with access control on. `env` is refused, naming the provider. Import `env` again
+  once the backup's `manifest`, which loads the provider, has restored.
+- **The manifest holds in plain text the value of a variable that `TAI_ENV_SECRET_KEYS` in the
+  backup's `env` marks secret.** `manifest` is refused with
+  `<place> would store in plain text the value of <variable>`. In the backup file, write the
+  variable there as an `!ENV` marker, then import `manifest` again.
+
+After any of the three, import every other section of the backup again, in
+[`overwrite`](#skip-or-overwrite): what the first import wrote may stand in the stores of the old
+config.
 
 ### Restoring stored definitions
 
@@ -194,9 +284,8 @@ restored presets stay, and the others are still announced.
 Some checks stay at the HTTP door and do not run on a restore, because their verdict
 depends on what the running server has registered rather than on the backup itself:
 
-- **Target existence.** A restored conversation config or route may name a target the backup
-  restores later (a preset in `versioned_documents`) or a plugin registers later. The door
-  still refuses a target that does not exist.
+- **Target existence.** A restored conversation config or route may name a target a plugin
+  registers later. The door still refuses a target that does not exist.
 - **A preset's live-registry rules** — its base tool, agent, extension, and write-validator
   checks. A restored preset whose base cannot bind is stored as a row; when the server next
   loads its presets (a reload or a restart) it is quarantined and listed as `conflicted`, with
@@ -221,30 +310,39 @@ table is the source of truth for where each component's schema stands; read it
 with `tai db status`.
 
 Migration chains roll **forward only** — there are no down-migrations, so a
-migration is never "un-applied". Recovering from a migration that went wrong is a
-restore-then-re-migrate, not a rollback:
+migration is never "un-applied". A migration that fails is rolled back in its own
+database and leaves no row, but the ones applied before it stay recorded. The old
+version does not have those, so it refuses to start on that database as "ahead of the
+code".
 
-<Steps>
-  <Step title="Restore the datastore snapshot">
-    Restore Postgres to a snapshot taken before the bad migration (a managed
-    provider's point-in-time restore, or a `pg_dump` you captured). This brings
-    the schema, the data, and `tai_schema_history` back to that point together —
-    which is why the [upgrade flow](/self-hosted/upgrades) tells you to snapshot
-    before a schema-carrying upgrade.
-  </Step>
-  <Step title="Re-migrate forward">
-    Point the image you mean to run at the restored database and run
-    `tai db migrate`. The runner reads `tai_schema_history`, sees which files the
-    snapshot already carries, and applies only what is still pending — bringing the
-    chain forward to the running image. Preview it first with `tai db migrate --plan`.
-  </Step>
-</Steps>
+The way back is the whole backup you took before the update, put back on the release that
+made it, never the database alone: Redis, the stored files, the plugins and the
+configuration belong to the same moment. Nothing is then pending, and the old version
+serves as before. Try the update again from there.
 
-<Note>
-Because history and data restore as one snapshot, keep the datastore backup and
-the `tai backup export` document on the same cadence — a restored database and a
-stale platform-state document drift apart otherwise.
-</Note>
+- **The Compose bundle** — [Back up the server](/self-hosted/upgrades#back-up-the-server)
+  and [Go back to the old version](/self-hosted/upgrades#go-back-to-the-old-version) hold
+  the commands.
+- **Any other server** — follow the rule below.
+
+### A server run without the bundle
+
+To back up a server you run as `tai serve` and `tai backend` processes on a host, stop every
+`tai` process, then stop every store and copy it whole, all at one moment: each Postgres by
+its data directory, which holds every database of that server, and each Redis by its data
+directory, with the RDB file and the append-only directory in it. A managed store is
+snapshotted with the provider's tool. Copy with them every file and directory your settings
+point at on the host: the manifest file (`TAI_MANIFEST_PATH`, or the `--manifest-path` you
+start with), the config directory (`TAI_CONFIG_DIR_PATH`), the plugins (`TAI_PLUGINS_DIR`), the
+stored files (`STORAGE_LOCAL_ROOT_PATH`) and the host sandboxes' root (`SANDBOX_LOCAL_ROOT`).
+These are the usual ones, not a closed list: whatever else your own environment points at, such
+as a `sqlite` checkpoint file, is yours to copy too.
+
+To go back, stop every `tai` process and install the packages of the release that made the
+backup. Stop each Postgres and each Redis and replace its data directory with the copy, whole:
+a copy of the files restores only whole, and only onto the same Postgres version. Restore a
+managed store from its snapshot. Put the files and directories back as saved, then start the
+stores, and the `tai` processes after them.
 
 ## See also
 

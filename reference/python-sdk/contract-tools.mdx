@@ -23,33 +23,6 @@ DECLARABLE_RUN_KINDS: Final = frozenset({'model-call'})
 The values a tool may declare under `TOOL_META_RUN_KIND`.
 
 
-## DEFAULT_RETRYABLE_KINDS
-
-`tai42_contract.tools.retry.DEFAULT_RETRYABLE_KINDS`
-
-```python
-DEFAULT_RETRYABLE_KINDS: frozenset[ErrorKind] = frozenset({ErrorKind.TIMED_OUT, ErrorKind.UNAVAILABLE})
-```
-
-
-## MAX_ATTEMPTS_CEILING
-
-`tai42_contract.tools.retry.MAX_ATTEMPTS_CEILING`
-
-```python
-MAX_ATTEMPTS_CEILING = 10
-```
-
-
-## NEVER_RETRYABLE_KINDS
-
-`tai42_contract.tools.retry.NEVER_RETRYABLE_KINDS`
-
-```python
-NEVER_RETRYABLE_KINDS: frozenset[ErrorKind] = frozenset({ErrorKind.UNKNOWN, ErrorKind.CANCELLED, ErrorKind.COMPLETION_OWED})
-```
-
-
 ## TOOLS_REFEREE_KIND
 
 `tai42_contract.tools.TOOLS_REFEREE_KIND`
@@ -80,18 +53,6 @@ TOOL_META_BADGES: Final = 'tai42/badges'
 ```
 
 A list of the tool's own informational capability badges; the tool listing reports them.
-
-
-## TOOL_META_CRASH_RESUME
-
-`tai42_contract.tools.meta.TOOL_META_CRASH_RESUME`
-
-```python
-TOOL_META_CRASH_RESUME: Final = 'tai42/crash_resume'
-```
-
-Value `True`: a detached recorded run of this tool (a hook or trigger fire, a background submit) found
-lost after a worker crash is resumed instead of left lost.
 
 
 ## TOOL_META_HIDDEN
@@ -231,16 +192,24 @@ Return every assembled tool keyed by name.
 `tai42_contract.tools.AppTools.get_client_tools`
 
 ```python
-async get_client_tools(self, names: list[str] | None = None) -> list[ClientTool]
+async get_client_tools(
+    self,
+    names: list[str] | None = None,
+    *,
+    retry: RetryLevel = RetryLevel.NEVER_REACHED,
+) -> list[ClientTool]
 ```
 
 The tools named in `names` (all when `None`) as framework-neutral handles; an unknown name raises.
+
+Every call a handle makes is dispatched at `retry`.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `names` | `list[str] \| None` | `None` | — |
+| `retry` | `RetryLevel` | `RetryLevel.NEVER_REACHED` | — |
 
 
 #### run_tool
@@ -257,6 +226,7 @@ async run_tool(
     continues_chain: Sequence[str] | None = None,
     extras: Mapping[str, Any] | None = None,
     raise_failed_result: bool = False,
+    retry: RetryLevel = RetryLevel.NEVER_REACHED,
 ) -> Any
 ```
 
@@ -280,6 +250,9 @@ run; `None` binds an empty mapping.
 `FailedCallResultError` once the call has settled, for a caller
 no live receiver reads the value of; without it the result is returned as its MCP envelope.
 
+`retry` says after which failures the call is made once more, at once, inside the one
+dispatch; the second call's outcome is final. A dispatch inherits no other's choice.
+
 **Parameters**
 
 | Parameter | Type | Default | Description |
@@ -290,6 +263,7 @@ no live receiver reads the value of; without it the result is returned as its MC
 | `continues_chain` | `Sequence[str] \| None` | `None` | — |
 | `extras` | `Mapping[str, Any] \| None` | `None` | — |
 | `raise_failed_result` | `bool` | `False` | — |
+| `retry` | `RetryLevel` | `RetryLevel.NEVER_REACHED` | — |
 
 
 #### checked_return
@@ -896,6 +870,25 @@ ExtensionToolRefsExtractor = Callable[[str, dict[str, Any]], Iterable[ComposedTo
 ```
 
 
+## FailureState
+
+`tai42_contract.tools.retry.FailureState`
+
+```python
+class FailureState(StrEnum)
+```
+
+What is known of a failed attempt: whether the tool ran.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `NEVER_REACHED` | — |
+| `NOT_KNOWN` | — |
+| `RAN` | — |
+
+
 ## NestedDoorFrameError
 
 `tai42_contract.tools.call_frame.NestedDoorFrameError`
@@ -912,6 +905,25 @@ ambient context — a non-empty call chain, or an already-bound run-delivery con
 means the task was spawned as a new root of execution WITHOUT a fresh context. Minting the
 run's delivery identity under an inherited one would key the new run's terminal to the caller's
 run instead of to the door's own completion, so the frame refuses to open.
+
+
+## PersonWait
+
+`tai42_contract.tools.person_wait.PersonWait`
+
+```python
+class PersonWait
+```
+
+One attempt's mark: whether it waited, the mark of the attempt it was made in, and what its setting calls.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `around` | `PersonWait \| None` |
+| `on_waited` | `Callable[[], Awaitable[None]] \| None` |
+| `waited` | `bool` |
 
 
 ## ReferenceHolder
@@ -944,6 +956,45 @@ the tag, `locator` only `count`, a `summary` that names no holder, and no `owned
 | `locator` | `dict[str, str \| int]` |
 | `summary` | `str` |
 | `owned_kind` | `str \| None` |
+
+
+## RetryLevel
+
+`tai42_contract.tools.retry.RetryLevel`
+
+```python
+class RetryLevel(StrEnum)
+```
+
+After which failures a tool call is made once more, each level admitting what the ones before it admit.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `NEVER` | — |
+| `NEVER_REACHED` | — |
+| `NOT_KNOWN` | — |
+| `RETURNED_FAILURE` | — |
+
+### Members
+
+#### admits
+
+`tai42_contract.tools.retry.RetryLevel.admits`
+
+```python
+admits(self, state: FailureState) -> bool
+```
+
+Whether a call at this level is made once more after an attempt that failed in `state`.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `FailureState` | — | — |
+
 
 
 ## RunDelivery
@@ -1157,70 +1208,15 @@ ToolRenameReferee = Callable[[frozenset[str]], Awaitable[dict[str, list[Referenc
 ```
 
 
-## ToolRetryBackoff
+## ToolRetry
 
-`tai42_contract.tools.retry.ToolRetryBackoff`
-
-```python
-class ToolRetryBackoff(BaseModel)
-```
-
-The exponential-backoff shape between attempts.
-
-Attempt `n` waits `min(cap_seconds, initial_seconds * multiplier**(n-1))` before attempt
-`n+1`. A server-provided `retry_after` on the failed attempt's error WIDENS the wait when
-it asks for longer, even past the cap, up to five minutes: the cap bounds the platform's
-growth, the five minutes one wait the server asked for.
-
-**Attributes**
-
-| Attribute | Type |
-|---|---|
-| `model_config` | — |
-| `initial_seconds` | `float` |
-| `multiplier` | `float` |
-| `cap_seconds` | `float` |
-
-
-## ToolRetryPolicy
-
-`tai42_contract.tools.retry.ToolRetryPolicy`
+`tai42_contract.tools.retry.ToolRetry`
 
 ```python
-class ToolRetryPolicy(BaseModel)
+ToolRetry = Annotated[RetryLevel, Field(description='Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice.')]
 ```
 
-A tool's declared retry policy, consumed by the host dispatch seam.
-
-`max_attempts` is the TOTAL attempt budget, first attempt included
-(`1` = no retry, just per-attempt monitoring). `idempotent` is the
-author's explicit claim that re-firing the body is safe — REQUIRED, and a
-retrying policy (`max_attempts > 1`) without it is rejected (the
-double-send guard).
-
-`retryable` is the classification door — an explicit allowlist, never a
-blanket:
-
-* `True` — retry the `DEFAULT_RETRYABLE_KINDS`;
-* a tuple of `ErrorKind` — retry exactly those kinds
-  (`NEVER_RETRYABLE_KINDS` are rejected at declaration);
-* `False` — no kind-based retry at all.
-
-In every mode, an error carrying its OWN boolean `retryable` verdict (the
-`ChannelDeliveryError` shape) wins in BOTH directions: `True` admits it
-even off-list, `False` vetoes it even on-list — the raiser knows its
-failure better than any kind bucket. An error with neither a verdict nor an
-allowlisted kind is never retried.
-
-**Attributes**
-
-| Attribute | Type |
-|---|---|
-| `model_config` | — |
-| `max_attempts` | `int` |
-| `backoff` | `ToolRetryBackoff` |
-| `retryable` | `bool \| tuple[ErrorKind, ...]` |
-| `idempotent` | `bool` |
+The one field every record that names a tool carries its choice in, defaulting to `RetryLevel.NEVER_REACHED`.
 
 
 ## ToolRunKind
@@ -1261,14 +1257,60 @@ class UndeclaredPauseError(RuntimeError)
 
 A tool that does not declare `TOOL_META_PAUSES` returned a park signal.
 
-Stamped `unknown`: no member of the taxonomy names a registration fault, and `unknown`
-is never retryable, so no retry policy re-fires the tool body whose park already happened.
+Stamped `unknown`: no member of the taxonomy names a registration fault.
 
 **Attributes**
 
 | Attribute | Type |
 |---|---|
 | `tool` | — |
+
+
+## caller_stop
+
+`tai42_contract.tools.retry.caller_stop`
+
+```python
+caller_stop(check: Callable[[], bool]) -> Generator[None]
+```
+
+Every tool call dispatched inside is not made again once `check` answers true.
+
+A stop set around this one stays in force beside it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `check` | `Callable[[], bool]` | — | — |
+
+
+## caller_stopped
+
+`tai42_contract.tools.retry.caller_stopped`
+
+```python
+caller_stopped() -> bool
+```
+
+Whether any caller this call is dispatched under was stopped.
+
+
+## carried_person_wait
+
+`tai42_contract.tools.person_wait.carried_person_wait`
+
+```python
+carried_person_wait(mark: PersonWait | None) -> Generator[None]
+```
+
+Stand under `mark`, the attempt that waits for this root: a wait inside the block marks it too.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `mark` | `PersonWait \| None` | — | — |
 
 
 ## collect_dispatch_usage
@@ -1317,6 +1359,17 @@ current_extras() -> Mapping[str, Any]
 The ambient dispatch extras, or an empty mapping when none is bound.
 
 
+## current_person_wait
+
+`tai42_contract.tools.person_wait.current_person_wait`
+
+```python
+current_person_wait() -> PersonWait | None
+```
+
+The mark of the attempt in flight here, for a root it waits for to stand under; `None` outside one.
+
+
 ## current_tool_invocation
 
 `tai42_contract.tools.invocation.current_tool_invocation`
@@ -1348,6 +1401,28 @@ Raises `UndeclarableRunKindError` for a declared value outside `DECLARABLE_RUN_K
 | `meta` | `dict[str, object] \| None` | — | — |
 
 
+## failure_state
+
+`tai42_contract.tools.retry.failure_state`
+
+```python
+failure_state() -> FailureState | None
+```
+
+The state noted of the attempt in flight, `None` where nobody wrote one.
+
+
+## failure_state_scope
+
+`tai42_contract.tools.retry.failure_state_scope`
+
+```python
+failure_state_scope() -> Generator[None]
+```
+
+One attempt: nothing is noted of it as it begins, and what is noted inside it ends with it.
+
+
 ## get_run_delivery
 
 `tai42_contract.tools.call_frame.get_run_delivery`
@@ -1368,6 +1443,96 @@ get_run_delivery_id() -> str | None
 ```
 
 The current run's delivery identity, or `None` outside a bound run.
+
+
+## note_failure_state
+
+`tai42_contract.tools.retry.note_failure_state`
+
+```python
+note_failure_state(state: FailureState) -> None
+```
+
+Write what the owner of the fact knows of the attempt in flight, whose failure it is about to give.
+
+`never_reached` is noted only by what stands before the tool on the attempt's path, or by a tool about itself
+before it acts: a note made inside a tool's body is the body's about itself, never the outer call's. A shared
+function a body may call never notes it, since it cannot know whether its caller has acted.
+
+It is read in the context it is written in: a task or a thread the attempt started writes only its own copy.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `FailureState` | — | — |
+
+
+## note_person_waited
+
+`tai42_contract.tools.person_wait.note_person_waited`
+
+```python
+async note_person_waited() -> None
+```
+
+Mark every attempt in flight around the caller as one that waited for a person's answer.
+
+It is awaited once the question was put to the person, before the wait for the answer: one refused before that
+waited for nobody. The failure of a mark's `on_waited` is raised, the mark set all the same.
+
+
+## note_retry_in_vain
+
+`tai42_contract.tools.retry.note_retry_in_vain`
+
+```python
+note_retry_in_vain() -> None
+```
+
+Write that a second attempt would gain nothing: what it needs was sought during this one and not obtained.
+
+The attempt's state stays what it is; the call is not made again at any level, and this attempt's failure is its
+outcome. It is read in the context it is written in, as the state is.
+
+
+## person_wait_scope
+
+`tai42_contract.tools.person_wait.person_wait_scope`
+
+```python
+person_wait_scope(on_waited: Callable[[], Awaitable[None]] | None = None) -> Generator[PersonWait]
+```
+
+One attempt: its mark, unset as it begins.
+
+`on_waited` is awaited once, as the mark is set, before the attempt waits; its failure is raised to the asker.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `on_waited` | `Callable[[], Awaitable[None]] \| None` | `None` | — |
+
+
+## raised_state
+
+`tai42_contract.tools.retry.raised_state`
+
+```python
+raised_state(exc: BaseException) -> FailureState
+```
+
+What is known of an attempt that raised `exc` where nobody noted a state.
+
+A transport failure, or an error whose own kind says that nobody answered, leaves it not known whether the tool
+ran; every other raise is a tool that ran. A kind only the error's cause has is not read.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `exc` | `BaseException` | — | — |
 
 
 ## report_dispatch_usage
@@ -1404,6 +1569,17 @@ Restore the in-flight tool to the value captured in `token`.
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `token` | `Token[ToolInvocation \| None]` | — | — |
+
+
+## retry_in_vain
+
+`tai42_contract.tools.retry.retry_in_vain`
+
+```python
+retry_in_vain() -> bool
+```
+
+Whether a second attempt was noted to gain nothing over the attempt in flight.
 
 
 ## run_delivery

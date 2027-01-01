@@ -58,7 +58,7 @@ the bound identity's authorization on the arguments (a preset called by its own 
 [authorized in its run](/concepts/live-operations#authorization-on-every-mcp-surface), on the
 arguments it makes); the acting principal's
 [connection](/concepts/connectors) of the connector the tool's item ships or uses, bound to
-the call; the retry policy; and the result. A call nested in another — a preset's, a
+the call; the [retry choice](#retrying-a-tool-call); and the result. A call nested in another — a preset's, a
 composed tool's stages — records one level up, on the outermost call's row.
 
 **The tool bridge** is how an engine inside a [session](/concepts/sessions) calls a
@@ -71,60 +71,80 @@ the platform per call and never held by the engine.
 
 ## Retrying a tool call
 
-A tool declares its own retry policy, and the host dispatch seam honours it. With
-no declaration a dispatch is one attempt, exactly — retry is opt-in per tool,
-never a platform-wide default.
+A record that names a tool says whether a failed call of it is made once more. The choice is its
+`retry` field, shown in the Studio as **Try again if the tool fails**. There is one more try. It
+starts at once, and its outcome is the call's.
 
-```python
-from tai42_contract.tools import ToolRetryBackoff, ToolRetryPolicy
+| `retry` | In the Studio | The call is made once more |
+|---|---|---|
+| `never` | Never | after no failure |
+| `never_reached` (the default) | Only if the tool was never reached | where the tool did not start |
+| `not_known` | Also when it is not known whether the tool ran | also where nobody can tell whether the tool ran |
+| `returned_failure` | Also after the tool returned a failure | also where the tool ran and failed |
 
+Each choice holds the ones above it.
 
-@tai42_app.tools.tool(
-    retry=ToolRetryPolicy(
-        max_attempts=3,
-        idempotent=True,
-        backoff=ToolRetryBackoff(initial_seconds=0.5, multiplier=2.0, cap_seconds=10.0),
-    )
-)
-def fetch_quote(symbol: str) -> dict:
-    """Read a quote from the upstream price feed."""
-    ...
-```
+<Warning>
+With `not_known` and `returned_failure` the tool could act twice: a payment made twice, a message
+sent twice.
+</Warning>
 
-`max_attempts` is the **total** attempt budget with the first attempt included, so
-`1` means no retry. `idempotent` is the author's explicit claim that re-firing the
-body is safe: it is required, and a retrying policy without it is rejected — the
-double-send guard. A key the policy or its backoff does not know is refused when the
-tool is registered.
+A tool that waited for a person's answer is not started again, whatever the choice and however the
+question ended: answered, cancelled, or not answered in time. The same holds where a tool it called
+asked, where it waited on a session's turn while a person completed a question at a link, and where
+it ran as a queued job. A tool that paused to ask is taken up at the default once the answer comes; a
+[model call that paused](/concepts/agents#a-pause) keeps its choice for the tools it calls afterwards.
 
-`retryable` is the classification door, an explicit allowlist rather than a
-blanket. `True` retries the default transient kinds, a tuple of `ErrorKind` retries
-exactly those kinds, and `False` turns kind-based retry off. In every mode an error
-that carries its own boolean `retryable` verdict wins in both directions — it
-admits a failure that is off the list and vetoes one that is on it, because the
-raiser knows its own failure better than any kind bucket. An error with neither a
-verdict nor an allowlisted kind is never retried.
+### What is known of a failed call
 
-Backoff is exponential: attempt *n* waits
-`min(cap_seconds, initial_seconds * multiplier ** (n - 1))` before the next one. A
-server that answers with its own `retry_after` **widens** that wait when it asks
-for longer, past the cap and up to five minutes: the cap bounds the platform's own
-growth, the five minutes any one wait a server asked for.
+- **Never reached.** The tool did not start.
+- **Not known.** The call went out and no answer came back.
+- **Ran.** The tool answered with a failure, raised an error of its own, or refused its arguments.
 
-<Note>
-A policy is declared on the **registered base tool name**. A
-[preset](/concepts/presets) runs the base tool's body with baked constants, so an
-undeclared preset inherits the first declared ancestor's policy — the idempotency
-claim travels with the body. An extension branch inherits nothing: its stack can
-compose or relocate execution the base never spoke for, so only an exact-name
-declaration arms it.
-</Note>
+A [connection](/concepts/connectors) the tool uses, or a preset chooses, that is missing or cannot be
+used is refused before the tool starts, so it counts as never reached. Where an expired sign-in cannot
+be renewed, the call is not made again, whatever the choice: a second try would have no sign-in to use.
+Arguments that are refused count as ran: the tool's own checks on them may have run, and a second try
+would meet the same refusal. What else each choice covers depends on the kind of tool:
 
-Every attempt is visible in [observability](/operate/observe) rather than collapsed
-into one result, and the whole dispatch stays a single runs-index row whatever the
-attempt count. See the
-[Python SDK reference](/reference/python-sdk/contract-tools) for `ToolRetryPolicy`,
-`ToolRetryBackoff`, and the retryable-kind constants.
+| Kind of tool | `never_reached` covers | `not_known` adds | `returned_failure` adds |
+|---|---|---|---|
+| A tool of a connector or of a mounted MCP server | a connection that was refused or already gone, a session that could not be opened, a server still starting, a session the server no longer holds, an expired sign-in, which is renewed first; under an [extension](#extensions) these are not known | a dropped line, a timeout, an error the server or a proxy answered in place of the tool | the tool's own failed answer |
+| A tool that calls a service itself, such as one that sends a message | nothing | no answer from the service | the service's refusal, and any other error |
+| A tool that waits on nothing outside | nothing | nothing | any error |
+| A [model call](/concepts/agents#the-model-call) | nothing | no answer from the provider | the provider's refusal, and any other error |
+| A [background job](/concepts/backends) the call waits for (`<tool>_sync_task`) | nothing | a job that could not be queued, whose worker was lost while it ran, or that was still running when the wait ended: a second job is queued beside it | a job whose tool failed |
+| A [sandbox command](/concepts/sandbox#running-code-as-a-named-tool) | a sandbox that could not be created | a sandbox that died during the command | output past the size limit; a command that ends with an error code is a result, not a failure |
+
+A [preset](/concepts/presets) is a tool too, and reads as the tool it runs.
+
+### Where the choice is made
+
+- A [hook](/concepts/hooks), a [schedule](/guides/schedule-a-tool) and a
+  [conversation route](/concepts/client-conversations): for the tool they target. One that targets
+  an agent or a session refuses any choice but the default.
+- An [agent template](/concepts/sessions#the-agent-template): for the tools the agent calls.
+- A [model call](/concepts/agents#what-a-call-takes): for the tools the model calls.
+- A job's [callback](/concepts/backends#chaining-a-job-with-a-callback): for the tool it runs.
+- A [deferred call](/concepts/states): for the call it queues.
+- A direct run: the body of `POST /api/run-tool` and `POST /api/tool-runs`.
+
+On the command line it is `--retry`, on `tai tools run`, `tai tools runs submit`, `tai model call`,
+`tai schedules add` and `tai conversations create`.
+
+A call that names no choice is made at the default. A preset stores none: the choice of the record
+that calls it applies.
+
+### When there is no second try
+
+Whatever the choice, a call is not made again once it was cancelled or its caller was stopped, once
+its run was taken down, once its run's time is spent, or where its failure says that the change it
+made has landed.
+
+Both tries are one call: they share one row in the runs index, which keeps the outcome of each, and
+one idempotency key where the caller's door gives one. For the span of a second try see
+[Observe](/operate/observe#send-outcomes-and-delivery-receipts), and for the types `RetryLevel` and
+`ToolRetry` the [Python SDK reference](/reference/python-sdk/contract-tools).
 
 ## Extensions
 
@@ -142,6 +162,12 @@ The extension registry holds the registered extensions and enforces each kind's
 cardinality rule. Applying an extension **branches** the base tool into a new
 named variant rather than mutating it: attaching `monitor` to `mytool` binds a
 `mytool_monitor` branch, leaving `mytool` itself untouched.
+
+An extension may act before it calls its tool, and the platform cannot see whether it did. So where
+its call never reached the tool, the branch's call counts as
+[not known](#what-is-known-of-a-failed-call): the default `never_reached` makes no second try,
+`not_known` and `returned_failure` do. A connection refused before
+the extension starts still counts as never reached, and refused arguments count as ran.
 
 An extension whose branches can pause — a branch that dispatches a pausing tool and
 passes its park through — registers with `pauses=True`:

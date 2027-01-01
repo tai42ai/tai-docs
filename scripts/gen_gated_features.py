@@ -3,8 +3,8 @@
 
 Each DB-backed feature (background tool runs, interactions, rate limiting, the
 marketplace/tool-metadata/connectors/versioning stores) is a gate whose ``off``
-state is the honest answer when no store is configured. Their registration —
-kind name, human label, enabling env var, and the one-line uniform-OFF contract —
+state is the honest answer when a setting it needs is not configured. Their registration —
+kind name, human label, enabling env vars, and the one-line uniform-OFF contract —
 lives once in the ``tai42_skeleton`` ``_GATED_FEATURES`` registry (the same list
 ``collect_kind_status`` renders into the live ``GET /api/system/kinds`` table).
 This script imports that registry offline and rewrites ONLY the generated table
@@ -41,11 +41,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
 PAGE = DOCS_ROOT / "concepts" / "config-and-secrets.mdx"
 
-START_MARKER = "{/* GENERATED:gated-features-table START */}"
-END_MARKER = "{/* GENERATED:gated-features-table END */}"
+BLOCK = "gated-features-table"
 
 sys.path.insert(0, str(SCRIPT_DIR))
 
+from marked_block import replace_marked_block  # noqa: E402
 from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
@@ -66,37 +66,13 @@ def render_table() -> str:
     lines.extend(
         "| {feature} | {var} | {off} | {kinds} |".format(
             feature=mdx_table_cell(feature.label),
-            var=mdx_code_cell(feature.enabling_var()),
+            var=", ".join(mdx_code_cell(var) for var in feature.vars()),
             off=mdx_table_cell(feature.off_behavior),
             kinds=f"{mdx_code_cell(feature.kind)} reports {mdx_code_cell('off')}",
         )
         for feature in _GATED_FEATURES
     )
     return "\n".join(lines)
-
-
-def inject(page_text: str, table: str) -> str:
-    """Replace the marked block in the page with the freshly rendered table."""
-    if START_MARKER not in page_text or END_MARKER not in page_text:
-        print(
-            f"gen_gated_features: {PAGE.name} is missing the '{START_MARKER}' ... '{END_MARKER}' markers",
-            file=sys.stderr,
-        )
-        raise SystemExit(1)
-
-    start = page_text.index(START_MARKER)
-    # Search unbounded (not from `start`) so a reversed order -- END before START
-    # -- is caught by the guard below with a clean diagnostic, rather than
-    # .index(END_MARKER, start) raising a bare "substring not found" ValueError.
-    end = page_text.index(END_MARKER)
-    if end < start:
-        print("gen_gated_features: gated-features-table END marker precedes START", file=sys.stderr)
-        raise SystemExit(1)
-
-    before = page_text[:start]
-    after = page_text[end + len(END_MARKER) :]
-    block = f"{START_MARKER}\n\n{table}\n\n{END_MARKER}"
-    return before + block + after
 
 
 def main() -> int:
@@ -108,7 +84,7 @@ def main() -> int:
     table = render_table()  # raises SystemExit on an empty registry
 
     page_text = PAGE.read_text(encoding="utf-8")
-    updated = inject(page_text, table)  # raises SystemExit if markers absent
+    updated = replace_marked_block(page_text, BLOCK, table)  # raises SystemExit if markers absent
     PAGE.write_text(updated, encoding="utf-8")
 
     print(f"gen_gated_features: wrote {len(_GATED_FEATURES)} gated-feature rows into {PAGE.relative_to(DOCS_ROOT)}")

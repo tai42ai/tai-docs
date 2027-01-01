@@ -12,7 +12,7 @@ a single `TaiApp` protocol that exposes them as namespaces (`app.tools`,
 `app.agent_kinds`, ...). The app members are partitioned across the
 sub-protocols — each lives in exactly one, save the shared leaf names
 `store` (`versioning` + `presets` + `tool_meta`), `register`
-(`webhook_verifiers` + `channels` + `ownership` + `agent_kinds`) and `get`
+(`webhook_verifiers` + `channels` + `ownership` + `agent_kinds` + `page_kinds`) and `get`
 (`webhook_verifiers` + `channels` + `agent_kinds`). The runtime forwarding handle is
 `tai42_app` (see `tai42_contract.app.handle`).
 
@@ -655,6 +655,7 @@ async claim_answer(
     *,
     medium_message_id: str | None,
     params: dict[str, str] | None,
+    locale: str | None,
 ) -> AnswerClaim
 ```
 
@@ -665,7 +666,9 @@ For a channel that keeps its own question records instead of a `CorrelationStore
 that resolves to nothing is `GONE`. The claim is made in this process and does every
 check the public callback door does. `medium_message_id` is the id the medium gave the
 reply (`None` when it gave none) and `params` the opaque channel enrichment, bounded by
-`validate_entry_params`.
+`validate_entry_params`. `locale` is the reply's language
+hint, as `AppConversations.accept` takes it, by which a refusal is told; `None` where the
+medium carries none.
 
 **Parameters**
 
@@ -675,6 +678,7 @@ reply (`None` when it gave none) and `params` the opaque channel enrichment, bou
 | `answer` | `Any` | — | — |
 | `medium_message_id` | `str \| None` | — | — |
 | `params` | `dict[str, str] \| None` | — | — |
+| `locale` | `str \| None` | — | — |
 
 
 #### react
@@ -682,12 +686,13 @@ reply (`None` when it gave none) and `params` the opaque channel enrichment, bou
 `tai42_contract.app.facets.messaging.AppChannels.react`
 
 ```python
-async react(self, callback_url: str, event: Any, values: Any) -> ReactionClaim
+async react(self, callback_url: str, event: Any, values: Any, *, locale: str | None) -> ReactionClaim
 ```
 
 Run the open form's reaction for `event` with the `values` filled so far.
 
-`callback_url` is the question's, as `claim_answer` takes it. Nothing is recorded.
+`callback_url` is the question's and `locale` the language hint of the person's request, as
+`claim_answer` takes them. Nothing is recorded.
 
 **Parameters**
 
@@ -696,6 +701,7 @@ Run the open form's reaction for `event` with the `values` filled so far.
 | `callback_url` | `str` | — | — |
 | `event` | `Any` | — | — |
 | `values` | `Any` | — | — |
+| `locale` | `str \| None` | — | — |
 
 
 #### probe_interval_seconds
@@ -1121,9 +1127,9 @@ class AppConversations(Protocol)
 
 The conversation bridge's entry surface for medium adapters.
 
-Inbound messages arrive via `accept`, out-of-band delivery receipts via
-`record_delivery_status`. Routing-row CRUD, the turn engine and the API
-door are not part of this facet.
+Inbound messages arrive via `accept`, a participant's emoji on a message via
+`accept_reaction`, out-of-band delivery receipts via `record_delivery_status`.
+Routing-row writes, the turn engine and the API door are not part of this facet.
 
 ### Members
 
@@ -1179,9 +1185,8 @@ entry, delivered verbatim to a tool target's payload under `params`;
 `validate_entry_params` before accept.
 `params` is ALSO the opaque-enrichment seam for the channel-specific inbound
 context that has no shared shape — a tapped reply/list id, a template button
-payload, a referral, a contact card or a reaction — which a channel adapter encodes as
-string entries a
-route reads deliberately; the platform adds no typed field for those.
+payload, a referral or a contact card — which a channel adapter encodes as string
+entries a route reads deliberately; the platform adds no typed field for those.
 
 `form` is an optional structured participant submission (an ask-less form's answers)
 riding WITH the required rendered `text` — the text stays the whole turn every
@@ -1232,6 +1237,46 @@ but never interprets the value. `None` means the channel carried none.
 | `location` | `LocationElement \| None` | `None` | — |
 | `locale` | `str \| None` | `None` | — |
 | `form_tag` | `str \| None` | `None` | — |
+
+
+#### accept_reaction
+
+`tai42_contract.app.facets.messaging.AppConversations.accept_reaction`
+
+```python
+async accept_reaction(
+    self,
+    channel: str,
+    our_identity: str,
+    client_address: str,
+    cap_key: str,
+    reaction: MessageReactionIn,
+) -> None
+```
+
+Run a participant's emoji on a message, or its removal, as an event of kind `reaction` on their thread.
+
+The route and the thread are found as `accept` finds them; a target's answer is delivered to the
+participant as any answer is. The event's payload holds `emoji`, `removed` and `participant` as
+`reaction` gives them, and `message`, the reacted-to message in the shape of a quoted one
+(`ReplyTo`) under the medium's id. Idempotent on the reaction's
+`event_id` within the route: a redelivery starts no second turn.
+
+`cap_key` is the accountable party, as `accept` takes it. Its reactions are counted apart from its
+messages, each at the route's hourly rate; over it
+`ReactionRateLimitedError` is raised, with nothing recorded, the
+`event_id` left free and the participant told nothing. Raises a `LookupError` when no route matches or
+the address has no thread on it: a reaction starts no thread.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `channel` | `str` | — | — |
+| `our_identity` | `str` | — | — |
+| `client_address` | `str` | — | — |
+| `cap_key` | `str` | — | — |
+| `reaction` | `MessageReactionIn` | — | — |
 
 
 #### record_delivery_status
@@ -1358,10 +1403,9 @@ file over the platform cap, a byte source it could not fetch, an unsupported con
 type, a body it could not read, or a tap on a choice it can no longer read. Sends a single
 participant notice back over `channel_id` to `recipient` from `sender_identity` (the
 receiving identity, the conversation route's key), and records a platform event naming the generic `kind`
-refused and the `reason`, so the drop is operator-visible. The notice is the route's
-`reply_texts` member for `reason` (`rejected_<reason>`) in the conversation's
-language, else the built-in notice. `locale` is the refused inbound's language hint, as
-`accept` takes it.
+refused and the `reason`, so the drop is operator-visible. The notice is the reply
+`rejected_<reason>`, in the route's text for the conversation's language, else the
+built-in one. `locale` is the refused inbound's language hint, as `accept` takes it.
 `kind` is a generic, domain-neutral label (e.g. an
 `InboundMediaKind` value or a channel's neutral
 content word); it names WHAT was refused, never a participant value. `reason` selects the
@@ -1379,6 +1423,41 @@ a turn, whether or not a route serves the receiving identity.
 | `kind` | `str` | — | — |
 | `reason` | `InboundRejectionReason` | — | — |
 | `locale` | `str \| None` | `None` | — |
+
+
+#### reply_texts
+
+`tai42_contract.app.facets.messaging.AppConversations.reply_texts`
+
+```python
+async reply_texts(
+    self,
+    *,
+    channel: str,
+    our_identity: str | None,
+    client_address: str | None,
+    inbound_locale: str | None,
+) -> ResolvedReplyTexts
+```
+
+The replies of the conversation `client_address` has with `our_identity` on `channel`.
+
+They hold the platform's codes and the channel's own, each in the text the route serving
+`our_identity` sets for the conversation's language, else the built-in one. The key is the
+conversation, never a question, so a question long gone changes nothing. A channel asks at the moment it
+shows a text and keeps none. `client_address` is `None` before a person is known: the languages are then
+`inbound_locale`, the hint of what the person sent (`None` where the medium carries none), and the
+route's. `our_identity` is `None` where the medium's own data names none; it, an identity no route
+serves and a deployment with no conversations store give the built-in texts. A store fault raises.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `channel` | `str` | — | — |
+| `our_identity` | `str \| None` | — | — |
+| `client_address` | `str \| None` | — | — |
+| `inbound_locale` | `str \| None` | — | — |
 
 
 #### pending_messages
@@ -1409,6 +1488,27 @@ naming no record reads as an empty list; a record already left `accepted` is not
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `after` | `str` | — | — |
+
+
+#### reads_route
+
+`tai42_contract.app.facets.messaging.AppConversations.reads_route`
+
+```python
+async reads_route(self, channel: str, our_identity: str, *, principal: str) -> bool
+```
+
+Whether `principal` reads the conversation route bound to `our_identity` on `channel`.
+
+`False` where none is bound to it or it is out of the principal's reach.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `channel` | `str` | — | — |
+| `our_identity` | `str` | — | — |
+| `principal` | `str` | — | — |
 
 
 #### register_target_validator
@@ -1636,8 +1736,10 @@ coverage gate consume, so every registration MUST describe itself:
   non-empty tuple. A method left out (or `None`, the default) publishes
   `application/json`. A key outside the route's methods, an empty tuple, or
   a non-JSON type on an `enveloped=False` route is a registration error.
-* `request_model` — the pydantic model of the request body; required for
-  any route that reads a body, omitted (`None`) otherwise.
+* `request_model` — the pydantic model of the JSON request body; `None` for a
+  route that reads none. A body of another media type is declared in `declared`
+  (`request_models_by_media_type`); a route that reads a body declares its model
+  in one of the two, or in both.
 * `query_model` — the pydantic model whose fields are published as `in:
   query` parameters for ANY method, additive to `request_model`. A read
   door's `request_model` already emits as query, so this is the only way a
@@ -1683,7 +1785,8 @@ coverage gate consume, so every registration MUST describe itself:
   `None` defers to the app cap), or `resolve_max_body_bytes` in its place (the
   cap resolved per request from the path parameters; declaring both is a
   registration error), and the `max_body_refusal` text answered past it, its
-  `request_media_types` (the types its body is read as; default `None` is JSON),
+  `request_models_by_media_type` (the model of each body it reads as another media
+  type than JSON; default none),
   its own `rate_limit_family` (the
   rate-limit family the door charges; default `None` defers to the
   path-derived family) and its family's `rate_limit_budget` (a
@@ -1937,7 +2040,9 @@ declared slots), and returns it.
 STATELESS: it never records an answer, resolves the interaction, or rewrites the request.
 A handler that raises or misses the deadline surfaces LOUDLY, never a stale/silent value.
 Raises a `FormReactionError` on a closed interaction, a
-malformed request, or a handler failure; its `reason` is the door's sentence.
+malformed request, or a handler failure; its `reason` is the sentence that tells the person
+why, empty for a handler failure
+(`FormReactionHandlerError`).
 
 **Parameters**
 
@@ -2278,6 +2383,44 @@ Entered inside the frame that binds its identity (`continuation_job_frame`).
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `frames` | `Sequence[RecordFrame]` | — | — |
+
+
+#### note_waited_under
+
+`tai42_contract.app.facets.interactions.AppInteractions.note_waited_under`
+
+```python
+async note_waited_under(self, key: str, *, for_seconds: int) -> None
+```
+
+Note under `key` that its attempt waited for a person's answer, for `waited_under` to read.
+
+A dispatcher whose caller waits in another process names its attempt by `key`, and has the note stand
+`for_seconds`, longer than that caller may wait.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
+| `for_seconds` | `int` | — | — |
+
+
+#### waited_under
+
+`tai42_contract.app.facets.interactions.AppInteractions.waited_under`
+
+```python
+async waited_under(self, key: str) -> bool
+```
+
+Whether the attempt of `key` waited for a person's answer (`note_waited_under`), however it ended.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `key` | `str` | — | — |
 
 
 #### bound_execution_identity_for_fire
@@ -3405,6 +3548,39 @@ never entered.
 
 
 
+## AppPageKinds
+
+`tai42_contract.app.facets.publications.AppPageKinds`
+
+```python
+class AppPageKinds(Protocol)
+```
+
+The page-kind namespace (`app.page_kinds`).
+
+### Members
+
+#### register
+
+`tai42_contract.app.facets.publications.AppPageKinds.register`
+
+```python
+register(self, kind: PublishedPageKind) -> None
+```
+
+Register `kind` from the import of the plugin's module.
+
+A name that is `files`, `app` or registered already raises `ValueError`, which fails the
+import, so the plugin cannot load.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `kind` | `PublishedPageKind` | — | — |
+
+
+
 ## AppPresets
 
 `tai42_contract.app.facets.authoring.AppPresets`
@@ -3438,6 +3614,7 @@ async bind(
     input_schema: TemplatedText | dict[str, Any] | None = None,
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
+    conversions: list[ConversionLine] | None = None,
 ) -> Tool
 ```
 
@@ -3451,9 +3628,10 @@ descriptions). An `input_schema` becomes the exposed input contract; an
 `input_map` (jq, which needs the `input_schema`) maps the caller's object
 to the base tool's arguments, merged with `fixed_kwargs`. An `output_map`
 (jq) maps the base tool's result, and an `output_schema` (an object JSON
-Schema) validates what the caller receives. `bind` is async because it must
-resolve the base `Tool` object (via `app.tools.get_tool(base_tool)`) to
-feed the transform.
+Schema) validates what the caller receives. `conversions` are the pairs of formats
+the caller's files are converted by, their outcomes readable in the `input_map` as
+`$converted`. `bind` is async because it must resolve the base `Tool` object
+(via `app.tools.get_tool(base_tool)`) to feed the transform.
 
 **Parameters**
 
@@ -3467,6 +3645,7 @@ feed the transform.
 | `input_schema` | `TemplatedText \| dict[str, Any] \| None` | `None` | — |
 | `input_map` | `TemplatedText \| str \| None` | `None` | — |
 | `output_map` | `TemplatedText \| str \| None` | `None` | — |
+| `conversions` | `list[ConversionLine] \| None` | `None` | — |
 
 
 #### create
@@ -3487,6 +3666,7 @@ async create(
     output_map: TemplatedText | str | None = None,
     extensions: list[list[ExtensionElement]] | None = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
 ) -> dict[str, Any]
 ```
@@ -3518,6 +3698,7 @@ stays on.
 | `output_map` | `TemplatedText \| str \| None` | `None` | — |
 | `extensions` | `list[list[ExtensionElement]] \| None` | `None` | — |
 | `state_binding` | `StateBinding \| None` | `None` | — |
+| `conversions` | `list[ConversionLine] \| None` | `None` | — |
 | `tags` | `list[str] \| None` | `None` | — |
 
 
@@ -3539,6 +3720,7 @@ async save_version(
     description: str | None = None,
     extensions: list[list[ExtensionElement]] | None = None,
     state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
 ) -> dict[str, Any]
 ```
@@ -3548,9 +3730,10 @@ Save a new version of an existing preset in-process and return the version row.
 The in-process sibling of the HTTP save-version door, running the identical
 content path and returning the same shape. Omitted fields carry the active
 value forward (`input_schema`, `input_map` and `output_map` via the
-`CARRY_FORWARD` sentinel). With `output_schema_provided` `False` the active
-version's `output_schema` is kept, whatever `output_schema` holds; with it
-`True` the given one is stored, `None` clearing it. A body that
+`CARRY_FORWARD` sentinel); an empty `conversions` list clears the active one.
+With `output_schema_provided` `False` the active version's `output_schema` is
+kept, whatever `output_schema` holds; with it `True` the given one is stored,
+`None` clearing it. A body that
 cannot bind is a loud error that commits nothing; the tier fence is OFF for the
 reason `create` states.
 
@@ -3568,6 +3751,7 @@ reason `create` states.
 | `description` | `str \| None` | `None` | — |
 | `extensions` | `list[list[ExtensionElement]] \| None` | `None` | — |
 | `state_binding` | `StateBinding \| CarryForward \| None` | `CARRY_FORWARD` | — |
+| `conversions` | `list[ConversionLine] \| None` | `None` | — |
 | `tags` | `list[str] \| None` | `None` | — |
 
 
@@ -5483,16 +5667,24 @@ Return every assembled tool keyed by name.
 `tai42_contract.tools.AppTools.get_client_tools`
 
 ```python
-async get_client_tools(self, names: list[str] | None = None) -> list[ClientTool]
+async get_client_tools(
+    self,
+    names: list[str] | None = None,
+    *,
+    retry: RetryLevel = RetryLevel.NEVER_REACHED,
+) -> list[ClientTool]
 ```
 
 The tools named in `names` (all when `None`) as framework-neutral handles; an unknown name raises.
+
+Every call a handle makes is dispatched at `retry`.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `names` | `list[str] \| None` | `None` | — |
+| `retry` | `RetryLevel` | `RetryLevel.NEVER_REACHED` | — |
 
 
 #### run_tool
@@ -5509,6 +5701,7 @@ async run_tool(
     continues_chain: Sequence[str] | None = None,
     extras: Mapping[str, Any] | None = None,
     raise_failed_result: bool = False,
+    retry: RetryLevel = RetryLevel.NEVER_REACHED,
 ) -> Any
 ```
 
@@ -5532,6 +5725,9 @@ run; `None` binds an empty mapping.
 `FailedCallResultError` once the call has settled, for a caller
 no live receiver reads the value of; without it the result is returned as its MCP envelope.
 
+`retry` says after which failures the call is made once more, at once, inside the one
+dispatch; the second call's outcome is final. A dispatch inherits no other's choice.
+
 **Parameters**
 
 | Parameter | Type | Default | Description |
@@ -5542,6 +5738,7 @@ no live receiver reads the value of; without it the result is returned as its MC
 | `continues_chain` | `Sequence[str] \| None` | `None` | — |
 | `extras` | `Mapping[str, Any] \| None` | `None` | — |
 | `raise_failed_result` | `bool` | `False` | — |
+| `retry` | `RetryLevel` | `RetryLevel.NEVER_REACHED` | — |
 
 
 #### checked_return
@@ -6141,7 +6338,7 @@ place of the plain `{"error": …}` envelope, by status; such a status is not am
 | `error_models` | `Mapping[int, type[BaseModel]]` |
 | `max_body_bytes` | `int \| None` |
 | `resolve_max_body_bytes` | `Callable[[Mapping[str, str]], Awaitable[int]] \| None` |
-| `request_media_types` | `tuple[str, ...] \| None` |
+| `request_models_by_media_type` | `Mapping[str, type[BaseModel]]` |
 | `max_body_refusal` | `str \| None` |
 | `rate_limit_family` | `str \| None` |
 | `rate_limit_budget` | `RateLimitBudget \| None` |
@@ -6160,9 +6357,10 @@ class HostedUiPaths
 
 The page addresses of the hosted UI, as the deployment declares them.
 
-`login_path`, `oauth_callback_path` and `connectors_path` are same-origin paths; a
-claim link carries its token in the login page's `#<claim_fragment_key>=` fragment and an
-invite link in its `?<invite_query_key>=` query.
+`login_path`, `oauth_callback_path`, `connectors_path` and `authorize_path` are
+same-origin paths; a claim link carries its token in the login page's
+`#<claim_fragment_key>=` fragment and an invite link in its `?<invite_query_key>=` query.
+`authorize_path` is the page where a person approves an application's request to sign in as them.
 
 **Attributes**
 
@@ -6173,6 +6371,7 @@ invite link in its `?<invite_query_key>=` query.
 | `invite_query_key` | `str` |
 | `oauth_callback_path` | `str` |
 | `connectors_path` | `str` |
+| `authorize_path` | `str` |
 
 
 ## PendingMessage
@@ -6259,6 +6458,17 @@ agent_kinds: AppAgentKinds
 ```
 
 Agent-kind registration and lookup.
+
+
+#### page_kinds
+
+`tai42_contract.app.TaiApp.page_kinds`
+
+```python
+page_kinds: AppPageKinds
+```
+
+Page-kind registration.
 
 
 #### backends

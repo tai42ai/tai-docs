@@ -14,6 +14,10 @@ terminate TLS at your own reverse proxy or load balancer and forward to that
 port. The Studio and the `/api` surface share one origin, so there is nothing to
 split.
 
+Declare the proxy with `TAI_RATE_LIMIT_TRUSTED_PROXIES` or
+`TAI_RATE_LIMIT_TRUSTED_HOPS`, or every client shares one flood budget; see [the front
+door of publications](/operate/publications#the-front-door).
+
 <Warning>
 Recreating a container gives it a **new IP**. A name-based reverse proxy that
 resolves the upstream once at startup keeps forwarding to the old address after
@@ -56,18 +60,24 @@ Studio stays out of the compose file. See
 ## Backups
 
 The application state lives in Postgres and Redis, and in the
-[persistent mounts](/self-hosted/quickstart#the-persistent-mounts). Back up all of them.
+[persistent mounts](/self-hosted/quickstart#the-persistent-mounts). They fit together only as
+they stood at one moment, so back them up together, with the server stopped.
 
-- **Datastores** — snapshot the Postgres and Redis volumes on your own schedule;
-  the image holds no state.
+- **The whole server** — before every update, a plugin's live update among them,
+  [back up the server](/self-hosted/upgrades#back-up-the-server): the commands stop the
+  stack, then copy every volume, the `compose` directory with `config/` and `.env` in it,
+  and the commit of the checkout. The way back is
+  [the whole backup on the release that made it](/self-hosted/upgrades#go-back-to-the-old-version).
+  A managed Postgres or Redis is in no volume: snapshot it with the provider's tool at the
+  same moment. A server run without the bundle has
+  [its own rule](/operate/backup-and-restore#a-server-run-without-the-bundle).
 - **Stored platform state** — the runtime exports its own state (access-control
   policies, presets, and whatever else plugins register) as a backup document
-  with `tai backup export`. See [Back up and restore](/operate/backup-and-restore).
-- **Config** — keep `config/manifest.yml` and the plugins directory
-  (`TAI_PLUGINS_DIR`), so a restored server boots with the same manifest and the
-  same runtime-installed plugins. The plugins directory is built from the install
-  store: a lost or stale one is rebuilt with `tai marketplace rebuild`, which fetches
-  the recorded versions again from their sources.
+  with `tai backup export`. It holds chosen sections, not the whole server, so it does not
+  replace the backup above. See [Back up and restore](/operate/backup-and-restore).
+- **Plugins** — the plugins directory (`TAI_PLUGINS_DIR`) is in the backup, and is also built
+  from the install store: a lost or stale one is rebuilt with `tai marketplace rebuild`,
+  which fetches the recorded versions again from their sources.
 
 ## Schema migrations
 
@@ -85,11 +95,13 @@ database](/concepts/config-and-secrets#named-databases) and its **admin**
 identity — `TAI_DATABASE_<NAME>_PG_ADMIN_*`, the DDL-privileged role, falling back
 to that database's runtime role when unset — distinct from the app's runtime store
 role. The chain model, the [`tai_schema_history`](/concepts/marketplace#the-migrations-contract)
-source of truth, the forward-only rule, and the checksum-immutability constraint
-are the [migrations contract](/concepts/marketplace#the-migrations-contract).
-Because recovery is a restore-and-re-migrate, never a rollback, snapshot the
-database before any schema-carrying upgrade — see [Back up and
-restore](/operate/backup-and-restore#recovering-from-a-bad-migration).
+source of truth, and the forward-only rule are the
+[migrations contract](/concepts/marketplace#the-migrations-contract). A migration file that
+changed after it was applied is refused: see
+[An edited migration file](/self-hosted/upgrades#an-edited-migration-file).
+A migration is never rolled back, so [back up the server](/self-hosted/upgrades#back-up-the-server)
+before every upgrade: the way back is
+[the whole backup on the release that made it](/self-hosted/upgrades#go-back-to-the-old-version).
 
 ## Health probes
 
