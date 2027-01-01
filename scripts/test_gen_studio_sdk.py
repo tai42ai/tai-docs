@@ -31,10 +31,16 @@ import functools
 import tempfile
 from pathlib import Path
 
+import pytest
+
 import gen_studio_sdk
 from studio_sdk_ref import collect, config, pages
 from studio_sdk_ref.errors import GenerationError
 from studio_sdk_ref.typestr import collect_refs
+
+# The tests share one rendering, and one of them writes a probe file into the Studio
+# sources the others read: under pytest-xdist they run in one worker.
+pytestmark = pytest.mark.xdist_group("typedoc")
 
 # Required symbols whose section MUST carry a parameters/props table (functions
 # with parameters, React components, and interfaces). Zero-argument functions and
