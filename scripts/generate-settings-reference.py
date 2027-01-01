@@ -52,7 +52,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 try:
     from tai42_kit.clients.settings import PostgresConnectionSettings
     from tai42_kit.settings import registered_settings
-    from tai42_skeleton.app.route_registry import load_api_routes
+    from tai42_skeleton.app.route_registry.scan import load_api_routes
 
     from _plugin_settings import _all_settings_subclasses, discover_plugins, import_plugin_settings
     from mdx_escape import mdx_code_cell, mdx_code_span, mdx_table_cell

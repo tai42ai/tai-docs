@@ -147,7 +147,7 @@ def test_load_settings_groups_no_env_fails_loud(monkeypatch) -> None:
 def test_load_extensions_no_skeleton_returns_empty(monkeypatch) -> None:
     # The ONLY silenced condition: the skeleton isn't importable (a bare regen env
     # with no registry to read) -> the area renders empty, never a failure.
-    monkeypatch.setitem(sys.modules, "tai42_skeleton.app", None)
+    monkeypatch.setitem(sys.modules, "tai42_skeleton.app.build", None)
     assert gcm.load_extensions() == []
 
 
@@ -158,14 +158,15 @@ def test_load_extensions_unexpected_fails_loud(monkeypatch) -> None:
     parent = types.ModuleType("tai42_skeleton")
     app_mod = types.ModuleType("tai42_skeleton.app")
 
-    class _BoomInstance:
-        @property
-        def app(self):
-            raise RuntimeError("kaboom")
+    build_mod = types.ModuleType("tai42_skeleton.app.build")
 
-    app_mod.instance = _BoomInstance()
+    def _boom():
+        raise RuntimeError("kaboom")
+
+    build_mod.build_app = _boom
     monkeypatch.setitem(sys.modules, "tai42_skeleton", parent)
     monkeypatch.setitem(sys.modules, "tai42_skeleton.app", app_mod)
+    monkeypatch.setitem(sys.modules, "tai42_skeleton.app.build", build_mod)
     with pytest.raises(gcm.MapError) as exc:
         gcm.load_extensions()
     assert "kaboom" in str(exc.value)

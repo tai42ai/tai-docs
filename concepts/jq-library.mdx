@@ -112,11 +112,13 @@ file or the def:
 - **A def compiles, with every def it calls.** A def that calls a function neither jq nor
   [your view of the library](#which-defs-a-program-can-call) defines is refused
   (`jq library file text/words.jq: text_trim/1 is not defined`).
-- **A def reads only its arguments.** Every def must compile with no `$variable` declared.
-  A def that reads `$declarations`, `$input` or any other outside variable is refused
+- **A def reads only its arguments.** Every def of a file must compile with no `$variable` declared.
+  One that reads `$declarations`, `$input` or any other outside variable is refused
   (`$declarations is not defined`); pass the value in as an argument instead —
   `def tally($declarations): …` called as `tally($declarations)`. The
-  [jq variables](/concepts/jq-variables) a site binds exist at the call, not in the def.
+  [jq variables](/concepts/jq-variables) a site binds exist at the call, not in the def. Nor can a
+  file's def read the [`$tjq_…` values](#the-functions-of-an-attached-template) of an attached
+  template's function, even of one it calls.
 - **One def per name and arity across the whole library.** Def names are shared by every
   uploaded file and every state template's file, whoever owns them, enabled or disabled, and by jq's
   own functions. A def whose name and arity are taken is refused, naming both places:
@@ -124,7 +126,9 @@ file or the def:
   Give each set of defs its own name prefix (`text_…`, `events_…`).
 - **The `tjq_` prefix is reserved.** It names [the functions of attached
   templates](#the-functions-of-an-attached-template), so a def whose name begins with `tjq_` is
-  refused.
+  refused. A variable whose name begins with `$tjq_` is a library function's value, so a def that
+  names one, in a string too but not in a comment, does not compile:
+  `jq library file text/words.jq, def text_bad/0 does not compile: jq library def text_bad/0 in 'jq-library/files/text/words.jq' names $tjq_x: the prefix 'tjq_' is reserved for the values of library functions`.
 - **No cycles, no modules.** Defs that call each other in a cycle are refused (a def may
   call itself), and so are `import`, `include` and module references (`mod::f`).
 
@@ -248,6 +252,26 @@ attachment's parameters and declarations. It takes the record from the variable 
 be called only where `$states` is bound and holds the state. It is in the view of everyone who may use
 the state, and the calls its program makes are read in the view of the template's owner.
 
+The parameters and declarations are no part of the function's text. The function carries them as values:
+the library holds them once and binds them to every program that composes the function, as jq binds a
+named argument (`--argjson`). The template's program reads them as `$parameters` and `$declarations`,
+and the caller binds nothing for them.
+
+Only the function reads its values under their library names, such as
+`$tjq__<state>__<template>__declarations`. A program whose own text or prelude names a variable that
+begins with `$tjq_`, in a string or a comment too, is refused before jq compiles it (`JqCompileError`):
+
+```text
+jq: $tjq__status__counted__declarations is a library function's value; a program cannot name it
+```
+
+A state template's program that names one is refused when the template is saved, and at a restore, where
+it refuses that template and the states attached to it while the rest is restored:
+
+```text
+template 'counted' template_jq 'at_least' is refused: jq: $tjq_mine is a library function's value; a program cannot name it
+```
+
 These functions follow the states: a template saved, attached or detached, an attachment's
 declarations changed, a state deleted or a backup restored each changes what the library holds. A
 state shared, unshared, disabled, enabled or transferred changes who can call its functions.
@@ -260,7 +284,7 @@ spelled `_` in the name, the states `a-b` and `a_b` cannot both hold a template 
 `input` program.
 
 A plugin's call of the kit composes in the view the plugin binds around it, with
-`bound_view(<principal id>)` from `tai42_kit.utils.data.jq_library`; with none bound the call raises. The
+`bound_view(<principal id>)` from `tai42_kit.utils.data.jq_library_provider`; with none bound the call raises. The
 plugin can hand functions of its own to one call of the kit: `undefined_calls`, `compile_check` or
 `run_jq_bounded`, as `functions`, each a `FunctionText` from `tai42_contract.jq_library`. They count as
 functions of the library for that call alone, and one's `owner` names the principal in whose view its own
@@ -271,6 +295,24 @@ the library already has, or that is given twice, is refused in the words an atta
 ```text
 jq library def text_trim/1 is defined twice: in 'jq-library/files/text.jq' and in <the source the plugin names>
 ```
+
+A `FunctionText` may carry `values`, the JSON values its text reads as `$name`, by name. They are bound to
+the whole of every program that composes the function, so a large value is given there and not written into
+the text. A value that is no JSON, a string with a lone surrogate among them, raises `TypeError`
+(`the value is no JSON: …`).
+
+Name a value with the `tjq_` prefix to keep it the function's own; under any other name, the program and
+every def composed with it can read the value too. A function that names a `$tjq_…` variable its own
+`values` do not give refuses only the programs that reach it, never the library (`JqCompileError`):
+
+```text
+jq library def text_trim/1 in <the source the plugin names> names $tjq_x: the prefix 'tjq_' is reserved for the values of library functions
+```
+
+A program whose `variables` name one of the values bound to it is refused at its compile
+(`JqCompileError`); an `as $name` in the program's own text changes nothing a def reads. Two functions may
+give one value name with the same content; with different content they are refused (`JqLibraryError`),
+naming both sources.
 
 ## One write at a time
 
