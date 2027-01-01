@@ -183,17 +183,17 @@ def _iter_matches(text: str, pattern: re.Pattern[str], group: int = 0):
 def check_distribution_names(docs: list[tuple[str, str]], valid_dists: set[str]) -> list[str]:
     """Return a problem for each documented ``tai42-<name>`` token absent from ``valid_dists``.
 
-    ``valid_dists`` holds every real name such a token may carry: the distributions and
-    the installed ``tai42-*`` console scripts.
+    ``valid_dists`` holds every real name such a token may carry: the distributions, the
+    installed ``tai42-*`` console scripts and the ``INFRA_REPOS``.
     """
     problems: list[str] = []
     for rel, text in docs:
         for lineno, name in _iter_matches(text, _DIST_RE):
             if name not in valid_dists:
                 problems.append(
-                    f"{rel}:{lineno}: '{name}' is not a real distribution or console script "
-                    f"(absent from plugins/_registry.json packages, this repo's pyproject sources "
-                    f"and the installed tai42-* console scripts)"
+                    f"{rel}:{lineno}: '{name}' is not a real distribution, console script or repository "
+                    f"(absent from plugins/_registry.json packages, this repo's pyproject sources, "
+                    f"the installed tai42-* console scripts and INFRA_REPOS)"
                 )
     return problems
 
@@ -213,6 +213,7 @@ INFRA_REPOS: frozenset[str] = frozenset(
         "tai-marketplace",
         "tai-marketplace-web",
         "tai-website",
+        "tai42-claude-plugin",
     }
 )
 
@@ -599,7 +600,7 @@ def evaluate(
     problems: list[str] = []
     notes: list[str] = []
 
-    problems += check_distribution_names(docs, set(dist_map) | _console_script_names())
+    problems += check_distribution_names(docs, set(dist_map) | _console_script_names() | INFRA_REPOS)
 
     p, n = check_repo_urls(docs, workspace_root)
     problems += p
