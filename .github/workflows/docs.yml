@@ -475,3 +475,23 @@ jobs:
             unaffected until this merges.
           labels: documentation, automated
           delete-branch: true
+
+  # The one required status on a pull request and a push: red unless `checks` and `gate`
+  # passed. The other jobs run on the other events.
+  ci-ok:
+    needs: [checks, gate, refs-drift, regenerate]
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # The jobs whose own condition may skip them.
+          MAY_SKIP: '["refs-drift", "regenerate"]'
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
+          jq -e --argjson may_skip "$MAY_SKIP" \
+            'all(to_entries[]; .value.result == "success"
+              or (.value.result == "skipped" and (.key | IN($may_skip[]))))' <<<"$NEEDS" >/dev/null \
+            || { echo "::error::a job failed, was cancelled, or was skipped without leave"; exit 1; }
