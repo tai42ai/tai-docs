@@ -23,14 +23,13 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from marked_block import replace_marked_block
+from mdx_escape import mdx_code_cell, mdx_table_cell
+from registry import load_registry
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
 GUIDE = DOCS_ROOT / "guides" / "standard-toolbox.mdx"
-sys.path.insert(0, str(SCRIPT_DIR))
-
-from marked_block import replace_marked_block  # noqa: E402
-from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
-from registry import load_registry  # noqa: E402
 
 # The package whose tools/extensions ARE the standard toolbox.
 TOOLBOX_PACKAGE = "tai42-toolbox"
@@ -82,7 +81,7 @@ def render_table(rows: list[dict]) -> str:
     lines.extend(
         "| {name} | {kind} | {summary} |".format(
             name=mdx_code_cell(row["name"]),
-            kind=mdx_table_cell(KIND_LABELS.get(row["kind"], row["kind"])),
+            kind=mdx_table_cell(KIND_LABELS[row["kind"]]),
             summary=mdx_table_cell(row["description"]),
         )
         for row in rows

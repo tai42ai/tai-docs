@@ -6,15 +6,11 @@ uv run pytest scripts/test_refresh_sibling_pins.py
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import refresh_sibling_pins  # noqa: E402
+import refresh_sibling_pins
 
 PYPROJECT = """\
 [dependency-groups]

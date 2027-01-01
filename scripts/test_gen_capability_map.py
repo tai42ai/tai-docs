@@ -13,14 +13,10 @@ label; ordering is deterministic; an empty extension registry renders an empty a
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import gen_capability_map as gcm  # noqa: E402
+import gen_capability_map as gcm
 
 
 def _openapi() -> dict:
@@ -163,7 +159,7 @@ def test_load_extensions_unexpected_fails_loud(monkeypatch) -> None:
     def _boom():
         raise RuntimeError("kaboom")
 
-    build_mod.build_app = _boom
+    monkeypatch.setattr(build_mod, "build_app", _boom, raising=False)
     monkeypatch.setitem(sys.modules, "tai42_skeleton", parent)
     monkeypatch.setitem(sys.modules, "tai42_skeleton.app", app_mod)
     monkeypatch.setitem(sys.modules, "tai42_skeleton.app.build", build_mod)

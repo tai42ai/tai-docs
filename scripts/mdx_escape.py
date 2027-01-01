@@ -28,7 +28,7 @@ def _escaper() -> subprocess.Popen[str]:
         raise RuntimeError(
             f"the MDX escaper's Markdown packages are not installed: run `npm --prefix {_ESCAPER_DIR} ci`"
         )
-    process = subprocess.Popen(  # noqa: S603 - fixed argv, no shell, no untrusted input
+    process = subprocess.Popen(  # noqa: S603 - the Node.js found above, on this repo's escaper
         [node, str(_ESCAPER_DIR / "mdx_escape.mjs")],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

@@ -28,6 +28,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_code_span, mdx_table_cell
+from page_frontmatter import frontmatter
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
 SKELETON_DIR = DOCS_ROOT.parent / "tai42" / "core" / "skeleton"
@@ -35,10 +38,6 @@ INTROSPECT = SCRIPT_DIR / "_cli_introspect.py"
 OUTPUT_DIR = DOCS_ROOT / "reference" / "cli"
 DOCS_JSON = DOCS_ROOT / "docs.json"
 NAV_PREFIX = "reference/cli"
-sys.path.insert(0, str(SCRIPT_DIR))
-
-from mdx_escape import escape_mdx_text, mdx_code_cell, mdx_code_span, mdx_table_cell  # noqa: E402
-from page_frontmatter import frontmatter  # noqa: E402
 
 
 class GenerationError(RuntimeError):
@@ -53,8 +52,8 @@ def extract_tree() -> dict:
     if not SKELETON_DIR.is_dir():
         raise GenerationError(f"tai42-skeleton checkout not found at {SKELETON_DIR}")
     try:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
-            ["uv", "run", "python", str(INTROSPECT)],  # noqa: S607 - trusted tool resolved from PATH
+        proc = subprocess.run(  # noqa: S603 - the one argument that is no literal is this repo's introspector
+            ["uv", "run", "python", str(INTROSPECT)],  # noqa: S607 - uv's place differs per machine; a missing one is reported below
             cwd=SKELETON_DIR,
             capture_output=True,
             text=True,

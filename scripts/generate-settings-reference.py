@@ -47,7 +47,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent
-sys.path.insert(0, str(SCRIPT_DIR))
 
 try:
     from tai42_kit.clients.settings import PostgresConnectionSettings
@@ -215,11 +214,11 @@ def audit_secrets(groups: list[dict]) -> None:
 # factory that only assembles constants; a factory that reaches a module or calls a
 # function computes its value from the generating machine (CPU count, hostname,
 # temp directory, clock), so the page must not carry that machine's value.
-_LITERAL_FACTORIES: frozenset[Callable[[], Any]] = frozenset({list, dict, set, tuple, frozenset})
+_LITERAL_FACTORIES: frozenset[Callable[..., Any]] = frozenset({list, dict, set, tuple, frozenset})
 COMPUTED_DEFAULT = "computed at startup"
 
 
-def _is_literal_factory(factory: Callable[[], Any]) -> bool:
+def _is_literal_factory(factory: Callable[..., Any]) -> bool:
     """True when the factory builds an empty container or only assembles constants.
 
     A constant-assembling factory's code references, beyond its own constants,

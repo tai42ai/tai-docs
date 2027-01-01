@@ -26,6 +26,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from marked_block import replace_marked_block
+from mdx_escape import mdx_code_cell, mdx_table_cell
+
 try:
     from tai42_skeleton.app.kind_status import _GATED_FEATURES
 except ImportError as exc:  # pragma: no cover - environment guard
@@ -42,11 +45,6 @@ DOCS_ROOT = SCRIPT_DIR.parent
 PAGE = DOCS_ROOT / "concepts" / "config-and-secrets.mdx"
 
 BLOCK = "gated-features-table"
-
-sys.path.insert(0, str(SCRIPT_DIR))
-
-from marked_block import replace_marked_block  # noqa: E402
-from mdx_escape import mdx_code_cell, mdx_table_cell  # noqa: E402
 
 
 def render_table() -> str:

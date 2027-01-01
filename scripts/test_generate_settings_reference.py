@@ -34,7 +34,7 @@ The guarantees asserted are:
 from __future__ import annotations
 
 import contextlib
-import importlib.util
+import importlib
 import io
 import sys
 import tempfile
@@ -44,24 +44,14 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from tai42_kit.plugins import parse_plugin_spec
+from tai42_kit.settings import registered_settings
+from tai42_kit.settings import registry as _kit_registry
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
+import _plugin_settings
 
-from tai42_kit.plugins import parse_plugin_spec  # noqa: E402
-from tai42_kit.settings import registered_settings  # noqa: E402
-from tai42_kit.settings import registry as _kit_registry  # noqa: E402
-
-import _plugin_settings  # noqa: E402
-
-# The generator's filename is hyphenated (it is invoked as a script, never
-# imported as a module), so it is loaded by path instead of by ``import``.
-_SPEC = importlib.util.spec_from_file_location(
-    "generate_settings_reference", SCRIPT_DIR / "generate-settings-reference.py"
-)
-generate_settings_reference = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = generate_settings_reference
-_SPEC.loader.exec_module(generate_settings_reference)
+# The generator's filename is hyphenated, which an ``import`` statement cannot name.
+generate_settings_reference = importlib.import_module("generate-settings-reference")
 
 
 GROUPS = [
@@ -128,18 +118,12 @@ def _generator_wired_to(docs_root: Path) -> Iterator[None]:
     keeps the run hermetic while leaving the printed path relative to the docs
     root, exactly as a real run renders it. The originals are always restored.
     """
-    module = generate_settings_reference
-    names = ("load_groups", "update_nav", "DOCS_ROOT", "OUT_FILE")
-    saved = {name: getattr(module, name) for name in names}
-    module.load_groups = lambda: GROUPS
-    module.update_nav = lambda: None
-    module.DOCS_ROOT = docs_root
-    module.OUT_FILE = docs_root / "reference" / "settings.mdx"
-    try:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(generate_settings_reference, "load_groups", lambda: GROUPS)
+        patch.setattr(generate_settings_reference, "update_nav", lambda: None)
+        patch.setattr(generate_settings_reference, "DOCS_ROOT", docs_root)
+        patch.setattr(generate_settings_reference, "OUT_FILE", docs_root / "reference" / "settings.mdx")
         yield
-    finally:
-        for name, value in saved.items():
-            setattr(module, name, value)
 
 
 def test_count_rows_splits_variables_from_group_references() -> None:
@@ -374,7 +358,7 @@ def test_provides_module_group_appears(tmp_path: Path) -> None:
 def test_own_package_module_not_found_aborts(tmp_path: Path) -> None:
     """A missing module INSIDE the plugin's own top-level package is a real
     breakage and aborts the run loudly."""
-    body = "import synthpkg_own.absent_submodule  # noqa: F401\n"
+    body = "import synthpkg_own.absent_submodule\n"
     info = _make_synthetic_plugin(tmp_path, "synthpkg_own", body)
 
     with pytest.raises(ModuleNotFoundError):
@@ -385,7 +369,7 @@ def test_own_package_module_not_found_aborts(tmp_path: Path) -> None:
 def test_foreign_module_not_found_aborts(tmp_path: Path) -> None:
     """A missing module — even a foreign optional dependency — aborts the run loudly,
     naming the plugin, the module, and the missing name."""
-    foreign_body = "import totally_absent_foreign_pkg  # noqa: F401\n"
+    foreign_body = "import totally_absent_foreign_pkg\n"
     broken = _make_synthetic_plugin(tmp_path, "synthpkg_foreign", foreign_body)
 
     with pytest.raises(ModuleNotFoundError) as excinfo:

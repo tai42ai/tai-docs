@@ -20,15 +20,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
 import gen_cli
 import gen_openapi
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 
 
-def _raises(fn, exc=gen_openapi.GenerationError) -> bool:
+def _raises(fn, exc: type[Exception] = gen_openapi.GenerationError) -> bool:
     try:
         fn()
     except exc:
@@ -264,7 +262,7 @@ def test_introspector_fails_loud_without_tai42_cli():
         "sys.meta_path.insert(0, _Absent())\n"
         "runpy.run_path(sys.argv[1], run_name='__main__')"
     )
-    proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
+    proc = subprocess.run(
         [sys.executable, "-c", bootstrap, str(introspect)],
         cwd=str(SCRIPTS_DIR),
         capture_output=True,

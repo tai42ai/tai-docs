@@ -20,16 +20,12 @@ Guarantees asserted:
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import check_docs_refs  # noqa: E402
-from _plugin_settings import BundledEnvNamespaces  # noqa: E402
+import check_docs_refs
+from _plugin_settings import BundledEnvNamespaces
 
 
 def _dist_map() -> dict[str, str]:

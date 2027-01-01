@@ -53,7 +53,7 @@ def _param_dict(param, ctx: click.Context) -> dict | None:
     }
 
 
-def _walk(command, name: str, path: list[str], parent: click.Context) -> dict:
+def _walk(command, name: str, path: list[str], parent: click.Context | None) -> dict:
     ctx = click.Context(command, info_name=name, parent=parent)
     params = []
     for param in command.get_params(ctx):

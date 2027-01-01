@@ -18,15 +18,10 @@ group is built grouped by first-item kind, a ``skill`` listing under "Skills" af
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-
-import gen_plugins  # noqa: E402
+import gen_plugins
 
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 

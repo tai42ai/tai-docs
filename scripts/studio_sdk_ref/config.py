@@ -61,14 +61,10 @@ NAV_PREFIX = "reference/studio-sdk"
 KIND_PROJECT = 1
 KIND_MODULE = 2
 KIND_ENUM = 8
-KIND_ENUM_MEMBER = 16
 KIND_VARIABLE = 32
 KIND_FUNCTION = 64
-KIND_CLASS = 128
 KIND_INTERFACE = 256
-KIND_PROPERTY = 1024
 KIND_METHOD = 2048
-KIND_CALL_SIG = 4096
 KIND_TYPE_ALIAS = 2097152
 
 
@@ -175,19 +171,4 @@ REQUIRED_SYMBOLS = [
     "STUDIO_PLUGIN_API_VERSION",
     "checkPluginApiVersion",
     "__resetContributions",
-]
-
-# Required symbols whose section MUST carry a parameters/props table (functions
-# with parameters, React components, and interfaces). Zero-argument functions and
-# constants legitimately have no table, so they are excluded from this stricter
-# check while still being covered by the heading/signature check above.
-REQUIRED_WITH_TABLE = [
-    "SchemaForm",
-    "ToolPicker",
-    "ExtensionPicker",
-    "ElicitationForm",
-    "StructuredOutput",
-    "PluginContext",
-    "loadPlugin",
-    "checkPluginApiVersion",
 ]

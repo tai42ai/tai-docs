@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import itertools
 import subprocess
 import sys
 from pathlib import Path
@@ -109,12 +110,9 @@ def split_example(text: str) -> tuple[dict[str, str], str]:
     """
     lines = text.splitlines(keepends=True)
     meta: dict[str, str] = {}
-    idx = 0
-    for idx, line in enumerate(lines):  # noqa: B007
-        stripped = line.strip()
-        if not stripped.startswith(META_SIGIL):
-            break
-        entry = stripped[len(META_SIGIL) :].strip()
+    meta_lines = list(itertools.takewhile(lambda line: line.strip().startswith(META_SIGIL), lines))
+    for line in meta_lines:
+        entry = line.strip()[len(META_SIGIL) :].strip()
         if entry:
             if ":" not in entry:
                 raise ValueError(f"malformed metadata line (want '#| key: value'): {line!r}")
@@ -124,11 +122,8 @@ def split_example(text: str) -> tuple[dict[str, str], str]:
                     f"duplicate metadata key {key.strip()!r} — declared twice, one assertion would be silently dropped"
                 )
             meta[key.strip()] = value.strip()
-    else:
-        # Every line was metadata (no body). Advance past the last line.
-        idx = len(lines)
 
-    body_lines = lines[idx:]
+    body_lines = lines[len(meta_lines) :]
     while body_lines and not body_lines[0].strip():
         body_lines.pop(0)
     return meta, "".join(body_lines)
@@ -155,7 +150,7 @@ def _validate(source: Path, suffix: str, body: str) -> None:
             raise ValueError(f"example {source} is empty YAML")
     elif suffix == ".sh":
         proc = subprocess.run(
-            ["bash", "-n"],  # noqa: S607 - trusted tool resolved from PATH
+            ["bash", "-n"],  # noqa: S607 - any bash can parse an example; none of it is run
             input=body,
             text=True,
             capture_output=True,

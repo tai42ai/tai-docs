@@ -70,14 +70,14 @@ def render_comment_text(comment: dict | None) -> str:
 def function_signature(refl: dict, name: str) -> tuple[str, dict]:
     """Return (signature_code, primary_signature)."""
     sig = (refl.get("signatures") or [{}])[0]
-    params = ", ".join(_param_str(p) for p in sig.get("parameters", []) or [])
+    params = [_param_str(p) for p in sig.get("parameters") or []]
     is_async = "async " if (refl.get("flags") or {}).get("isAsync") else ""
     tparams = _type_params_str(sig)
     ret = type_str(sig.get("type"))
-    one_line = f"{is_async}function {name}{tparams}({params}): {ret}"
-    if len(one_line) <= 92 or not sig.get("parameters"):
+    one_line = f"{is_async}function {name}{tparams}({', '.join(params)}): {ret}"
+    if len(one_line) <= 92 or not params:
         return one_line, sig
-    body = ",\n  ".join(_param_str(p) for p in sig.get("parameters"))
+    body = ",\n  ".join(params)
     return f"{is_async}function {name}{tparams}(\n  {body},\n): {ret}", sig
 
 
@@ -152,11 +152,18 @@ def render_members_table(iface: dict, heading: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _signature_and_summary(signature: str, comment: dict | None, id_index: dict[int, dict]) -> list[str]:
+    """The opening every symbol's section shares: its signature block, then its comment's prose when it has any."""
+    parts = [f"```ts\n{signature}\n```\n"]
+    summary = render_comment(comment, id_index)
+    if summary:
+        parts.append(escape_mdx_text(summary) + "\n")
+    return parts
+
+
 def _render_function_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tuple[list[str], set[str]]:
     refs: set[str] = set()
-    parts: list[str] = []
     signature, sig = function_signature(refl, name)
-    summary = render_comment(sig.get("comment") or refl.get("comment"), id_index)
     props_iface = _props_interface(sig, id_index)
     for p in sig.get("parameters", []) or []:
         collect_refs(p.get("type"), refs)
@@ -167,9 +174,7 @@ def _render_function_symbol(refl: dict, name: str, id_index: dict[int, dict]) ->
         refs.add(props_iface["name"])
     else:
         table = render_params_table(sig)
-    parts.append(f"```ts\n{signature}\n```\n")
-    if summary:
-        parts.append(escape_mdx_text(summary) + "\n")
+    parts = _signature_and_summary(signature, sig.get("comment") or refl.get("comment"), id_index)
     if table:
         parts.append(table)
     return parts, refs
@@ -177,7 +182,6 @@ def _render_function_symbol(refl: dict, name: str, id_index: dict[int, dict]) ->
 
 def _render_interface_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tuple[list[str], set[str]]:
     refs: set[str] = set()
-    parts: list[str] = []
     extended = refl.get("extendedTypes") or []
     base = ""
     if extended:
@@ -185,7 +189,6 @@ def _render_interface_symbol(refl: dict, name: str, id_index: dict[int, dict]) -
         for b in extended:
             collect_refs(b, refs)
     signature = f"interface {name}{_type_params_str(refl)}{base}"
-    summary = render_comment(refl.get("comment"), id_index)
     for member in refl.get("children", []) or []:
         collect_refs(member.get("type"), refs)
         for msig in member.get("signatures", []) or []:
@@ -193,9 +196,7 @@ def _render_interface_symbol(refl: dict, name: str, id_index: dict[int, dict]) -
                 collect_refs(p.get("type"), refs)
             collect_refs(msig.get("type"), refs)
     table = render_members_table(refl, "Property")
-    parts.append(f"```ts\n{signature}\n```\n")
-    if summary:
-        parts.append(escape_mdx_text(summary) + "\n")
+    parts = _signature_and_summary(signature, refl.get("comment"), id_index)
     if table:
         parts.append("**Properties**\n\n" + table)
     return parts, refs
@@ -203,13 +204,9 @@ def _render_interface_symbol(refl: dict, name: str, id_index: dict[int, dict]) -
 
 def _render_type_alias_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tuple[list[str], set[str]]:
     refs: set[str] = set()
-    parts: list[str] = []
     collect_refs(refl.get("type"), refs)
     signature = f"type {name}{_type_params_str(refl)} = {type_str(refl.get('type'))}"
-    summary = render_comment(refl.get("comment"), id_index)
-    parts.append(f"```ts\n{signature}\n```\n")
-    if summary:
-        parts.append(escape_mdx_text(summary) + "\n")
+    parts = _signature_and_summary(signature, refl.get("comment"), id_index)
     # A type alias for an object literal renders its fields as a table too.
     decl = (refl.get("type") or {}).get("declaration")
     if isinstance(decl, dict) and decl.get("children"):
@@ -221,26 +218,18 @@ def _render_type_alias_symbol(refl: dict, name: str, id_index: dict[int, dict]) 
 
 def _render_variable_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tuple[list[str], set[str]]:
     refs: set[str] = set()
-    parts: list[str] = []
     collect_refs(refl.get("type"), refs)
     const = "const " if (refl.get("flags") or {}).get("isConst") else "let "
     annotated = type_str(refl.get("type"))
     signature = f"{const}{name}: {annotated}"
-    summary = render_comment(refl.get("comment"), id_index)
-    parts.append(f"```ts\n{signature}\n```\n")
-    if summary:
-        parts.append(escape_mdx_text(summary) + "\n")
+    parts = _signature_and_summary(signature, refl.get("comment"), id_index)
     return parts, refs
 
 
 def _render_enum_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tuple[list[str], set[str]]:
     refs: set[str] = set()
-    parts: list[str] = []
     signature = f"enum {name}"
-    summary = render_comment(refl.get("comment"), id_index)
-    parts.append(f"```ts\n{signature}\n```\n")
-    if summary:
-        parts.append(escape_mdx_text(summary) + "\n")
+    parts = _signature_and_summary(signature, refl.get("comment"), id_index)
     rows = [
         f"| {mdx_code_cell(member.get('name'))} | {mdx_code_cell(type_str(member.get('type')))} | "
         f"{mdx_table_cell(render_comment_text(member.get('comment'))) or '—'} |"
@@ -255,12 +244,8 @@ def _render_enum_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tup
 def _render_other_symbol(refl: dict, name: str, id_index: dict[int, dict]) -> tuple[list[str], set[str]]:
     # Any other exported kind: at minimum a signature line so it is never dropped.
     refs: set[str] = set()
-    parts: list[str] = []
     signature = f"{name}"
-    summary = render_comment(refl.get("comment"), id_index)
-    parts.append(f"```ts\n{signature}\n```\n")
-    if summary:
-        parts.append(escape_mdx_text(summary) + "\n")
+    parts = _signature_and_summary(signature, refl.get("comment"), id_index)
     return parts, refs
 
 
@@ -280,7 +265,7 @@ def render_symbol(
 ) -> str:
     """Render one exported symbol as its MDX section, with a "Related" cross-link line."""
     name = refl["name"]
-    handler = _SYMBOL_RENDERERS.get(refl.get("kind"), _render_other_symbol)
+    handler = _SYMBOL_RENDERERS.get(refl["kind"], _render_other_symbol)
     body_parts, refs = handler(refl, name, id_index)
     parts: list[str] = [f"## {name}\n", *body_parts]
 

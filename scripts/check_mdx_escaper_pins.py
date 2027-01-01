@@ -74,8 +74,11 @@ def _chain_mismatches(installed: Path, key: str, root: Path, packages: dict, see
     return mismatches
 
 
-def pin_mismatches(lock: dict, root: Path) -> list[str]:
-    """Each package mint's page parser under ``root`` loads of the escaper's chain at another version."""
+def compare_pins(lock: dict, root: Path) -> tuple[list[str], int]:
+    """Compare the escaper's chain with the packages mint's page parser under ``root`` loads.
+
+    Returns each package found at another version, and how many of the lockfile's packages were compared.
+    """
     packages = lock["packages"]
     parser = root / "node_modules" / PAGE_PARSER
     if not (parser / "package.json").is_file():
@@ -89,23 +92,23 @@ def pin_mismatches(lock: dict, root: Path) -> list[str]:
             mismatches.append(f"{name}: the escaper locks {packages[key]['version']}, {PAGE_PARSER} resolves no copy")
         else:
             mismatches += _chain_mismatches(installed, key, root, packages, seen)
-    return mismatches
+    return mismatches, len({key for _, key in seen})
 
 
 def main(argv: list[str] | None = None) -> int:
     """Compare the escaper's lockfile with mint's installed tree; exit 1 on any difference."""
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     parser.add_argument("mint_dir", type=Path, help="the directory holding mint's node_modules")
     root = parser.parse_args(argv).mint_dir.resolve()
     if not (root / "node_modules").is_dir():
         raise SystemExit(f"{root}: no node_modules, so no mint install to compare with")
     lock = json.loads(ESCAPER_LOCK.read_text(encoding="utf-8"))
-    mismatches = pin_mismatches(lock, root)
+    mismatches, compared = compare_pins(lock, root)
     for mismatch in mismatches:
         print(mismatch, file=sys.stderr)
     if mismatches:
         return 1
-    print(f"the MDX escaper's {len(lock['packages']) - 1} packages match what {PAGE_PARSER} loads")
+    print(f"the MDX escaper's {compared} packages match what {PAGE_PARSER} loads")
     return 0
 
 

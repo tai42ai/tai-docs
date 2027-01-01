@@ -42,8 +42,8 @@ def emit_spec(dest: Path) -> None:
     if not SKELETON_DIR.is_dir():
         raise GenerationError(f"tai42-skeleton checkout not found at {SKELETON_DIR}")
     try:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell, no untrusted input
-            ["uv", "run", "tai", "openapi", "--out", str(dest)],  # noqa: S607 - trusted tool resolved from PATH
+        proc = subprocess.run(  # noqa: S603 - `tai openapi` with the path its document is written to
+            ["uv", "run", "tai", "openapi", "--out", str(dest)],  # noqa: S607 - uv is what runs the skeleton's own `tai`
             cwd=SKELETON_DIR,
             capture_output=True,
             text=True,
