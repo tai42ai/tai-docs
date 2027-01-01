@@ -184,7 +184,7 @@ def check_distribution_names(docs: list[tuple[str, str]], valid_dists: set[str])
     """Return a problem for each documented ``tai42-<name>`` token absent from ``valid_dists``.
 
     ``valid_dists`` holds every real name such a token may carry: the distributions, the
-    installed ``tai42-*`` console scripts and the ``NON_PACKAGE_NAMES``.
+    installed ``tai42-*`` console scripts and the ``INFRA_REPOS``.
     """
     problems: list[str] = []
     for rel, text in docs:
@@ -193,14 +193,9 @@ def check_distribution_names(docs: list[tuple[str, str]], valid_dists: set[str])
                 problems.append(
                     f"{rel}:{lineno}: '{name}' is not a real distribution, console script or repository "
                     f"(absent from plugins/_registry.json packages, this repo's pyproject sources, "
-                    f"the installed tai42-* console scripts and NON_PACKAGE_NAMES)"
+                    f"the installed tai42-* console scripts and INFRA_REPOS)"
                 )
     return problems
-
-
-# The ``tai42-*`` repositories that ship no distribution. Curated: no source present
-# offline lists them.
-NON_PACKAGE_NAMES: frozenset[str] = frozenset({"tai42-claude-plugin"})
 
 
 # The standalone non-package repos — real repos that ship no PyPI
@@ -218,6 +213,7 @@ INFRA_REPOS: frozenset[str] = frozenset(
         "tai-marketplace",
         "tai-marketplace-web",
         "tai-website",
+        "tai42-claude-plugin",
     }
 )
 
@@ -604,7 +600,7 @@ def evaluate(
     problems: list[str] = []
     notes: list[str] = []
 
-    problems += check_distribution_names(docs, set(dist_map) | _console_script_names() | NON_PACKAGE_NAMES)
+    problems += check_distribution_names(docs, set(dist_map) | _console_script_names() | INFRA_REPOS)
 
     p, n = check_repo_urls(docs, workspace_root)
     problems += p
