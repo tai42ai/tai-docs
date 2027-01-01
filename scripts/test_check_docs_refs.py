@@ -60,7 +60,8 @@ def test_console_script_name_passes() -> None:
 
 def test_non_package_repository_name_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A page naming a tai42-* repository that ships no distribution produces no name problem."""
-    monkeypatch.setattr(check_docs_refs, "load_distribution_map", lambda _root: _dist_map())
+    dist_map = _dist_map()
+    monkeypatch.setattr(check_docs_refs, "load_distribution_map", lambda _root: dist_map)
     (tmp_path / "page.mdx").write_text("Run `/plugin configure tai42@tai42-claude-plugin`.\n", encoding="utf-8")
     problems, _notes = check_docs_refs.evaluate(tmp_path, tmp_path)
     assert not [p for p in problems if "tai42-claude-plugin" in p], problems
