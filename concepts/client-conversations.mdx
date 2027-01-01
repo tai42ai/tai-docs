@@ -90,7 +90,8 @@ working connection serves reaches no route: it is dropped and logged, and the cl
 
 **The programs of a session's turn.** On an `agent` or `session` target:
 
-- **`start_expr`** reads the same payload a tool target's does and builds the whole
+- **`start_expr`** reads the same payload a tool target's does, but for the
+  [result of a file's conversion](#the-files-a-route-converts), and builds the whole
   input, `{text, attachments, unseen}`; `null` builds none — the message ends with no
   turn and stays owed to the thread's next turn. Without it the input is the text and
   the media of the message (of every message the turn gathers, in order) and the lines
@@ -174,6 +175,36 @@ than a person. When a `tool` target's turn asks its caller instead of finishing,
 `resume_expr` resolves them on the next visit — the [door
 contract](/concepts/asking-the-caller#the-door-contract) in full.
 
+### The files a route converts
+
+A route can convert the files its turns hand on, a PDF to text for example. Its `conversions` name
+the formats, one line per format, and the original file always stays.
+[Media conversions](/concepts/media-conversions) explains which tool does the work and
+[how to set the lines](/concepts/media-conversions#set-the-lines-of-a-place); at the create,
+`tai conversations create` takes them as `--convert`:
+
+```bash
+tai conversations create chat-line \
+  --door channel:twilio --target-name chat --runs-as chat-bot \
+  --connection '<connection id>' \
+  --convert application/pdf:text/plain
+```
+
+The lines work whatever the target is; where the result shows depends on it:
+
+- **A `tool` target**, a model call among them, has the result in `converted` on each file of its
+  payload. The route's `start_expr` passes it on
+  ([the fields and the paths](/reference/conversation-bridge#converted-files)).
+- **An `agent` or `session` target** finds the result as a second file beside the original.
+
+On a route into an agent or a session, the route's lines stand in place of the agent template's.
+For a message that came through the route, only the route's lines count: a format they do not name
+reaches the agent as it is, even where the template has a line for it. The template's lines convert
+what reaches the session any other way.
+
+A conversion that fails stops nothing: the target runs with the original file and the error's
+words.
+
 ### Structured participant messages
 
 A participant message is always **text first**. When an inbound message carries a
@@ -222,9 +253,10 @@ in this order.
    [`tai conversations set-person-locale`](/reference/cli/conversations) or
    `PUT /api/conversations/persons/{person_id}/locale` (the same write grant that forgets a
    thread), and read it with `tai conversations get-person`. A later message never changes it.
-3. **The message's own hint** — `ConversationMessage.locale`, which a channel reads from its
-   native inbound where the medium carries one, and which the API message door accepts beside the
-   text.
+3. **The hint of what the person sent** — a message, or the answer to a question. A channel reads
+   it from its native inbound where the medium carries one, the platform's answer page and form
+   page read the browser's `Accept-Language`, and the API message door accepts it beside the text.
+   On a message it is `ConversationMessage.locale`.
 4. **The route's `locale`** (`--locale`) — the language of last resort.
 
 Each tag is followed by its shorter forms, so `de-CH` tries `de-CH` and then `de`. A step that
@@ -232,9 +264,9 @@ names no language is skipped, and the list is empty when none does.
 
 What reads the list:
 
-- **The platform's fixed replies** send the route's text in the first of the languages it is
-  written in, else the built-in English ([the route's reply
-  texts](/reference/conversation-bridge#the-routes-reply-texts)).
+- **The reply texts**, the platform's and the channel's own sentences to the person, are read in
+  the first of the languages the route has the text in, else in the built-in English ([the route's
+  reply texts](/reference/conversation-bridge#the-routes-reply-texts)).
 - **A stored template** follows the list only where the tool that renders it hands the languages
   on: it is then taken in its first stored [locale
   variant](/concepts/storage-and-resources#locale-variants), and `list_format` joins a list in the
@@ -440,9 +472,11 @@ see a channel's reply window before it replies: its payload carries it as
 What the participant reads of a failed turn depends on who sent it:
 
 - **A message the participant sent** — they read the target's own reply when its failure
-  carries one, else the platform's line: the route's own text for it (`reply_texts`), or the
-  built-in one. A session's turn that already sent a reply before it failed, or that was stopped
-  for a newer message, sends no line.
+  carries one, else the route's [reply
+  text](/reference/conversation-bridge#the-routes-reply-texts) for the failure, or the built-in
+  one. A session's turn that already sent a reply before it failed, or that was stopped for a newer
+  message, sends no line. Neither does one stopped before its agent ran, while its files are
+  converted for example: the thread's next turn is handed the message.
 - **An [event](/reference/conversation-bridge#the-event-door)** — the target's own reply is
   delivered when its failure carries one. Otherwise nothing is sent: the participant sent no
   message, so the platform owes them no line.
@@ -544,7 +578,7 @@ starts again at the route default. An explicit thread
 [delete](#conversation-lifetime), or a route delete, reclaims it at once.
 
 `manual` is valid for **every** target — a `manual` `initial_mode`, a `PUT
-…/thread/mode`, and the `set_conversation_mode` builtin all take it, on a `tool` target
+…/thread/mode`, and its tool `set_conversation_thread_mode` all take it, on a `tool` target
 or a session alike.
 
 In `manual` mode the client gets **no automatic answer** to an ordinary inbound: its
@@ -565,10 +599,12 @@ The switch is flipped from outside or from inside the conversation:
 - **On a named thread** — the Studio's [Conversations
   screen](/studio/screens#conversations) toggle, `tai conversations mode-set`, or the
   `PUT …/thread/mode` door.
-- **By the agent itself**, from inside its own turn, with the `set_conversation_mode`
-  builtin tool — it flips the **current** conversation (the thread the turn runs on),
-  so an agent can hand its own conversation off to a human. The tool reads the live
-  thread from the turn context and names none; called outside a turn it refuses loudly.
+- **By the agent itself**, from inside its own turn, with the
+  [operation tool](/concepts/manifest#the-api_tools-block) `set_conversation_thread_mode`
+  (`route_name`, `thread_id`, `mode`), so an agent can hand its own conversation off to a
+  human. Its key needs the write grant of the door. The tool names the thread, so the
+  route's [`start_expr`](/reference/conversation-bridge#route-targets-and-the-tool-programs)
+  has to hand the agent both: it reads them as `.route` and `.thread_id`.
 
 ### Operator messages
 

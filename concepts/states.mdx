@@ -1009,13 +1009,14 @@ back.
 A committed or discarded unit refuses any further stage, commit, discard, or
 deferred call with `StateUnitClosedError` (a `RuntimeError`); `StateUnitSaveFailedError` is one too.
 
-`defer_call(tool, arguments)` queues a tool call to run after all the unit's writes apply, those
+`defer_call(tool, arguments, *, retry=...)` queues a tool call to run after all the unit's writes apply, those
 saved before the commit included: while such a save is pending the call waits, and where it failed
 the call does not run. The arguments must be plain JSON and the tool must exist, or the call is
 refused at once with `DeferredCallRefusedError`. The call runs later under the identity, run attribution,
 state context, and trace the caller had when it deferred it, as an outermost tool dispatch (so
-authorization, retry policy, run recording, and tracing all apply), with the idempotency key
-`<save id>:<index>` in its extras under `tai42/idempotency_key`. A discarded unit drops the
+authorization, run recording, and tracing all apply), with the idempotency key
+`<save id>:<index>` in its extras under `tai42/idempotency_key`. `retry` is the call's
+[retry choice](/concepts/tools-and-extensions#retrying-a-tool-call). A discarded unit drops the
 calls it deferred.
 
 `stage(writes, *, on_outcome=())` also takes the writes to hold for the reply: each write in
@@ -1077,9 +1078,11 @@ sweep runs goes on across a config reload.
 **Per-subject order.** Saves that share a subject apply their records in the order they were
 written. A save applies its records and removes itself in one transaction; when it carries
 deferred calls it moves on to them after the records land, and its calls start only once every
-older save on its subjects is gone, so deferred calls on a subject run in order too. The records part is applied exactly once. A deferred call runs at least once: a
-call interrupted before its end was recorded, most often by a process exit, is re-run only when
-its tool declares `tai42/crash_resume` and an attempt remains, and otherwise the save fails.
+older save on its subjects is gone, so deferred calls on a subject run in order too. The records part is applied exactly once. A deferred call that
+has started and failed is made once more only where its
+[retry choice](/concepts/tools-and-extensions#retrying-a-tool-call) admits the failure. A call
+interrupted before its end was recorded, most often by a process exit, is not started again, since
+its tool may have acted already: it fails the save.
 
 **Readers wait.** A read, write, fold, erase, template-jq call, or write-history read of a
 subject first applies the subject's pending save (or waits for one being applied or not yet due
@@ -1089,7 +1092,8 @@ its pending save. A tool call, a hook or schedule fire, a parked run's continuat
 also apply their subjects' pending saves when they start, and wait for those saves' deferred
 calls to finish, so a run never starts behind its subject's earlier save.
 
-**Failures.** A transient failure (a lost connection, a timeout, an unavailable dependency) is
+**Failures.** A transient failure (a lost connection, a timeout, an unavailable dependency) of
+the records part, or of a deferred call before its tool has started, is
 retried with an exponential backoff from `STATES_OUTBOX_RETRY_BASE_SECONDS`, capped at
 `STATES_OUTBOX_RETRY_CAP_SECONDS`, up to `STATES_OUTBOX_MAX_ATTEMPTS` attempts. Any other
 failure, or the last attempt, marks the save **failed**, and the failure is loud: an ERROR log,
@@ -1097,11 +1101,14 @@ an entry in the operator notifications inbox, the `states_outbox_save_failed` pl
 [Hooks](/concepts/hooks)), and the `tai42_state_outbox_*` metrics (see
 [Observe](/operate/observe)). A wait for the subject's lock that runs out, and a failure met before
 the save's next retry is due, count as no attempt. Each deferred call of a save has its own
-attempts, and an interrupted run counts as one, so a call that keeps being cut ends failed.
+attempts.
 
-A deferred call whose tool answers an error result has failed. It is retried when a mounted MCP
-server was unavailable or timed out; any other error result fails the save at once, and so does a
-call that raises its own `CancelledError`.
+A deferred call whose tool has started and then raises, its own `CancelledError` included, or
+answers an error result fails the save, whatever the error, once the call has had the one more try
+its `retry` may give it: a timeout or a lost connection does not say whether the tool acted. A
+mounted MCP server that is unavailable or times out is such an error. What can fail before the tool
+starts, and is tried again when transient, is the platform's own work ahead of it: binding the
+call's identity, waiting for older saves, authorizing the call and resolving its connection.
 
 ### Held subjects
 
@@ -1166,8 +1173,9 @@ An operator lists the outstanding saves, retries one, or discards one, over the
 commands or the MCP tools.
 
 - **Retry** runs a failed save again with its attempts reset: one that failed before its records
-  applied applies them at once, one that failed at a deferred call goes back to its calls. It
-  answers the save's status after that.
+  applied applies them at once, one that failed at a deferred call goes back to its calls and
+  starts the failed one again, which may repeat what its tool had already done. It answers the
+  save's status after that.
 - **Discard** deletes a failed save, or a write set held for its turn's reply
   (`awaiting_outcome` or `parked`), and releases its subjects. What it had not applied never will
   be; records it had already applied stay.

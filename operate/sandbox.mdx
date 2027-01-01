@@ -93,9 +93,16 @@ tai marketplace install tai42/sandbox-docker
   mount, **not** an env var).
 - Set `SANDBOX_DOCKER_NETFILTER_IMAGE` to the engine's own image, pinned by digest.
   The provider programs the engine's packet filter with a one-shot container of that
-  image on the engine's network namespace, so the image must carry `iptables` and
-  `ip6tables`; the `docker:<version>-dind` images do. It has no default: an image
-  named by a tag alone could change under the filter.
+  image on the engine's network namespace, so the image must carry `ebtables-nft`
+  beside `iptables` and `ip6tables`; the `docker:<version>-dind` images do. It has no
+  default: an image named by a tag alone could change under the filter.
+- The engine host's kernel must offer `nf_tables` with its bridge family. On an engine
+  whose kernel does not, the filter's install fails with the tool's error and no session
+  starts.
+- The filter drops what one session sends to another, on both ways it can take. A packet
+  to a session of another tier is routed between the tier bridges, and is dropped there
+  whatever `TAI_SANDBOX_INTERNAL_CIDRS` names. A frame to a session of the same tier is
+  forwarded on that tier's one bridge, below IP, and is dropped there.
 - No `TAI_MCP_SANDBOX` selector is needed — installing the plugin patches the
   `sandbox_module` in.
 - A session image must provide `sh` and the small set of commands the provider's
@@ -211,7 +218,8 @@ Docker-in-Docker daemon in a privileged container. The compose deployment provid
   the host (a further stack on the same host sets a pair of its own), and
   `TAI_SANDBOX_INTERNAL_CIDRS` built from the two in the application's environment;
 - `SANDBOX_DOCKER_NETFILTER_IMAGE` set to the engine's own image, which the compose
-  file pins by digest, so the filter's helper runs the engine's own `iptables`.
+  file pins by digest, so the filter's helper runs the engine's own `iptables`,
+  `ip6tables` and `ebtables-nft`.
 
 An `egress` session on the same engine reaches none of the deployment's services: the
 filter drops every private range on that tier.
@@ -342,9 +350,10 @@ never bare.
 </Warning>
 
 Each tier's reach is the provider's own filter: on `sandbox-docker`, chains of its own
-on the engine's packet filter, two per tier network: one holds what a session sends through
+on the engine's packet filter. Each tier network has two: one holds what a session sends through
 the engine; the other holds what it sends to the engine's own addresses and only refuses,
-leaving what the tier reaches to the engine host's own firewall rules. They are written at registration, at every
+leaving what the tier reaches to the engine host's own firewall rules. One more, for all the
+tier bridges, drops what a bridge forwards from one session to another. They are written at registration, at every
 reload of the reach and after an engine restart, before the next session or build
 starts — no session runs on an engine whose filter is not installed. On
 `sandbox-local`, rules inside each session's network namespace that nothing the

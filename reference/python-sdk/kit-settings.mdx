@@ -206,15 +206,13 @@ KeyMaterial = Annotated[SecretStr, Field(json_schema_extra={'key_material': True
 `tai42_kit.settings.require.NotConfiguredError`
 
 ```python
-class NotConfiguredError(Exception)
+class NotConfiguredError(CallerFacingError)
 ```
 
 A feature was used while a setting it needs is unset or empty.
 
-Not a `ValueError`: the deployment is at fault, never the value a caller passed.
-
-The message is shown to the user as it stands: it names the feature and the env var to
-set, and never a value, a host or a path.
+Not a `ValueError`: the deployment is at fault, never the value a caller passed. The
+message names the feature and the env var to set.
 
 
 ## ReloadClass
@@ -228,7 +226,7 @@ ReloadClass = Literal['hot', 'recycle', 'excluded']
 
 ## RespawnClassBindings
 
-`tai42_kit.settings.registry.RespawnClassBindings`
+`tai42_kit.settings.respawn_class_env.RespawnClassBindings`
 
 ```python
 class RespawnClassBindings
@@ -343,6 +341,19 @@ One scalar settings field: its reader's qualified name and the field's name.
 |---|---|
 | `group` | `str` |
 | `field` | `str` |
+
+
+## SettingsRegistrations
+
+`tai42_kit.settings.registrations.SettingsRegistrations`
+
+```python
+class SettingsRegistrations
+```
+
+An opaque token for what is registered in the settings package at one moment.
+
+Made by `settings_registrations` and read only by `restore_settings_registrations`.
 
 
 ## StaleHolder
@@ -467,7 +478,7 @@ Parse `user_config` JSON (or empty) and merge it over the defaults.
 `tai42_kit.settings.owned_prefix.UnknownOwnedSettingError`
 
 ```python
-class UnknownOwnedSettingError(ValueError)
+class UnknownOwnedSettingError(ValueError, CallerFacingError)
 ```
 
 An env name under an owned settings prefix names no registered setting.
@@ -475,7 +486,7 @@ An env name under an owned settings prefix names no registered setting.
 
 ## bind_respawn_class_env
 
-`tai42_kit.settings.registry.bind_respawn_class_env`
+`tai42_kit.settings.respawn_class_env.bind_respawn_class_env`
 
 ```python
 bind_respawn_class_env() -> None
@@ -488,24 +499,9 @@ a group registered later binds its own fields at its registration. Overwrites ev
 an earlier bind recorded.
 
 
-## bind_unbound_respawn_class_env
-
-`tai42_kit.settings.registry.bind_unbound_respawn_class_env`
-
-```python
-bind_unbound_respawn_class_env() -> None
-```
-
-Bind every registered respawn-class field that holds no binding under the process env as it is now.
-
-Called once the resources behind the current env are committed: a group whose binding a
-restore dropped is bound under the env those resources were built under. A field already
-bound keeps its binding. Nothing is bound while no lifespan has bound the respawn-class env.
-
-
 ## changes_only_by_respawn
 
-`tai42_kit.settings.registry.changes_only_by_respawn`
+`tai42_kit.settings.respawn_class_env.changes_only_by_respawn`
 
 ```python
 changes_only_by_respawn(cls: type[BaseSettings]) -> bool
@@ -936,6 +932,28 @@ Raise `UnknownOwnedSettingError` naming every unknown key; no-op when none.
 | `service_link_env` | `Mapping[str, str] \| None` | `None` | — |
 
 
+## register_settings_again
+
+`tai42_kit.settings.registry.register_settings_again`
+
+```python
+register_settings_again(packages: Collection[str]) -> None
+```
+
+Register every group a restore took out whose module lies in one of `packages` and is still imported.
+
+`packages` are top-level package names. A module that stays cached defines its classes once, so an
+&#x69;mport of it registers nothing. Each registration is a definition's own: the listeners are called
+and the respawn-class fields bound. A class its module holds no more, or whose module is
+imported no more, is let go of unregistered.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `packages` | `Collection[str]` | — | — |
+
+
 ## register_settings_reset
 
 `tai42_kit.settings.cache_registry.register_settings_reset`
@@ -1027,7 +1045,7 @@ Drop every registered settings cache, then run the reset hooks.
 
 ## respawn_class_bindings
 
-`tai42_kit.settings.registry.respawn_class_bindings`
+`tai42_kit.settings.respawn_class_env.respawn_class_bindings`
 
 ```python
 respawn_class_bindings() -> RespawnClassBindings
@@ -1038,7 +1056,7 @@ The respawn-class bindings held now, for `restore_respawn_class_bindings` to put
 
 ## respawn_class_env_drift
 
-`tai42_kit.settings.registry.respawn_class_env_drift`
+`tai42_kit.settings.respawn_class_env.respawn_class_env_drift`
 
 ```python
 respawn_class_env_drift() -> frozenset[str]
@@ -1079,7 +1097,7 @@ instances are judged when its epoch retires.
 
 ## restore_respawn_class_bindings
 
-`tai42_kit.settings.registry.restore_respawn_class_bindings`
+`tai42_kit.settings.respawn_class_env.restore_respawn_class_bindings`
 
 ```python
 restore_respawn_class_bindings(bindings: RespawnClassBindings) -> None
@@ -1087,16 +1105,36 @@ restore_respawn_class_bindings(bindings: RespawnClassBindings) -> None
 
 Put back the respawn-class bindings `bindings` holds, dropping every binding made since.
 
-A group registered since keeps its registration and holds no binding until it registers
-again (a module re-import) or `bind_unbound_respawn_class_env` binds it, under the env
-then. A module that stays imported never registers again, so its fields stay unbound until
-that call.
+A field that first bound since is bound again when its group next registers, under the env then.
 
 **Parameters**
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `bindings` | `RespawnClassBindings` | — | — |
+
+
+## restore_settings_registrations
+
+`tai42_kit.settings.registrations.restore_settings_registrations`
+
+```python
+restore_settings_registrations(registrations: SettingsRegistrations) -> None
+```
+
+Put back what `registrations` holds, no listener called.
+
+The settings groups, the declared env readers and the respawn-class bindings become exactly those
+held. A group first registered since leaves the registry until its class is defined again (a module
+re-import) or `register_settings_again` registers it. Each cached accessor
+held builds with the constructor it had, its values dropped where that one was replaced, and each
+reset hook held is the function it was; an accessor or a hook first registered since stays.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `registrations` | `SettingsRegistrations` | — | — |
 
 
 ## settings_birth_mark
@@ -1197,6 +1235,17 @@ Every registered scalar settings field the env name `name` can set; empty when i
 | `name` | `str` | — | — |
 
 
+## settings_registrations
+
+`tai42_kit.settings.registrations.settings_registrations`
+
+```python
+settings_registrations() -> SettingsRegistrations
+```
+
+What is registered in the settings package now, for `restore_settings_registrations` to put back.
+
+
 ## settings_value_refusals
 
 `tai42_kit.settings.value_refusals.settings_value_refusals`
@@ -1256,7 +1305,7 @@ Nothing is dropped.
 
 ## unbind_respawn_class_env
 
-`tai42_kit.settings.registry.unbind_respawn_class_env`
+`tai42_kit.settings.respawn_class_env.unbind_respawn_class_env`
 
 ```python
 unbind_respawn_class_env() -> None
@@ -1292,4 +1341,24 @@ reported like any unknown name.
 |---|---|---|---|
 | `keys` | `Iterable[str]` | — | — |
 | `service_link_env` | `Mapping[str, str] \| None` | `None` | — |
+
+
+## unset_required_settings
+
+`tai42_kit.settings.require.unset_required_settings`
+
+```python
+unset_required_settings(group: type[BaseSettings]) -> tuple[str, ...]
+```
+
+The env vars of the required settings of `group` the deployment has not set, in the group's field order.
+
+`()` when the group reads. A refusal of a set value propagates: a wrong value is the deployment's
+fault, said where the group is read, never folded into "not set".
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `group` | `type[BaseSettings]` | — | — |
 

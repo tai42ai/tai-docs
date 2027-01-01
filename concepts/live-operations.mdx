@@ -79,13 +79,14 @@ once the bound identity's key stops carrying authority.
 
 ## The mutation pipeline
 
-A mutating operation runs one pipeline: it **validates** the change, **persists**
-it transactionally to durable config, **reloads** the calling process, then
-**broadcasts** it on the [worker bus](/concepts/worker-bus) and awaits a per-worker
+An operation that changes the manifest or env runs one pipeline: it **validates** the change,
+**builds** the calling process's serving generation under it off to the side, **persists** it
+transactionally to durable config, **swaps** the built generation in, then **broadcasts** it on the [worker bus](/concepts/worker-bus) and awaits a per-worker
 outcome from every worker on that bus (each skeleton major has
 [a bus of its own](/concepts/worker-bus#two-skeleton-majors-on-one-namespace)). Persist-before-broadcast is why a
 mutation survives a restart and why the persisted state and the live state cannot
-drift apart through a supported path.
+drift apart through a supported path. Build-before-persist is why a config the server cannot
+start with is [refused and never stored](/concepts/config-and-secrets#how-a-config-change-is-written).
 
 The broadcast reaches every process on the bus — serving HTTP workers and any
 backend runtime alike — not just the one that received the request. Fan-out is the
@@ -108,11 +109,11 @@ validate step, naming `HOOKS_REDIS_URL`; the same holds for the bus. A multi-wor
 would leave it without the bus or with either store in-memory is refused at the
 validate step too, naming the setting.
 
-A [settings-profile](/concepts/config-and-secrets#settings-profiles) apply extends
-this pipeline at the reload step: instead of refreshing in place it builds a fresh
-serving **epoch** off to the side under the proposed env and swaps it in atomically,
-retiring the old one — a failed build is discarded with the old surface still
-serving. This same epoch build backs a plugin install or upgrade: any reload that
+The build step makes a fresh serving **epoch** off to the side under the proposed manifest
+and env and swaps it in atomically, retiring the old one — a failed build is discarded
+with the old surface still serving. A
+[settings-profile](/concepts/config-and-secrets#settings-profiles) apply, an env write and
+a plugin install or upgrade all run it: any reload that
 rebuilds the serving surface re-imports each plugin package and its route-sibling
 modules and re-registers the declared routes, so a plugin's HTTP surface — a
 router or middleware, a channel's inbound webhook — comes live on the epoch swap
@@ -162,7 +163,9 @@ web chat's send) that arrives during a reload is answered the same retriable `50
 nothing of it is recorded, so the vendor's redelivery is processed in full. A
 conversation door tool reached off the HTTP gate — from a hook, a schedule, an agent's
 tool call, or a detached run — fails loudly with the `unavailable` error kind instead of
-running, and is retried only where the tool's retry policy opts in.
+running. Its call is made once more only where its
+[retry choice](/concepts/tools-and-extensions#retrying-a-tool-call) is `not_known` or
+`returned_failure`.
 
 A plugin route opts into the same refusal by declaring `reload_gated` on its
 registration; the route surface enforces it around the handler.
@@ -225,8 +228,9 @@ kind gets one status row, in one of these states:
 - **default** — nothing is configured, but a built-in fallback is serving in its
   place (the no-op monitoring recorder, or the file config provider). The kind
   works; it is just running on the built-in.
-- **off** — nothing is registered and the kind has no built-in fallback. This is
-  a legal, reported state, not an error.
+- **off** — nothing is registered and the kind has no built-in fallback, or a
+  setting the kind needs is not configured or cannot be read; the row names it.
+  This is a legal, reported state, not an error.
 
 The same rows surface three ways: printed as a `[kinds]` summary block in the
 server's startup log (and again after any in-place reload), served at the authed
@@ -236,6 +240,10 @@ table](/studio/admin-console#the-kinds-table). Read them from a terminal with:
 ```bash
 tai system kinds
 ```
+
+[`tai doctor`](/reference/cli/doctor) prints the row of each [gated
+feature](/concepts/config-and-secrets#off-behavior-per-feature) too, read from the
+settings without a running server.
 
 One state carries an explicit heads-up: when monitoring is running on its
 **default** (the no-op recorder — no monitoring plugin installed), the startup

@@ -11,8 +11,9 @@ and says what happens when it is missing.
 A missing service shows up in one of these ways:
 
 - **Boot refused.** The server does not start, and the error says why.
-- **Off.** The feature reports itself off. Reads answer empty and writes answer `501`
-  with a code that names the feature (see [What OFF looks like](/concepts/config-and-secrets#what-off-looks-like)).
+- **Off.** The feature reports itself off. Writes answer `501` with a code that names the
+  feature. Reads answer empty, or the same `501` for some features (see
+  [What OFF looks like](/concepts/config-and-secrets#what-off-looks-like)).
 - **In memory.** The feature works inside one process only, and boot logs a `WARNING`
   where the table says so.
 - **Fails at first use.** Boot succeeds. The first call that needs the service raises
@@ -83,10 +84,12 @@ Two defaults need a service unless you change them:
 | Schedules | An execution backend plugin that exposes scheduling | — | Answers `501`. |
 | Storage | A storage provider plugin for the stored files; beside it, for a second `tai serve` worker or a registered execution backend, Postgres (the `skeleton` database) for the stored files' records | `storage_module` in the manifest, `TAI_DATABASE_<NAME>_PG_*` | No storage provider: answers `501`. One worker and no execution backend: the records are kept in the storage provider. A second worker or an execution backend with no Postgres: every stored-file door answers `501 the stored file store is not configured: set TAI_DATABASE_<NAME>_PG_PASSWORD`. |
 | Inbound media | A storage provider plugin for the bytes, and the conversations store for each file's record | `storage_module` in the manifest, `CONVERSATIONS_REDIS_URL`, `MEDIA_INGEST_*` | No storage provider: every inbound file is rejected, the sender reads `That attachment could not be received.`, and a web chat upload answers `503` with `media_store_unavailable`. See [Inbound media](/operate/storage#inbound-media). |
+| Publishing | Postgres (the `skeleton` database), and the deployment's public address, a host name and not an IP | `TAI_PUBLIC_BASE_URL`, `TAI_PUBLICATIONS_DOMAIN`, `TAI_DATABASE_<NAME>_PG_*` | Off: every publishing read and write answers `501 publishing-not-configured` naming the setting that is missing; the published surface answers no host. See [Publishing](/operate/publications). |
 
 [`tai doctor`](/reference/cli/doctor) checks some of these services, reading the
-settings as the server does, the stored settings included. It counts an unconfigured one as
-a failure and exits non-zero, and it does not check every Redis feature.
+settings as the server does, the stored settings included. It counts an unconfigured
+database or connector store Redis as a failure and exits non-zero, and it does not connect to
+every feature's Redis.
 
 ## Plugins
 
@@ -103,11 +106,11 @@ a failure and exits non-zero, and it does not check every Redis feature.
 | [`connector-atlassian`](/plugins/tai42/connector-atlassian), [`connector-github`](/plugins/tai42/connector-github), [`connector-google`](/plugins/tai42/connector-google), [`connector-slack`](/plugins/tai42/connector-slack) | The vendor's OAuth app, and the core connectors store | None: an administrator stores the app with `tai connectors vendor-app set <connector>` | Starting a connection is refused: `the sign-in at <issuer> needs client credentials: an administrator sets them on the connector`. |
 | [`mcp-dynamic-postgres`](/plugins/tai42/mcp-dynamic-postgres) | Postgres | `PG_HOST`, `PG_DB`, `PG_USER`, `PG_PASSWORD` | The server fails at startup without `PG_DB`, `PG_USER` or `PG_PASSWORD`. |
 | [`monitoring-langfuse`](/plugins/tai42/monitoring-langfuse) | A Langfuse project and an OTLP endpoint | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | When `monitoring_module` selects it, boot is refused without the three `LANGFUSE_*` keys. |
-| [`sandbox-docker`](/plugins/tai42/sandbox-docker) | A Docker daemon | `SANDBOX_DOCKER_HOST` | The sandbox reaper stops soon after start, `/ready` answers `503`, and the process exits. |
+| [`sandbox-docker`](/plugins/tai42/sandbox-docker) | A Docker daemon | `SANDBOX_DOCKER_HOST`, `SANDBOX_DOCKER_NETFILTER_IMAGE` | The kinds summary reports `sandbox` **off**, naming the setting; boot is then refused: the sandbox's registration reads both. |
 | [`sandbox-local`](/plugins/tai42/sandbox-local) | A Linux host with the namespace tools and unprivileged user namespaces, and a local directory | `SANDBOX_LOCAL_ROOT` | A session create is refused, naming the missing tool or the step the host denies. |
-| [`storage-local`](/plugins/tai42/storage-local) | A local directory | `STORAGE_LOCAL_ROOT_PATH` | Fails at first use. |
-| [`storage-s3`](/plugins/tai42/storage-s3) | S3 or S3-compatible object storage | `STORAGE_S3_BUCKET`, `STORAGE_S3_*` | Fails at first use. |
-| [`storage-github`](/plugins/tai42/storage-github) | A GitHub repository and a token | `STORAGE_GITHUB_USERNAME`, `STORAGE_GITHUB_REPO`, `STORAGE_GITHUB_TOKEN` | Fails at first use. |
+| [`storage-local`](/plugins/tai42/storage-local) | A local directory | `STORAGE_LOCAL_ROOT_PATH` | The kinds summary reports `storage` **off**, naming the setting; a call fails. With one worker, no `skeleton` database and no execution backend, boot is refused. |
+| [`storage-s3`](/plugins/tai42/storage-s3) | S3 or S3-compatible object storage | `STORAGE_S3_BUCKET`, `STORAGE_S3_*` | The kinds summary reports `storage` **off**, naming the setting; a call fails. With one worker, no `skeleton` database and no execution backend, boot is refused. |
+| [`storage-github`](/plugins/tai42/storage-github) | A GitHub repository, and a token for every write and for a private repository | `STORAGE_GITHUB_USERNAME`, `STORAGE_GITHUB_REPO`, `STORAGE_GITHUB_TOKEN` | The kinds summary reports `storage` **off**, naming the setting; a call fails. With one worker, no `skeleton` database and no execution backend, boot is refused. An unset token leaves `storage` on: a public repository is still read. |
 | [`toolbox`](/plugins/tai42/toolbox) | Nothing. `classify` and `generate_embeddings` need an LLM or embedding provider. | — | — |
 | [`tools-elevenlabs`](/plugins/tai42/tools-elevenlabs), [`tools-github`](/plugins/tai42/tools-github), [`tools-stripe`](/plugins/tai42/tools-stripe) | The core connectors store, and a connection the caller may use | None: a person connects with `tai connections connect <connector> --way <way>` | A tool call with no connection is refused: `you have no <noun> for <service>: connect it`. |
 | [`tools-twilio`](/plugins/tai42/tools-twilio), [`tools-whatsapp`](/plugins/tai42/tools-whatsapp) | The channel plugin of the same vendor, whose connector they use, and a connection of it the caller may use | None: a person connects with `tai connections connect <connector> --way <way>` | An install without the channel plugin is refused. A tool call with no connection is refused: `you have no <noun> for <service>: connect it`. |
@@ -118,7 +121,7 @@ a failure and exits non-zero, and it does not check every Redis feature.
 | Plugin | What it needs | Setting | Without it |
 | --- | --- | --- | --- |
 | `config-kubernetes` | The Kubernetes API (read and update the Secret, read and patch the ConfigMap, and `get`, `create`, `update` and `delete` on `coordination.k8s.io` leases for the exclusive write span), and the worker bus | `TAI_CONFIG_MODE=kubernetes`, `CONFIG_K8S_*` (`CONFIG_K8S_WRITE_LEASE_NAME` names the Lease) | No bus: boot is refused. Without the Lease permissions, every config write fails with a permission-denied error. |
-| `sandbox-kubernetes` | The Kubernetes API for `sandboxclaims` in the sandbox-only namespace, and reads of its `sandboxwarmpools` and `sandboxtemplates`; the daemon token file | `SANDBOX_K8S_NAMESPACE`, `SANDBOX_K8S_SANDBOXD_TOKEN_FILE`, `SANDBOX_K8S_*` | Boot is refused without `SANDBOX_K8S_NAMESPACE` or `SANDBOX_K8S_SANDBOXD_TOKEN_FILE`: the sandbox's registration reads both. |
+| `sandbox-kubernetes` | The Kubernetes API for `sandboxclaims` in the sandbox-only namespace, and reads of its `sandboxwarmpools` and `sandboxtemplates`; the daemon token file | `SANDBOX_K8S_NAMESPACE`, `SANDBOX_K8S_SANDBOXD_TOKEN_FILE`, `SANDBOX_K8S_*` | Without `SANDBOX_K8S_NAMESPACE` or `SANDBOX_K8S_SANDBOXD_TOKEN_FILE` the kinds summary reports `sandbox` **off**, naming the setting; boot is then refused: the sandbox's registration reads both. |
 | `identity-oidc` | An OIDC issuer | `TAI_IDENTITY_OIDC_ISSUER`, `TAI_IDENTITY_OIDC_AUDIENCE` | Boot is refused without them, or when the issuer's discovery or JWKS cannot be fetched. |
 | `accounts-oidc` | OIDC issuers, plain Redis for sessions and login state, and Postgres for the invitation flow | `TAI_ACCOUNTS_OIDC_*`, `TAI_ACCOUNTS_OIDC_REDIS_URL`, `TAI_DB_BINDING_TAI42_ACCOUNTS_OIDC`, `TAI_PUBLIC_BASE_URL` | Boot is refused without `TAI_ACCOUNTS_OIDC_STATE_KEY` and `TAI_PUBLIC_BASE_URL`, when an issuer cannot be reached, or when its Redis (`TAI_ACCOUNTS_OIDC_REDIS_URL`, or `TAI_DEFAULT_REDIS_URL` when unset) is unset, unreachable, or lacks `GETDEL` (Redis 6.2 or later). `/ready` answers `503` when that Redis stops answering. |
 

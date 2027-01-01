@@ -39,7 +39,7 @@ checks, and their own pytest suite.
 ### Generated reference
 
 - `GENERATED_PATHS` in `scripts/check_drift.py` names the files the offline generators
-  write. Where it names a hand-written page, only the marked table in it is generated.
+  write. Where it names a hand-written page, only the marked tables in it are generated.
 - `plugins/` is written by `scripts/gen_plugins.py` from the marketplace registry, except
   the pages its `HAND_AUTHORED_PAGES` names.
 - `reference/api` is the HTTP API section, rendered from the generated `openapi.json`.

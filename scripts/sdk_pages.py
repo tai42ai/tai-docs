@@ -65,7 +65,7 @@ PAGES: list[dict] = [
         "title": "Storage (tai42_contract.storage)",
         "description": "The Storage protocol a storage provider implements.",
         "icon": "database",
-        "modules": ["tai42_contract.storage"],
+        "modules": ["tai42_contract.storage", "tai42_contract.needed_settings"],
     },
     {
         "slug": "contract-backend",
@@ -91,6 +91,16 @@ PAGES: list[dict] = [
         "description": "The Channel protocol a delivery channel plugin implements.",
         "icon": "paper-plane",
         "modules": ["tai42_contract.channels"],
+    },
+    {
+        "slug": "contract-publications",
+        "title": "Publications (tai42_contract.publications)",
+        "description": (
+            "The PublishedPageKind protocol a plugin's page kind implements, and the publication's version body "
+            "and settings models."
+        ),
+        "icon": "globe",
+        "modules": ["tai42_contract.publications"],
     },
     {
         "slug": "contract-accounts",
@@ -376,6 +386,7 @@ REQUIRED_SYMBOLS = [
     "Sandbox",
     "Storage",
     "Channel",
+    "PublishedPageKind",
     "PluginSpec",
     "fastmcp",
     "fetch_url",

@@ -11,7 +11,7 @@ Two guarantees are asserted:
 1. Coverage — the real skeleton ``_GATED_FEATURES`` registry renders one table row
    per gated feature (with its enabling var and ``off`` kinds-row cell), and that
    table injects cleanly between the concept page's markers.
-2. Fail-loud — missing markers, reversed markers, and an empty registry each make
+2. Fail-loud — reversed markers and an empty registry each make
    the generator exit non-zero and write NOTHING (never a blank or partial table).
 """
 
@@ -26,9 +26,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import gen_gated_features  # noqa: E402
+from marked_block import markers, replace_marked_block  # noqa: E402
 
-START = gen_gated_features.START_MARKER
-END = gen_gated_features.END_MARKER
+START, END = markers(gen_gated_features.BLOCK)
 
 
 # --- coverage --------------------------------------------------------------
@@ -44,13 +44,15 @@ def test_real_registry_renders_and_injects() -> None:
     # One header, one divider, one row per gated feature.
     assert len(table.splitlines()) == len(features) + 2
 
-    # Every feature contributes a row naming its enabling var and its ``off`` kinds row.
+    # Every feature contributes a row naming its enabling vars and its ``off`` kinds row.
     for feature in features:
-        assert f"`{feature.enabling_var()}`" in table
+        assert f"| {', '.join(f'`{var}`' for var in feature.vars())} |" in table
         assert f"`{feature.kind}` reports `off`" in table
 
+    assert "| Connectors store | `TAI_DATABASE_DEFAULT_PG_PASSWORD`, `CONNECTORS_KEK` |" in table
+
     page = f"intro\n\n{START}\n\nOLD TABLE\n\n{END}\n\noutro\n"
-    updated = gen_gated_features.inject(page, table)
+    updated = replace_marked_block(page, gen_gated_features.BLOCK, table)
     assert table in updated
     assert "OLD TABLE" not in updated
     assert updated.startswith("intro")
@@ -59,23 +61,6 @@ def test_real_registry_renders_and_injects() -> None:
 
 
 # --- fail-loud -------------------------------------------------------------
-
-
-def test_inject_missing_markers_fails_loud() -> None:
-    """A page without the markers -> SystemExit(non-zero)."""
-    with pytest.raises(SystemExit) as excinfo:
-        gen_gated_features.inject("a page with no markers at all", "TABLE")
-    assert excinfo.value.code != 0
-    print("  fail-loud (missing markers): SystemExit(non-zero)")
-
-
-def test_inject_reversed_markers_fails_loud() -> None:
-    """END before START -> a CLEAN SystemExit, not a bare ValueError."""
-    page = f"prose\n{END}\nmiddle\n{START}\nrest"
-    with pytest.raises(SystemExit) as excinfo:
-        gen_gated_features.inject(page, "TABLE")
-    assert excinfo.value.code != 0
-    print("  fail-loud (reversed markers): clean SystemExit(non-zero)")
 
 
 def test_render_table_empty_registry_fails_loud(monkeypatch) -> None:
@@ -105,8 +90,6 @@ def test_main_no_partial_write_on_bad_markers(tmp_path: Path, monkeypatch) -> No
 def main() -> int:
     print("test_gen_gated_features:")
     test_real_registry_renders_and_injects()
-    test_inject_missing_markers_fails_loud()
-    test_inject_reversed_markers_fails_loud()
     print("test_gen_gated_features: OK (run under pytest for the monkeypatch cases)")
     return 0
 

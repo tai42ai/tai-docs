@@ -1,0 +1,188 @@
+---
+title: "Publications"
+description: "Turn publishing on: the platform's address, the publish domain, what the front door must do, the certificates, and what publishing costs."
+icon: "globe"
+---
+
+[Publications](/concepts/publications) are served at hosts of their own, beside the platform's. To
+offer them you set the platform's address, choose a domain they stand under, and have your front
+door bring requests for those hosts to the platform.
+
+## Turn publishing on
+
+Publishing needs the platform's public address, `TAI_PUBLIC_BASE_URL`:
+
+```bash
+TAI_PUBLIC_BASE_URL=https://tai.example.net
+```
+
+It is `https`, or `http` on a loopback host alone. Every published address takes its scheme and its
+port from it.
+
+Publishing is [off](/concepts/config-and-secrets#off-behavior-per-feature) while one of these is
+missing, and every publishing read and write then answers `501 publishing-not-configured`, naming
+the setting to give:
+
+- `TAI_PUBLIC_BASE_URL` is unset;
+- the publish domain is an IP address: a base URL such as `http://127.0.0.1:8000` needs
+  `TAI_PUBLICATIONS_DOMAIN` set to a name;
+- the `skeleton` database, which holds the publications, is not configured.
+
+Files and apps also need a [storage provider](/operate/storage) for their bytes, and an app a
+[sandbox provider](/operate/sandbox) to run in.
+
+`tai publications info` prints the publish domain in force and where it comes from, or the refusal
+while publishing is off.
+
+## The publish domain
+
+Every publication stands one level under the publish domain: `notes.pub.example.com` where the
+domain is `pub.example.com`.
+
+```bash
+TAI_PUBLICATIONS_DOMAIN=pub.example.com
+```
+
+The value is a bare host name, with no scheme, port or path. Unset, the publish domain is the
+platform's own host: a platform at `tai.example.net` publishes at `notes.tai.example.net`.
+
+**Give publications a domain registered apart from the platform's.** A web page may set a cookie
+for any parent domain its host stands under, and the browser then sends that cookie to every host
+of that domain. A page at `notes.tai.example.net` can so set a cookie the browser also sends to
+the platform. The platform acts on no such cookie: the Studio sends its key in a header, and the
+web chat reads only a cookie no other host can set. A separate domain removes the reach itself.
+
+A subdomain beside the platform's, such as `pub.example.net` next to `tai.example.net`, still
+shares the parent `example.net`, so it does not separate the two.
+
+## The front door
+
+The platform tells a published host from its own by the request's `Host` header. Your reverse
+proxy, load balancer or Ingress needs five things:
+
+1. **DNS.** A record for `*.<publish domain>`, and one for each custom domain, pointing at the
+   front door.
+2. **A route.** Requests for all of those hosts go to the platform's port, the same one the
+   platform's own host goes to.
+3. **The `Host` header unchanged.** The platform reads no forwarded header for the host, so a front
+   door that rewrites `Host` hides every publication.
+4. **Certificates.** One [wildcard](#the-wildcard-certificate) for the publish domain, and one for
+   each [custom domain](#custom-domains).
+5. **To be declared.** Name the front door in `TAI_RATE_LIMIT_TRUSTED_PROXIES`, by address, or in
+   `TAI_RATE_LIMIT_TRUSTED_HOPS`, by how many proxies there are.
+
+An undeclared front door is, to the platform, the client of every request. All visitors of all
+publications then share one flood budget, and one busy page can have all of them answered `429`.
+Declared, each visitor has a budget of their own. See [Which client a request is
+from](/concepts/access-control#which-client-a-request-is-from).
+
+The platform writes no DNS record, ends no TLS and issues no certificate.
+
+## The certificates
+
+### The wildcard certificate
+
+One certificate for `*.<publish domain>` covers every publication and every preview address, so a
+publish never touches a certificate. You obtain it yourself: a certificate authority issues a
+wildcard on a DNS-01 challenge.
+
+### Custom domains
+
+People add custom domains without you, so their certificates are best issued on demand. Before it
+asks for one, the front door asks the platform whether the domain is in use:
+
+```
+GET /api/publishing/tls-ask?domain=<host>
+```
+
+The answer is `200` where the host is the custom domain of an enabled publication, else `404`, with
+no body either way. The route is public.
+
+[Caddy](https://caddyserver.com/docs/automatic-https#on-demand-tls) 2 asks exactly this. With the
+platform at `tai.example.net`, listening on port 8000 of the same machine, and the publish domain
+`pub.example.com`:
+
+```
+{
+	on_demand_tls {
+		ask https://tai.example.net/api/publishing/tls-ask
+	}
+}
+
+tai.example.net {
+	reverse_proxy 127.0.0.1:8000
+}
+
+*.pub.example.com {
+	tls /etc/caddy/pub.example.com/fullchain.pem /etc/caddy/pub.example.com/privkey.pem
+	reverse_proxy 127.0.0.1:8000
+}
+
+https:// {
+	tls {
+		on_demand
+	}
+	reverse_proxy 127.0.0.1:8000
+}
+```
+
+- The two files are the wildcard certificate and its key.
+- The last block serves every other host, the custom domains, and gets a certificate only for one
+  the platform answers `200` for.
+- `reverse_proxy` passes the visitor's `Host` through as it came.
+- Declare the address the platform sees Caddy at. With both on one machine and no container
+  between them, that is `TAI_RATE_LIMIT_TRUSTED_PROXIES=["127.0.0.1"]`.
+
+## A local install
+
+On your own machine publishing needs neither a domain nor a front door:
+
+```bash
+TAI_PUBLIC_BASE_URL=http://localhost:8000
+```
+
+A publication then stands at `http://notes.localhost:8000`. Chromium-based browsers take every name
+under `.localhost` to your own machine; another client needs a resolver that does the same. Write
+`localhost`, not `127.0.0.1`: an address has no names under it.
+
+## How long an app may take to start
+
+A request that finds an app down starts it and waits.
+`TAI_PUBLICATIONS_START_TIMEOUT_SECONDS`, 60 by default, is how long the app has to listen on its
+port. After that the start is ended and the visitor gets a `502` page. A front door that gives up
+sooner than this answers the visitor before the app can.
+
+## The size of a version
+
+`TAI_PUBLICATIONS_MAX_VERSION_BYTES`, 268435456 by default (256 MiB), is the largest version in the
+deployment, and no person's own limit may be above it. The publish route accepts a request body of
+twice that size, which leaves room for what an upload carries around its files; the files
+themselves are held to the person's limit.
+
+An app's folder must also fit `TAI_SANDBOX_PUT_FILE_MAX_BYTES`, since it is copied into a sandbox.
+
+## Publishing without going live
+
+`TAI_PUBLICATIONS_NOT_LIVE_PER_PERSON` is off by default. An administrator grants it to one person
+with `tai limits set <person> --publish-not-live on`.
+
+The grant costs compute. An app's version published this way runs in a second sandbox, under the
+same sandbox profile as the live one, and counts in no limit. It starts only when somebody opens its
+preview address, and sleeps after the profile's idle time.
+
+## What the files archive weighs
+
+A backup document holds the publications and not their files. The files travel in [the publication
+files archive](/operate/backup-and-restore#the-publication-files-archive), one tar of every version
+of every publication. Versions are kept until their publication is deleted, so it grows with every
+publish.
+
+An import takes an archive of at most `TAI_BACKUP_MAX_ARCHIVE_BYTES`, 68719476736 by default
+(64 GiB). An export has no bound, so raise the setting before you restore a larger one.
+
+## See also
+
+- [Publications](/concepts/publications) — what is published, and by whom.
+- [Settings reference](/reference/settings) — every setting named here.
+- [TLS and the front door](/operate#tls-and-the-front-door) — the front door of the platform itself.
+- [Back up and restore](/operate/backup-and-restore) — the document and the archive.

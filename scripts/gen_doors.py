@@ -114,9 +114,11 @@ IDENTITY_ROWS: tuple[tuple[str, str, str], ...] = (
     (
         "`record`",
         "The fired record's own key, `runs_as`, checked against its fingerprint and against the record's current "
-        "owner; for the `engine` door, the session's own key, else its owner.",
+        "owner; for the `engine` door, the session's own key, else its owner; for the `media-conversion` door, the "
+        "identity the converting route, agent template or preset runs under.",
         "The fire does not run; the refusal is written where the record's fires are recorded: a schedule's row "
-        "error, a hook's or trigger link's ingress answer, a route's failed turn.",
+        "error, a hook's or trigger link's ingress answer, a route's failed turn. A refused conversion is the "
+        "file's `error`, and the route, agent or preset goes on.",
     ),
     (
         "`continuation`",

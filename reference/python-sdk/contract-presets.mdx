@@ -34,10 +34,10 @@ CARRY_FORWARD = CarryForward()
 `tai42_contract.presets.models.PRESET_INPUT_MAP_ANNOTATION`
 
 ```python
-PRESET_INPUT_MAP_ANNOTATION: dict[str, Any] = expression_annotation(label='input map', blurb="the caller's object, validated against the preset's input_schema", variables=[('fixed', "the preset's stored fixed_kwargs", {'limit': 10})], returns="an object of the base tool's arguments, merged with fixed_kwargs", caveats=['a key both the map result and fixed_kwargs set is refused, unless both values are objects, which merge key by key'], sample={'query': 'status'})
+PRESET_INPUT_MAP_ANNOTATION: dict[str, Any] = expression_annotation(label='input map', blurb="the caller's object, validated against the preset's input_schema", variables=[('fixed', "the preset's stored fixed_kwargs", {'limit': 10}), ('converted', "what the preset's conversions made of the caller's files, keyed by each file's media id or served reference as the caller wrote it; a file whose format no conversion names has no key", {'<media id>': {'format': 'text/plain', 'tool': 'document_link_to_text', 'url': "<the result's served reference>", 'text': '<the whole text>', 'error': None}})], returns="an object of the base tool's arguments, merged with fixed_kwargs", caveats=['a key both the map result and fixed_kwargs set is refused, unless both values are objects, which merge key by key'], sample={'query': 'status'})
 ```
 
-The expression annotation of a preset `input_map`: its input document, `$fixed` and result rule.
+The expression annotation of a preset `input_map`: its input document, its variables and result rule.
 
 
 ## PRESET_KIND
@@ -79,8 +79,8 @@ class CarryForward
 
 Sentinel for a `save_version` field the caller did not provide.
 
-Carry the ACTIVE value forward. `fixed_kwargs` / `extensions` clear with an empty container, so
-`None` is their carry-forward sentinel; `output_schema` / `input_schema` /
+Carry the ACTIVE value forward. `fixed_kwargs` / `extensions` / `conversions` clear with an
+empty container, so `None` is their carry-forward sentinel; `output_schema` / `input_schema` /
 `input_map` / `output_map` have no empty container (their cleared state IS `None`), so each needs a
 distinct sentinel to tell "not provided" (carry forward) apart from an explicit
 `None` (clear).
@@ -141,13 +141,17 @@ support accepts one; otherwise a set `input_schema` is a loud authoring error.
 
 `input_map` and `output_map` are optional jq programs. With an `input_map` the
 caller's object (validated against `input_schema`, which the map requires) is mapped
-to the base tool's arguments, with the stored `fixed_kwargs` readable as `$fixed`;
+to the base tool's arguments, with the stored `fixed_kwargs` readable as `$fixed` and
+the outcomes of the preset's `conversions` as `$converted`;
 the mapped object is merged with `fixed_kwargs` and a key both set is refused, so a
 fixed value is never overridden. The base tool's result then passes the output stage:
 `output_map` maps it, and `output_schema` validates what the map produced (or the
 raw result when there is no map). An output map never runs over a result that carries
 a secret. A `str` map is the jq program itself; a
 `TemplatedText` is rendered to the program.
+
+`conversions` are the pairs of formats the caller's files are converted by; an empty
+list converts nothing.
 
 Each schema is the `TemplatedText | dict` union: an inline `dict` is the JSON
 Schema document itself; a `TemplatedText` names a stored
@@ -159,8 +163,9 @@ Every field must survive carry-forward on a version save: dropping
 `base_tool` would break the bind, dropping `description` would strip the
 tool's description, dropping `output_schema` would silently un-enforce the
 structured output, dropping `input_schema` would silently un-enforce the
-structured input, and dropping `input_map` or `output_map` would silently
-change what the base tool receives or what the caller gets back.
+structured input, dropping `input_map` or `output_map` would silently
+change what the base tool receives or what the caller gets back, and dropping
+`conversions` would leave the caller's files unconverted.
 
 A `fixed_kwargs` scalar-string value written `!ENV ${VAR}` is a SECRET
 REFERENCE, not a credential: the server resolves it from the environment at bind
@@ -179,6 +184,7 @@ and the store keeps only the reference — never the resolved value.
 | `input_map` | `PresetInputMap` |
 | `output_map` | `PresetOutputMap` |
 | `state_binding` | `StateBinding \| None` |
+| `conversions` | `list[ConversionLine]` |
 
 
 ## PresetError
@@ -364,9 +370,9 @@ A declared default preset a plugin ships for import-time seeding.
 A seed names the preset (`name`), its human `description`, the
 `base_tool` it binds, and the `fixed_kwargs` baked in — the same body a
 `PresetBody` carries — plus the optional author `input_schema` /
-`output_schema`, `input_map` / `output_map` and optional `tool_meta` display seed. The applier creates
-or upgrades the preset from this shape; the contract holds only the SHAPE,
-never the applier logic.
+`output_schema`, `input_map` / `output_map`, the `conversions` of the caller's files and
+optional `tool_meta` display seed. The applier creates the preset from this
+shape where it is absent; the contract holds only the SHAPE, never the applier logic.
 
 A `fixed_kwargs` scalar-string value written `!ENV ${VAR}` is a SECRET
 REFERENCE, not a credential: the server resolves it from the environment at bind
@@ -386,6 +392,7 @@ and the store keeps only the reference — never the resolved value.
 | `output_schema` | `TemplatedText \| dict[str, Any] \| None` |
 | `tool_meta` | `PresetSeedToolMeta \| None` |
 | `state_binding` | `StateBinding \| None` |
+| `conversions` | `list[ConversionLine]` |
 
 
 ## PresetSeedToolMeta
@@ -471,6 +478,7 @@ async create_preset(
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
     state_binding: StateBinding | None = None,
+    conversions: Sequence[ConversionLine] | None = None,
     tags: list[str] | None = None,
     ownership: PresetOwnership,
     tx: VersionedStoreTransaction | None = None,
@@ -481,7 +489,8 @@ Create a versioned preset owned as `ownership` says.
 
 `spec` carries `name`/`description`/
 `base_tool`/`fixed_kwargs`; `extensions` (the combos list) and the
-optional `output_schema` / `input_schema` / `input_map` / `output_map` ride alongside — all of them
+optional `output_schema` / `input_schema` / `input_map` / `output_map` ride alongside, as do
+the `conversions` of the caller's files (`None` stores none) — all of them
 land in the persisted `PresetBody`. `tags` labels version 1 in the
 SAME create commit (`None` leaves it untagged); a caller that must tag the
 first version does so atomically, never through a separate follow-up write.
@@ -500,6 +509,7 @@ versioned store's `tx` when one is supplied.
 | `input_map` | `TemplatedText \| str \| None` | `None` | — |
 | `output_map` | `TemplatedText \| str \| None` | `None` | — |
 | `state_binding` | `StateBinding \| None` | `None` | — |
+| `conversions` | `Sequence[ConversionLine] \| None` | `None` | — |
 | `tags` | `list[str] \| None` | `None` | — |
 | `ownership` | `PresetOwnership` | — | — |
 | `tx` | `VersionedStoreTransaction \| None` | `None` | — |
@@ -522,6 +532,7 @@ async save_version(
     input_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
     output_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
     state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
+    conversions: Sequence[ConversionLine] | None = None,
     tags: list[str] | None = None,
     checked: ActiveVersion[PresetBody] | None = None,
     tx: VersionedStoreTransaction | None = None,
@@ -536,9 +547,9 @@ atomically, never through a separate follow-up write.
 
 A version body is the FULL `PresetBody`, so the view reconstructs
 the new body by ALWAYS carrying `base_tool` forward from the ACTIVE
-version body, then applying each of `fixed_kwargs`, `extensions` under
+version body, then applying each of `fixed_kwargs`, `extensions`, `conversions` under
 one UNIFORM sentinel: omitted/`None` = carry the active value forward
-unchanged; an explicit empty list (`extensions=[]`) = deliberately CLEAR
+unchanged; an explicit empty list (`extensions=[]`, `conversions=[]`) = deliberately CLEAR
 that field. An explicitly provided empty list is a value, never "not
 provided". `output_schema`, `input_schema`, `input_map` and
 `output_map` each follow the SAME rule but with a distinct
@@ -570,6 +581,7 @@ nothing, where that version is no longer the active one. Raise
 | `input_map` | `TemplatedText \| str \| CarryForward \| None` | `CARRY_FORWARD` | — |
 | `output_map` | `TemplatedText \| str \| CarryForward \| None` | `CARRY_FORWARD` | — |
 | `state_binding` | `StateBinding \| CarryForward \| None` | `CARRY_FORWARD` | — |
+| `conversions` | `Sequence[ConversionLine] \| None` | `None` | — |
 | `tags` | `list[str] \| None` | `None` | — |
 | `checked` | `ActiveVersion[PresetBody] \| None` | `None` | — |
 | `tx` | `VersionedStoreTransaction \| None` | `None` | — |

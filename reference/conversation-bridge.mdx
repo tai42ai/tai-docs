@@ -111,7 +111,8 @@ refused at the write with a `400`, for example
 `conversation route <name> targets an agent; cancel_expr can only shape a tool target's turn`.
 On a session's turn:
 
-- **`start_expr`** reads the same payload a tool target's does and builds the whole input,
+- **`start_expr`** reads the same payload a tool target's does, but for the
+  [`converted`](#converted-files) of a file, which it never carries. It builds the whole input,
   `{text, attachments, unseen}` — `text` a string or `null`, each attachment a media id or
   the served reference of one, `unseen` lines in the shape of
   [what the target has not seen](#what-the-target-has-not-seen). The platform adds nothing
@@ -649,6 +650,72 @@ recorded on the [`conversations_inbound_rejected`](#inbound-platform-events) eve
 `reason`. See the [operations
 storage page](/operate/storage) for the ingestion requirements and the per-kind caps.
 
+#### Converted files
+
+A route's `conversions` name the formats it converts, each as `{from_format, to_format}`
+([Media conversions](/concepts/media-conversions) has the model). On a `tool` target, a
+[model call](/guides/call-a-model) among them, each file whose format a line names carries the
+outcome in `converted`, beside the original's `url`:
+
+```json
+{
+  "kind": "document",
+  "url": "/api/interactions/media/<media id>",
+  "caption": null,
+  "filename": "report.pdf",
+  "converted": {
+    "format": "text/plain",
+    "tool": "document_link_to_text",
+    "url": "/api/interactions/media/<result's media id>",
+    "text": "<the whole text>",
+    "error": null
+  }
+}
+```
+
+| Field | Holds |
+| --- | --- |
+| `format` | The format converted to. `null` for a file that is gone. |
+| `tool` | The pair's default tool, whether or not it could be started. `null` where the pair has no conversion or the file is gone. |
+| `url` | The result's served reference. `null` after a failure. |
+| `text` | The whole text where `format` is `text/plain`, else `null`. |
+| `error` | The failure's text. `null` for a result. |
+
+A file no line names has no `converted` key. The payload's `start_expr` reads the key wherever the
+payload holds a file whole:
+
+| Path | Whose files |
+| --- | --- |
+| `attachments[]` | The message's own. |
+| `messages[].attachments[]`, `superseded[].attachments[]` | Those of the messages gathered or overtaken, under [`deliver: all`](#the-carried-payload). |
+| `turn.unseen.entries[].inbound.attachments[]` | Those a participant sent in [what the target has not seen](#what-the-target-has-not-seen). |
+| `turn.unseen.entries[].outcome.parts[].media[]`, `turn.unseen.entries[].outcome.parts[].header` | Those of the answers in it, a file an operator sent by hand among them. |
+
+An id names the original. The `media_*` params hold ids, and so does `turn.lines`, the missed
+messages as lines, `{role, content, attachments}` each.
+
+The target gets a result only if the `start_expr` passes it on. This one gives a model call the
+message with the text of its files, and the lines it missed:
+
+```jq
+{input: {
+  text: ([.message, ((.attachments // [])[] | .converted.text // empty)] | join("\n\n")),
+  unseen: .turn.lines
+}}
+```
+
+A failed conversion does not fail the turn: the file arrives with its `error`, and the target runs
+([When a conversion fails](/concepts/media-conversions#when-a-conversion-fails)).
+
+On an `agent` or `session` target the conversion runs after the `start_expr`, so the program sees
+no `converted`, even on a file that already has a result. The agent finds the result as a second
+file beside the original.
+
+The conversation's record, its transcript and its events show each file as it was sent, with no
+`converted`. The `$turn` that maps a reply delivered late shows none either. While a thread is in
+[`manual` mode](#control-mode) nothing is converted; the turn that later hands those messages to
+the target converts their files.
+
 ### Inbound platform events
 
 The inbound path emits platform events a deployment can wire a hook to. The two below are no reply
@@ -658,8 +725,7 @@ provider does not redeliver in a loop; the event makes an otherwise-silent drop 
 - **`conversations_inbound_rejected`** — emitted when a channel receives content it recognises
   but cannot bridge as a turn, carrying a `reason`: one of the values `InboundRejectionReason`
   declares in `tai42_contract/conversations/inbound_media.py`. The participant receives the
-  route's own notice for that reason when the route holds one in the conversation's language
-  ([the route's reply texts](#the-routes-reply-texts)), else one fixed generic notice — and
+  [reply text](#the-routes-reply-texts) of the code `rejected_<reason>` — and
   this event records the drop, so unsupported content is visible rather than
   silently discarded.
 - **`conversations_inbound_unrouted`** — emitted when a reply to a question, which the
@@ -830,6 +896,93 @@ route. An authorized writer may address **any** existing thread of the route, a 
 participant's or another caller's included, so grant the door's write action to
 **service principals**, not to low-trust API keys.
 </Note>
+
+### Message reactions
+
+An emoji a participant puts on a message, or takes off, reaches the target as an
+[event turn](#the-event-door) of kind `reaction` on the participant's thread. The channel hands it
+in itself, with no call to the event endpoint. It has no text of its own, and it never answers a
+pending question. Whatever the target answers is delivered to the participant as any answer is. The
+`event` block of the payload:
+
+```json
+{
+  "id": "<the channel's id of the reaction>",
+  "kind": "reaction",
+  "payload": {
+    "emoji": "👍",
+    "removed": false,
+    "participant": "<the channel's id of the person>",
+    "message": { "message_id": "<the channel's id of the message>", "status": "found", "text": "<the message's text>" }
+  }
+}
+```
+
+- **`emoji`** — the channel's own value, unchanged: a character, or a name on Slack (`thumbsup`).
+  `null` where the channel names none, as on a removal on WhatsApp.
+- **`removed`** — `true` when the emoji was taken off.
+- **`participant`** — who reacted, `null` where the channel names nobody.
+- **`message`** — the message reacted to, the participant's or the platform's, in the shape and
+  with the statuses of [`reply_to`](#replies-to-an-earlier-message).
+
+A reaction starts no thread: one from an address with no thread on the route is not taken in. One
+over the [hourly limit](#turn-engine-bounds) is lost: nothing is recorded and the target is not told.
+Nor is the participant, except on the web chat page, whose request is answered `503`. A repeated `id`
+starts no second turn, as with a repeated `event_id` above.
+
+**Putting an emoji on a message.**
+`POST /api/conversations/{route_name}/messages/{message_id}/reaction` with the body
+`{"emoji": "👍"}` puts an emoji on a participant's message, and answers `{"reacted": true}` once the
+channel took it. It is a **write** action. A run does the same with the
+[operation tool](/concepts/manifest#the-api_tools-block) `send_conversation_reaction`
+(`route_name`, `message_id`, `emoji`), where its key may use that endpoint, and an operator with the CLI:
+
+```bash
+tai conversations react chat-line <message id> 👍
+```
+
+`message_id` is the platform's id of the message's record, never the channel's id. In the turn of a
+message it is `turn.id`; where a turn carries [several messages](#the-carried-payload), each entry of
+`messages` has its own `id`. The [transcript](#the-transcript) shows it for earlier messages.
+
+Only a message the participant wrote on a channel can be reacted to. In the turn of a reaction
+neither id at hand serves: `turn.id` names the event's own record, which is refused with `400`, and
+`event.payload.message.message_id` is the channel's id, which names no record and is refused with
+`404`.
+
+Nothing of a reaction sent is recorded: the thread, its transcript and the target's next turn do not
+show it. The refusals:
+
+| Status | When |
+| --- | --- |
+| `400` | The record holds no participant's message on a channel: `message '<id>' has no medium message to react to`. That is an API-door message, an event, a message the platform or an operator sent, or a button tap the channel gives no message id. Also a blank `emoji`, an emoji the channel refuses (in the channel's words), and a channel that is no longer installed. |
+| `404` | The route does not exist, or it holds no record of that id. |
+| `501` | The channel carries no reactions: `channel '<name>' does not support message reactions`. |
+| `502` | The channel refused the send for good. Also, with the channel not called: the route's owner may no longer use its connection, or the route now answers on another channel or as another account. |
+| `503` | The send failed and may work on a retry; `retry_after` is given where the channel named one. |
+
+**Which channels.** [WhatsApp](/plugins/tai42/channel-whatsapp), [Telegram](/plugins/tai42/channel-telegram),
+[Slack](/plugins/tai42/channel-slack) and the [web chat page](/plugins/tai42/channel-web) carry
+reactions both ways; [Twilio](/plugins/tai42/channel-twilio) carries none. What each needs at the
+vendor is on its page.
+
+**Letting an agent or a model call react.** Give it the `send_conversation_reaction` tool, and tell it
+which message to react to: without a `start_expr`, neither a session's input nor a
+[model call](/guides/call-a-model)'s holds the route's name or `turn.id`. On an `agent` or `session`
+target, this `start_expr` adds both to a message and hands an event over as its JSON text:
+
+```jq
+{
+  text: (if .event then (.event | tojson)
+         else "\(.message)\n\n[route_name: \(.route), message_id: \(.turn.id)]" end),
+  attachments: [.attachments[]?.url],
+  unseen: .turn.lines
+}
+```
+
+The program builds the whole input, so it also passes on the files and `turn.lines`, the lines of the
+thread the target missed. On a model call the same object goes under `input`: `{input: {…}}`. Any other
+`tool` target finds `route` and `turn.id` in its payload.
 
 ## The read doors
 
@@ -1064,8 +1217,10 @@ nothing of the thread forgotten. A session the delete already closed stays close
 retry finishes the delete.
 
 The delete does not wait for a reply a session still owes the thread's address: the line of a
-turn `force` stopped or that failed, the line of a message the session dropped, or a reply of
-a turn its engine opened. That reply is sent after the turn's end, as every reply is.
+turn that failed or that `force` stopped once its agent ran, the line of a message the session
+dropped, or a reply of a turn its engine opened. That reply is sent after the turn's end, as
+every reply is. A turn stopped before its agent ran, while its files are converted for example,
+is owed no line.
 
 The reply's record belongs to the address's conversation from then on: it lands in the thread
 the address uses at that moment, holds nothing of what was forgotten, and goes with a later
@@ -1294,7 +1449,7 @@ thread is its per-thread override when one is set, else the route default: the r
 `manual` when **any** route the person spans sets `initial_mode: manual`, else `agent`.
 
 `manual` is valid on **every** target and door — `initial_mode`, the `PUT …/thread/mode`
-door, and the `set_conversation_mode` builtin all take it, on a `tool` target or an agent
+door, and its tool `set_conversation_thread_mode` all take it, on a `tool` target or an agent
 alike.
 
 A `manual`-mode ordinary inbound is answered by nobody automatically: its target turn is
@@ -1323,10 +1478,12 @@ caller's reach answers the same `404` whether the name routes or not, and a shar
 disabled route a `409`.
 
 **Set** — `PUT …/thread/mode` writes an override, so its answer's `source` is always
-`thread`. This is the door an **external** or programmatic caller names a
-thread through; an agent flipping its **own** live conversation uses the
-`set_conversation_mode` builtin instead, which reads the current thread from the turn
-context rather than naming it. The override is kept for the
+`thread`. This is the one way a thread's mode is set, and the caller names the thread. An agent
+that flips its **own** conversation calls the same operation as the
+[operation tool](/concepts/manifest#the-api_tools-block) `set_conversation_thread_mode`
+(`route_name`, `thread_id`, `mode`), where its key may use this endpoint. A route's
+[`start_expr`](#route-targets-and-the-tool-programs) hands it both names: it reads them as
+`.route` and `.thread_id`. The override is kept for the
 route's `answer_retention_ttl_seconds`, or, on a linked person's thread, for the longest among
 the routes the person spans, and is **refreshed on thread activity** — each
 accepted inbound and each operator send — so it expires *with* the conversation: a
@@ -1583,7 +1740,7 @@ and the platform sends that reply exactly as the target wrote it.
 - **Turn error** — when a turn fails, the participant reads the first of:
   1. the **target's reply**, when its failure carries one, whoever sent the turn;
   2. on a turn the participant sent, the route's own `reply_texts.error` in the conversation's
-     language (set with `--reply-error`);
+     language ([the route's reply texts](#the-routes-reply-texts));
   3. on a turn the participant sent, the built-in default `"Sorry, something went wrong
      handling your message. Please try again."`
 
@@ -1613,8 +1770,8 @@ same, or returns `RunFailed(outcome=..., reply="...")`. A [Babelfish](/babelfish
 example, supplies one through its flow-level On Error's
 [Reply](/babelfish#the-participant-reply-on-a-failed-run).
 
-The reply follows the same rule as every text of [`reply_texts`](#the-routes-reply-texts): a
-non-blank string within its length bound. An invalid reply is refused where the target raises or returns it, and a reply
+The reply is a non-blank string within the length bound of a [reply
+text](#the-routes-reply-texts). An invalid reply is refused where the target raises or returns it, and a reply
 that reaches a completion delivery malformed is refused loudly there, with no record written.
 
 The target's reply covers only the target's own failure. Every failure the platform owns
@@ -1666,9 +1823,16 @@ reply that could not be delivered is a different fact, with an event of its own
 
 ### The route's reply texts
 
-A route may set its own words for every reply the platform sends on its own, in as many languages
-as it needs. `reply_texts` is an optional object; each member is optional, and holds one text per
-language, keyed by BCP 47 tag:
+A **reply text** is a sentence the platform or a channel writes on its own for the person in the
+conversation: a turn that failed, an answer that was refused, a question that is over, a field
+filled in wrong. Each has a **code**. A route sets its own text for any code in `reply_texts`, and
+that text is used everywhere the person meets that moment, on every channel.
+
+The words of one question are not reply texts. Its title, its buttons, its hints and a field's own
+sentence belong to the question and travel in its
+[`wording`](/concepts/interactions#shapes-are-caught-inside-the-form).
+
+`reply_texts` is optional. It maps a code to its text in each language, keyed by BCP 47 tag:
 
 ```json
 {
@@ -1677,44 +1841,263 @@ language, keyed by BCP 47 tag:
     "error": {
       "en": "Something broke on our side. Please try again.",
       "de": "Bei uns ist etwas schiefgegangen. Bitte versuche es noch einmal."
+    },
+    "question_unavailable": {
+      "en": "This question has closed.",
+      "de": "Diese Frage ist geschlossen."
+    },
+    "field_min_length": {
+      "en": {"one": "Use {min} letter or more", "other": "Use {min} letters or more"},
+      "de": "Mindestens {min} Zeichen eingeben"
     }
   }
 }
 ```
 
-The participant reads the text of the first of [the conversation's
-languages](/concepts/client-conversations#the-conversations-language) the member holds. A member
-left unset, or that holds none of them, sends the built-in English text, held in
-`tai42_skeleton/conversations/turn/`. A text under `de` also serves `de-CH`; one under `de-CH` does
-not serve `de`.
+The person reads the text of the first of [the conversation's
+languages](/concepts/client-conversations#the-conversations-language) the code is written in. A
+text under `de` also serves `de-CH`; one under `de-CH` does not serve `de`. A code that is not set,
+or that holds none of those languages, reads its built-in English text. So does a question sent
+from an account that no route serves.
 
-Refused at the route write: an empty object or member, an unknown member, a malformed tag, two
-spellings of one tag (`de-ch` and `de-CH`), and a blank or over-long text (each 1 to 2,000
-characters).
+The text is looked up when it is shown (on the web chat, when the page loads), not when the
+question is sent. A new text on the route therefore also reaches a person who taps an old message.
 
-Each member has its `--reply-*` flag on
-[`tai conversations create`](/reference/cli/conversations), which says when that reply is sent. A
-flag takes `LOCALE=TEXT` and is repeated once per language.
+#### Marks and counts
 
-Each text of `pairing_code` is a template: it must contain `{pairing_code}` (the code) and may contain
-`{expires_at}` (the code's ISO-8601 expiry), with no other field, conversion or format spec.
-Every other member's texts are literal: a `{` in one is sent as written.
+A text may carry marks such as `{reason}`, each filled when the text is shown. The marks a code
+takes stand in its built-in text below. `pairing_code` must carry `{pairing_code}`, and may carry
+`{expires_at}` (the code's ISO-8601 expiry); every other mark may be left out. A mark can come
+out empty: `{fields}` lists the refused fields only on WhatsApp, since the other forms show each
+error at its field. In a code that takes no marks, a `{` is sent as written.
 
-```bash
-tai conversations create chat-line --target-kind agent --target-name assistant \
-  --door channel:web --identity assistant --runs-as <key> --locale en \
-  --reply-error "en=Something broke on our side. Please try again." \
-  --reply-error "de=Bei uns ist etwas schiefgegangen. Bitte versuche es noch einmal." \
-  --reply-pairing-code "en=Your code is {pairing_code}. It works until {expires_at}."
-```
+A text that counts something may be given as **plural forms** in place of one text: the forms of
+that language by their CLDR category, `zero`, `one`, `two`, `few`, `many` and `other`. `other` is
+required and stands in for every form left out. A plain text serves every count.
 
-In the Studio the route dialog carries the same members as its **Reply texts** group, each with a
-row per language: the tag and the text. A reply with no entries sends the built-in English.
+#### Set them
+
+The codes a route takes depend on its door: the platform's, and those its channel adds. Every way
+to set them also lists them, with their built-in text.
+
+<Tabs>
+  <Tab title="HTTP API">
+    `reply_texts` is a field of the route's body on `POST /api/conversations/{route_name}`, and
+    `GET` on the same path returns it. The POST replaces the whole route, so send every field the
+    route is to keep.
+
+    ```bash
+    curl -sS "$TAI_BASE_URL/api/conversation-reply-codes?door=channel:web" \
+      -H "X-Api-Key: $ADMIN_KEY"
+    ```
+
+    The answer holds the platform's codes under `platform` and the channel's under `channel`.
+    Without a `door`, or with the API door, `channel` is empty.
+  </Tab>
+  <Tab title="CLI">
+    `--reply` is repeated once per text, as `CODE.LOCALE=TEXT`. A plural form names its category
+    too, as `CODE.LOCALE.FORM=TEXT`:
+
+    ```bash
+    tai conversations create chat-line --target-kind agent --target-name assistant \
+      --door channel:web --identity assistant --runs-as <key> --locale en \
+      --reply "error.en=Something broke on our side. Please try again." \
+      --reply "error.de=Bei uns ist etwas schiefgegangen. Bitte versuche es noch einmal." \
+      --reply "field_min_length.en.one=Use {min} letter or more" \
+      --reply "field_min_length.en.other=Use {min} letters or more"
+    ```
+
+    `tai conversations reply-codes --door channel:web` lists the codes.
+  </Tab>
+  <Tab title="MCP">
+    The tool `create_conversation_route` takes `reply_texts` as the same JSON object, and
+    `list_conversation_reply_codes` lists the codes of a `door`. The first changes authority, so it
+    is a tool only where the manifest [includes it by
+    name](/concepts/live-operations#curating-the-mcp-surface).
+  </Tab>
+  <Tab title="Studio">
+    The route dialog's **Reply texts** group shows the replies the route words, the platform's and
+    the channel's apart. **Add a platform reply** and, for a channel that has replies of its own,
+    **Add a web reply** (named after the channel) search the rest by what they say, by code or by
+    text. **Add a language** gives a reply its text in one more language; a reply that counts takes a
+    text per plural form, **Other** first. A reply not shown there sends its built-in English.
+  </Tab>
+</Tabs>
 
 <Frame caption="The route dialog's Reply texts group, with the failed-turn and pairing-code replies set.">
-  <img className="block dark:hidden" src="/images/studio/conversation-route-reply-texts-light.png" alt="The Reply texts group of the route dialog, rows of language tag and text under each reply, with an English text for Failed turn and Pairing code and no entries for the rest." />
-  <img className="hidden dark:block" src="/images/studio/conversation-route-reply-texts-dark.png" alt="The Reply texts group of the route dialog, rows of language tag and text under each reply, with an English text for Failed turn and Pairing code and no entries for the rest." />
+  <img className="block dark:hidden" src="/images/studio/conversation-route-reply-texts-light.png" alt="The Reply texts group of the route dialog, with an English text for a failed turn and for the pairing code." />
+  <img className="hidden dark:block" src="/images/studio/conversation-route-reply-texts-dark.png" alt="The Reply texts group of the route dialog, with an English text for a failed turn and for the pairing code." />
 </Frame>
+
+The route write refuses, naming the code:
+
+- a code the door does not take, another channel's among them;
+- a mark the code does not take, or a missing `{pairing_code}`;
+- plural forms for a code that counts nothing, forms without `other`, or an unknown category;
+- an empty object, a malformed language tag, or one tag spelled twice (`de-ch` and `de-CH`);
+- a blank text, or one over 2,000 characters.
+
+#### The platform's codes
+
+Every route takes these. Two built-in texts under one code are its singular and its plural form.
+
+**A message or a turn**
+
+{/* GENERATED:reply-texts-turn-table START */}
+
+| Code | When a person reads it | Built-in text |
+| --- | --- | --- |
+| `error` | A message the person sent could not be handled. | `Sorry, something went wrong handling your message. Please try again.` |
+| `unavailable` | The line is closed to the message: its session, its route or the route's key cannot take it. | `This line is not available right now.` |
+| `slow_down` | The person sent more messages than the line takes for now. | `You are sending messages faster than I can answer. Please wait a moment and try again.` |
+| `rejected_unsupported_type` | The message holds a kind of content the line does not take. | `This content type is not supported here.` |
+| `rejected_too_large` | The file sent is over the size the line takes. | `That file is too large to accept here.` |
+| `rejected_could_not_receive` | The attachment sent could not be fetched. | `That attachment could not be received.` |
+| `rejected_unreadable` | The message sent could not be read. | `That message could not be read. Please send it again.` |
+| `rejected_choice_unavailable` | The person tapped a choice that can no longer be read. | `That choice is no longer available. Please type your reply as a message.` |
+
+{/* GENERATED:reply-texts-turn-table END */}
+
+**Linking two conversations**
+
+{/* GENERATED:reply-texts-pairing-table START */}
+
+| Code | When a person reads it | Built-in text |
+| --- | --- | --- |
+| `pairing_code` | The person asked to link another conversation and is given a pairing code. | `Your pairing code is {pairing_code}. Send it from your other conversation to link the two. It expires at {expires_at}.` |
+| `pairing_linked` | The pairing code was taken and the two conversations are linked. | `Done — this conversation is now linked to your other one.` |
+| `pairing_unlinked` | The person unlinked this conversation. | `Done — this conversation is no longer linked.` |
+| `pairing_not_linked` | The person asked to unlink a conversation that is not linked. | `This conversation is not linked to anything, so there is nothing to unlink.` |
+| `pairing_code_invalid` | The pairing code sent is unknown, expired or already used. | `That pairing code is not valid. It may have expired or already been used.` |
+| `pairing_code_own_conversation` | The pairing code was sent back in the conversation it was given in. | `This code was sent to you here. Send it from your other conversation to link the two.` |
+| `pairing_link_unavailable` | The conversations cannot be linked at this moment; the code is spent. | `This conversation can't be linked right now. Please try again in a moment with a new code: send /link in your other conversation.` |
+| `pairing_unlink_unavailable` | The conversation cannot be unlinked at this moment. | `This conversation can't be unlinked right now. Please try again in a moment.` |
+
+{/* GENERATED:reply-texts-pairing-table END */}
+
+**A question or a form**
+
+{/* GENERATED:reply-texts-question-table START */}
+
+| Code | When a person reads it | Built-in text |
+| --- | --- | --- |
+| `answer_rejected` | An answer was refused and the person may answer again. | `Sorry, that didn't match what the question expects. {reason} Please try again.` |
+| `answer_rejected_final` | An answer was refused and the question is closed. | `Sorry, that answer wasn't accepted and this question is now closed. {reason}` |
+| `no_reason_retry` | The reason of a refused answer that may be given again, where nothing says more. | `The answer wasn't in the expected format.` |
+| `no_reason_final` | The reason of a refused answer to a question now closed, where nothing says more. | `The answer wasn't accepted.` |
+| `form_refused` | A form was sent with answers that do not fit it. | `Invalid submission, please check your answers. {fields}` |
+| `form_update_failed` | A form could not update itself after an answer in it. | `Sorry, this form could not be updated right now. Please try again.` (may carry `{reason}`) |
+| `form_submit_failed` | A form could not be sent. | `Submission failed, please try again.` |
+| `network_error` | The page could not reach the server. | `Network error, please try again.` |
+| `question_unavailable` | The person opened or answered a question that is no longer there. | `This question is no longer available.` |
+| `question_already_answered` | The person opened or answered a question that has its answer. | `This interaction has already been answered.` |
+| `question_closed` | The person answered a question that was closed. | `This question is closed and takes no more answers.` |
+| `question_expired` | The person answered a question whose time is over. | `That question expired.` |
+
+{/* GENERATED:reply-texts-question-table END */}
+
+**The reason inside a refusal**
+
+These fill the `{reason}` of `answer_rejected`, `answer_rejected_final` and `form_update_failed`,
+as a field's sentence below does. Reword them to say the reason in the person's language. A form
+whose [reaction](/concepts/interactions#forms-that-react-while-open) itself failed gives no reason:
+the detail is in the server's log.
+
+{/* GENERATED:reply-texts-reason-table START */}
+
+| Code | When a person reads it | Built-in text |
+| --- | --- | --- |
+| `answer_not_text` | The reason an answer was refused: the question takes a text. | `answer must be a string` |
+| `answer_not_yes_or_no` | The reason an answer was refused: the question takes yes or no. | `answer must be a boolean` |
+| `answer_not_offered` | The reason an answer was refused: it is none of the options offered. | `answer must be one of {options}` |
+| `answer_not_object` | The reason a form was refused: what was sent is no set of fields. | `answer must be an object` |
+| `answer_unstorable_character` | The reason an answer was refused: it holds a character that cannot be kept. | `answer holds a character that cannot be stored ({character})` |
+| `answer_schema` | The reason an answer was refused, in the schema check's own words. | `{detail}` |
+| `reaction_not_open` | The reason a form could not update: it is no longer open. | `interaction is not open` |
+| `reaction_unsupported` | The reason a form could not update: it is not one that updates itself. | `interaction is not a reacting form` |
+| `reaction_values_not_object` | The reason a form could not update: what was sent is no set of fields. | `reaction values must be an object` |
+| `reaction_values_schema` | The reason a form could not update: its values do not fit it, in the schema check's own words. | `reaction values do not fit the schema: {detail}` |
+
+{/* GENERATED:reply-texts-reason-table END */}
+
+**A field of a form**
+
+A field's own sentence, set by the question in `wording.form.fields[<name>]`, comes first.
+
+{/* GENERATED:reply-texts-field-table START */}
+
+| Code | When a person reads it | Built-in text |
+| --- | --- | --- |
+| `field_required` | A field that must be filled is empty. | `This field is required` |
+| `field_type_integer` | A field takes a whole number and holds something else. | `Enter a whole number` |
+| `field_type_number` | A field takes a number and holds something else. | `Enter a number` |
+| `field_type_boolean` | A field takes yes or no and holds something else. | `Choose yes or no` |
+| `field_type_array` | A field takes a list of choices and holds something else. | `Choose from the offered options` |
+| `field_type_string` | A field takes text and holds something else. | `Enter text` |
+| `field_type_other` | A field holds another kind of value than it takes. | `Enter a value of the expected kind` |
+| `field_format_email` | A field takes an email address and holds something else. | `Enter a valid email address` |
+| `field_format_date` | A field takes a date and holds something else. | `Enter a date as YYYY-MM-DD` |
+| `field_format_time` | A field takes a time and holds something else. | `Enter a time as HH:MM` |
+| `field_format_date_time` | A field takes a date and time with its time zone and holds something else. | `Enter a date and time with its time zone` |
+| `field_format_datetime_local` | A field takes a date and a time and holds something else. | `Enter a date and a time` |
+| `field_pattern` | A field's value is not written in the form the field asks. | `This value is not in the expected form` |
+| `field_other` | A field's value breaks a rule no other reply names. | `Not an accepted value` |
+| `field_min_length` | A text is shorter than the field takes. | `Enter at least {min} character` / `Enter at least {min} characters` |
+| `field_max_length` | A text is longer than the field takes. | `Enter at most {max} character` / `Enter at most {max} characters` |
+| `field_minimum` | A number is lower than the field takes. | `Enter a number of at least {min}` |
+| `field_maximum` | A number is higher than the field takes. | `Enter a number of at most {max}` |
+| `field_min_items` | Fewer options are chosen than the field takes. | `Choose at least {min} option` / `Choose at least {min} options` |
+| `field_max_items` | More options are chosen than the field takes. | `Choose at most {max} option` / `Choose at most {max} options` |
+| `field_enum` | A field's value is none of the options offered. | `Choose one of the offered options` |
+| `field_min_date` | A date is before the first the field takes. | `Choose a date on or after {min}` |
+| `field_max_date` | A date is after the last the field takes. | `Choose a date on or before {max}` |
+| `field_date_unavailable` | A date is one the field does not offer. | `That date is unavailable, choose another` |
+| `field_range_order` | A range ends on a date before its start. | `The end date must be on or after the start date` |
+| `field_range_order_time` | A range ends on its start date at a time before its start. | `The end time must be on or after the start time` |
+| `field_range_span` | A range is shorter or longer than the field takes, which names both limits. | `Choose between {min} and {max} days` |
+| `field_range_span_min` | A range is shorter than the field takes. | `Choose at least {min} day` / `Choose at least {min} days` |
+| `field_range_span_max` | A range is longer than the field takes. | `Choose at most {max} day` / `Choose at most {max} days` |
+
+{/* GENERATED:reply-texts-field-table END */}
+
+#### A channel's codes
+
+A channel adds codes for the moments only it has, such as the end of a web chat's session or the
+short error line under a WhatsApp control. The channel's page names them: [web
+chat](/plugins/tai42/channel-web), [WhatsApp](/plugins/tai42/channel-whatsapp). [Every way to set
+them](#set-them) lists them with their built-in text for a `channel:<name>` door. Slack, Telegram and
+Twilio add none.
+
+#### A WhatsApp form opened too late
+
+A form's button stays in the chat for good, so a person can open the form after its question was
+answered, withdrawn or ran out of time. Where the form is checked by the [data
+endpoint](/concepts/interactions#whatsapp-data-endpoint-operator-setup), its next step then shows the
+route's `question_unavailable` text, in the person's language. It is the same code the other channels
+use for that moment, and it holds however old the message is. A form without the data endpoint
+checks nothing before it is sent; sent too late, it enters the conversation as a new message.
+
+#### What a route cannot set
+
+Three pages must not or cannot name the conversation they belong to. Their texts are settings of
+the whole deployment, in one language:
+
+| What the person reads | Set by | Why no route sets it |
+| --- | --- | --- |
+| `Not Found`, on an answer link that is not served | [`INTERACTIONS_CALLBACK_GONE_TEXT`](/reference/settings#interactionssettings) | An unknown, an expired and a switched-off link must look the same, so that the page tells a stranger nothing about a link. |
+| `Internal Server Error`, on an answer link whose question cannot be drawn | [`INTERACTIONS_CALLBACK_FAULT_TEXT`](/reference/settings#interactionssettings) | The stored question cannot be read, so its route is unknown. |
+| `Chat is unavailable`, on a web chat with no store | [`CHANNEL_WEB_STORE_OFF_TITLE`, `CHANNEL_WEB_STORE_OFF_TEXT`](/reference/settings#websettings) | Without the store no route can be read. |
+
+Some errors are written by the app or the service the person uses, which takes no text from
+anyone else:
+
+| What the person sees | Whose it is |
+| --- | --- |
+| A general error in a WhatsApp form whose data cannot be decrypted, or whose signature is wrong | Meta's |
+| The marks for a message not sent or not delivered | The WhatsApp app's |
+| *We had some trouble connecting*, when a form's answer to Slack comes too late | Slack's |
+| A button tap that fails on its way, such as a network error | The Telegram app's |
+| The page for no connection, before the web chat has loaded | The browser's |
 
 ## Checkpoint retention
 
@@ -1838,8 +2221,11 @@ are on [`tai conversations create`](/reference/cli/conversations).
 `per_address_turns_per_hour` is kept by each worker on its own as a token bucket: it starts full
 at this number and refills at this number an hour. One worker can therefore take up to twice the
 number within an hour, and each further worker as much again. A channel door counts turns per
-sender. The message door and the event door count theirs together, per principal that owns the
-calling key, so all the end users of one calling system share the number. A route's
+the party the channel names as the sender: the person's address on WhatsApp and Twilio, the whole chat on
+Telegram, the whole conversation on Slack, the visitor's network address on the web chat page.
+A person's [reactions](#message-reactions) are counted the same way but apart from their messages,
+each at the limit. The message door and the event door count theirs together, per principal that owns
+the calling key, so all the end users of one calling system share the number. A route's
 `--turns-per-hour-override` replaces it for that route. `thread_queue_depth` is likewise counted
 by each worker on its own.
 
@@ -1849,8 +2235,8 @@ all of these: on the conversation it goes into, whatever route that conversation
 queued the call, at `deferred_turns_per_hour`, 120 by default, or at the route's own hourly number
 where that is higher. A linked person's conversation has one such count across every route it
 spans. The sends a queued flow makes directly while it runs count there too. Nothing bounds the
-sum of such sends over many conversations. A refused deferred call is retried with its pending
-save and, still refused, fails the save, which holds its subjects as
+sum of such sends over many conversations. A refused deferred call fails its pending
+save, which holds its subjects as
 [Held subjects](/concepts/states#held-subjects) says: a flow that keeps queueing sends into one
 conversation stops there, and an operator sees its failed save.
 

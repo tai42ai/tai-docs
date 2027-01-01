@@ -45,6 +45,9 @@ mandatory input to anyone authoring narrative content.
 - **connection** — an account at an outside service (an OAuth grant, an API key or
   a bot token), held by the principal who made it.
 - **manifest** — the declarative file a server loads at startup.
+- **publication** — content or a page of the platform's served at an address of its
+  own: a files publication, an app, or a page kind a plugin adds. "Published" is a
+  publication's word alone; a shared agent template is *shared*, never published.
 - **the runtime** / **a server** — a running skeleton. Say "the platform" for
   the whole system, "a server" for one running instance.
 - **plugin** — any separately-shipped package that registers through the
