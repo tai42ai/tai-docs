@@ -114,9 +114,9 @@ On a session's turn:
 - **`start_expr`** reads the same payload a tool target's does, but for the
   [`converted`](#converted-files) of a file, which it never carries. It builds the whole input,
   `{text, attachments, unseen}` — `text` a string or `null`, each attachment a media id or
-  the served reference of one, `unseen` lines in the shape of
-  [what the target has not seen](#what-the-target-has-not-seen). The platform adds nothing
-  after it. An attachment the program adds must already be held by a record: a pending
+  the served reference of one, `unseen` the lines the session missed, each
+  `{role, content, attachments}`, as the payload carries them in `turn.lines`. The platform adds
+  nothing after it. An attachment the program adds must already be held by a record: a pending
   `POST /api/media` upload is refused. `null` builds no input: the message ends with no turn,
   `input.dropped {cause: "no input"}`, nothing is sent to the address, and the message stays
   owed to the thread's next turn. A program that fails fails the turn before the kind runs,
@@ -1027,6 +1027,7 @@ target's last completed turn. These facts of the turn are in the whole record on
 | Field | Meaning |
 | --- | --- |
 | `target_kind`, `target_name` | The target the turn ran against: the route's target when a turn ran, and the parked turn's target on the record of a reply delivered after a parked run resumed. On an `agent` or `session` route the record of a message a session took names that session (`target_kind` `session`, `target_name` its id), and so does every reply and ask of that session. `null` on a record no turn ran for: a message no turn has run yet, a stranded turn the platform failed, an operator's message, a send, a turn cancelled by a newer message before it ran. |
+| `inbound_mode` | The thread's control mode when the inbound was accepted, `agent` or `manual`; `null` on a record that is no accepted inbound (an operator's message, a send, a shed message). |
 | `unseen_pending` | The ids of the messages the turn's [`turn.unseen`](#what-the-target-has-not-seen) read listed as still pending; the next turn of the same target lists them again as they stand then. `[]` when the read left nothing pending; `null` on a record that is not a turn (the record of a late reply among them) and when the turn made no read (a `manual`-mode turn, a read that failed). |
 | `memory_appended` | The thread lines the turn handed to the session that took its message: that session (`target_kind`, `target_name`) and, under `lines`, each record's `message_id` mapped to the roles handed for it (`user`, `assistant`). `null` when the turn handed none (a session owed nothing, a turn not handed to a session, a `tool` target, every record that is not a turn). |
 
@@ -1152,7 +1153,7 @@ out and is not recorded.
 | `sent_by` | The path the send took: `notify` (every `notify_user` door alike, whoever called it), `ask`, `notice` (a platform notice) or `channel` (a message a channel plugin sent on its own). |
 | `turn_message_id` | The `message_id` of the turn this message answers. On a send, the turn the send was made in, set only when the send went to that turn's own participant; it is what marks a send made inside a turn. The record of a reply delivered after a parked run resumed carries it too, naming the turn that parked (`null` when the run was bound to no turn). So does a session's reply, naming the message or the event it answers. `null` on a send outside a turn, on an operator's message, on a session's reply that answers no message or sends nothing (its `reply_expr` gave `null`), and on the platform's own line for a message a session took and then failed on or dropped. |
 | `ask` | On an ask: `interaction_id`, `answer_format`, `sensitive`, `attempts` and `timed_out_attempts`. `attempts` and `timed_out_attempts` are written when the send ends, and are `null` until then and on a question whose send was cut off before its end was written: how many attempts ran is not known. The caller-safe projection keeps `sensitive` only. |
-| `ask_reply` | The participant's reply over the channel: `answer`, `answered_at`, `medium_message_id` and `reply_to` (the message the reply [quoted](#replies-to-an-earlier-message), or `null`). The caller-safe projection keeps `answer` and `reply_to`. |
+| `ask_reply` | The participant's reply over the channel: `answer`, `answered_at`, `medium_message_id` and `reply_to` (the message the reply [quoted](#replies-to-an-earlier-message), or `null`). The caller-safe projection keeps `answer` and `reply_to`. On a thread in `manual` mode the reply also fires [`conversations_inbound_manual`](#the-manual-mode-platform-event). |
 | `sends` | The whole record only: one entry per part sent, `{part, chars, provider_message_ids}`. |
 
 A send record's own `attempts` is always `null`: of the sends, the platform counts the
@@ -1190,6 +1191,11 @@ the transcript and the conversation's own declared-state memory both go, not jus
 transcript. A linked person's aggregated `bridge:@person:{person_id}` thread is
 forgotten across every route index it spans, including a route one of the person's
 addresses was later unlinked from and a route a send to the person used.
+
+The forget does not reach the hooks store. A
+[hook run held as failed](/concepts/hooks#kept-and-retried) can still carry the address and what the
+participant sent, as the note under [Forgetting a person](#forgetting-a-person) lists. Discard such
+runs with `tai hooks runs discard`.
 
 **On an agent target the delete closes the session.** On each route the thread spans whose
 `agent` target opened a session for the thread's address, the delete is first the close of
@@ -1422,8 +1428,10 @@ erased id and on each listed id. The interaction store is not erased either: an 
 question keeps the request's `recipient`, and a non-sensitive answer, until its idle TTL
 (`INTERACTIONS_IDLE_TTL_SECONDS`). Nor is the hooks store: a [hook run held as
 failed](/concepts/hooks#kept-and-retried) is kept with no TTL until an operator retries
-or discards it, and its event payload can carry the person's address. Discard such
-runs with `tai hooks runs discard`.
+or discards it. Its event payload can carry the person's address and, on
+[`conversations_inbound_manual`](#the-manual-mode-platform-event), what they sent: a message, a form,
+a location, references to files, an answer or a refused reply. Discard such runs with
+`tai hooks runs discard`.
 </Note>
 
 ## Operator messages and control mode
@@ -1468,6 +1476,14 @@ entries, in order — the same for a `tool` target and an agent. An `agent` or `
 target's session is [caught up](#what-the-target-has-not-seen) with them before that turn, each
 exchange once: the turn that hands them marks its record so no later turn hands them again. An
 [operator send](#operator-send) reaches the target the same way.
+
+The person who answers by hand hears of the inbound as it arrives: each message and each event
+accepted on the thread, and each reply to a question the target asked, fires
+[`conversations_inbound_manual`](#the-manual-mode-platform-event) with the inbound in its
+payload. A hook on it whose owner reads the route brings the inbound to a channel of theirs, a ticket
+or a session.
+
+The run that asked still takes the answer, and a parked run still delivers its reply.
 
 **Read** — `GET …/thread/mode?thread_id=` returns `{thread_id, mode, source}`. `thread_id` is the
 conversation the thread you named stands for now: the person's, once its address is linked to one.
@@ -1533,8 +1549,198 @@ holds — its route and client address — so the reply returns where the person
 sent); a person thread with no such record and no `address` is a `400`. On a route-keyed thread an explicit `address` must equal the address embedded in
 the id.
 
-An **unauthenticated** caller is refused with a `501` — an operator action
-must be attributable, so access control must be enabled and the caller bound.
+`caller_principal` is the principal the caller acts as: an account itself, or the owner of a key.
+With access control off it is `deployment`. With access control on, a caller that is not
+authenticated is refused with a `401`.
+
+### The manual-mode platform event
+
+The platform fires **`conversations_inbound_manual`** for each inbound on a thread in `manual`
+mode, on every door and for every kind of target. A [hook](/concepts/hooks) on
+the topic brings it to the person who answers by hand.
+
+- **A message or an event** fires it once, when the thread accepts it. No running turn, settle
+  window or [overlap policy](#overlapping-messages) delays it.
+- **An answer to a question the target asked** fires it once, when the answer is taken: over the
+  channel, on the hosted form page, or claimed by the channel itself. The answer to an
+  [`external` question](/concepts/interactions#external-questions) is what the outside service
+  posted, not the participant's words.
+- **A reply the question refuses** fires it too, as [a kind of its own](#a-refused-reply).
+
+The mode is the thread's at that moment. A message accepted in `agent` mode whose turn runs after
+the switch to `manual` fires at that turn instead. One accepted in `manual` mode fires even if the
+thread is back in `agent` mode by its turn, and the target then answers it.
+
+Every payload carries:
+
+| Key | Value |
+| --- | --- |
+| `inbound_kind` | `message`, `event`, `answer` or `refused_reply`. |
+| `message_id` | The record of the message or the event; on an answer or a refused reply, the question's [send record](#send-records). |
+| `thread_id` | The thread; on an answer or a refused reply, the one the address's conversation goes by now, which a link or an unlink may have changed since the question was sent. |
+| `person_id` | The linked person a person thread names, else `null`. |
+| `route_name`, `client_address` | The route and the participant's address. |
+| `door` | The route's door: `api:conversations-messages`, or `channel:<name>`. |
+| `channel`, `our_identity` | The channel and the route's identity on it; both `null` on the api door. |
+| `target_kind`, `target_name` | The route's target. |
+| `params` | The opaque parameters the channel or the caller sent with the inbound, when carried; never on a reply to a sensitive question, since they can name the option picked. |
+| `reply_to` | The earlier message the inbound [quoted](#replies-to-an-earlier-message), when it quoted one. |
+
+A message or an event adds:
+
+| Key | Value |
+| --- | --- |
+| `message` | The message's text; `null` on an event. |
+| `event` | An event only: `{id, kind, payload}`. A reaction is an event of kind `reaction`. |
+| `accepted_at` | When the thread accepted it, in epoch seconds. Two hook runs can finish in either order; this gives the order of the messages. |
+| `form`, `form_tag` | The submission of an ask-less form and the tag that rode back with it, when carried. |
+| `attachments` | The files, when carried, each as the record keeps it: a file the platform stored is its [served reference](#inbound-media). |
+| `location` | The shared location, when carried. |
+
+An answer adds:
+
+| Key | Value |
+| --- | --- |
+| `interaction_id` | The question answered. |
+| `question` | The question's text, as it was sent. |
+| `answer_format` | The question's answer format. |
+| `sensitive` | Whether the question was asked as sensitive. |
+| `answer` | The answer as the record keeps it: `null` on a sensitive question, a pairing code masked. |
+| `answered_at` | When the answer was recorded. |
+
+#### A refused reply
+
+A participant can write something a standing question does not take, such as a request for help in
+place of a choice. The question stands, and the reply fires the event as a `refused_reply`, from the
+channel, the hosted form page, or a channel that claims the answer itself.
+
+A form whose own [check at Submit](/concepts/interactions#forms-that-react-while-open) refuses it
+fires the same, from every surface that draws the form, once for each refused Submit. On an
+`external` question the refused reply is what the outside service posted.
+
+A `refused_reply` adds `interaction_id`, `question`, `answer_format` and `sensitive`, as an answer
+does, and:
+
+| Key | Value |
+| --- | --- |
+| `reply` | The reply as it was given: a text, a value or a form's object. |
+| `reason` | Why the question refused it. |
+| `field` | The path of the one field that failed, else `null`. |
+| `errors` | The messages of a form's own check at submit, per field, when that check refused it, else `null`. |
+| `refused_at` | When it was refused. |
+| `medium_message_id` | The medium's id of the reply, `null` when it has none, as on a form refused at Submit. A reply the provider delivers again fires again, with the same id. |
+
+On a sensitive question `reply`, `reason`, `field` and `errors` are `null`. A pairing code is masked
+where a recorded answer's would be.
+
+Under [`on_mismatch: bridge`](/concepts/interactions#when-a-channel-reply-doesnt-match) a refused
+reply that came over the channel becomes an ordinary message, and fires as a `message` instead. The
+hosted form page, a channel that claims the answer itself, and a form's check at Submit make no
+message of it, so there it fires as a `refused_reply` under either policy. A reply that comes over the channel after its
+question has closed is an ordinary message too.
+
+A refused reply is no turn, so the [hourly limit](#turn-engine-bounds) does not count it. While a
+question stands, a participant can fire the event with every reply it refuses and every form its
+check at Submit refuses. Make sure that what your hook runs can take that.
+
+#### Who receives the manual-mode event
+
+A hook on the topic fires for a route only where the hook's **owner** reads that route:
+
+- the route's owner, on a disabled route too;
+- a principal the route is shared with, whose role reads conversations, while the route is enabled.
+
+A principal that reads only [its own thread](#the-transcript) on the route is not among them. With
+access control off, every hook on the topic fires.
+
+The check comes first at every fire, before the hook's key is bound and its condition is read. What
+the key itself may read does not count.
+
+<Warning>
+The topic also has a public door, `POST /universal_webhook/conversations_inbound_manual`,
+[open until an administrator binds a verifier](/concepts/hooks#the-ingress-door) to the topic. Until
+then, anyone who can reach it can fire every hook on the topic with a made-up message, which the
+person who answers by hand reads as the participant's. The platform's own events pass through no
+door, so a verifier does not stop them.
+</Warning>
+
+#### When a hook hears nothing
+
+First check that the hook's owner reads the route. For a route the owner does not read, the hook's
+run ends without a word, as one whose [condition](/concepts/hooks#the-dispatch-model) is false does:
+no tool runs, and nothing is logged or kept as failed. That holds even where the hook is disabled or
+its key is no longer valid.
+
+A hook removed before its run starts has the run kept as failed, as on every topic.
+
+Once the route is shared with the owner, the hook fires from the next inbound on. Earlier ones are
+not sent again.
+
+These fire nothing on this topic:
+
+- a [pairing message](#a-pairing-message-is-a-turn-of-its-own), which the platform answers itself;
+- an answer, refused or not, given through the answer door or a caller resume, and a form refused at
+  the in-app react door: these are a caller's, not the participant's;
+- content the channel [cannot bridge](#inbound-platform-events), or a message over the hourly limit;
+- a message accepted in `agent` mode and overtaken under `running: cancel` and `deliver: one`,
+  before its turn ran or while it ran. The target's next turn lists it in
+  [`turn.unseen`](#what-the-target-has-not-seen).
+  Under `deliver: all` the turn that carries it fires it, if the thread is in `manual` mode by then.
+
+The [hourly limit](#turn-engine-bounds) counts in `manual` mode as in `agent` mode. On a channel, a
+message over it gets the slow-down line, at most once per cooldown window, and the person who
+answers by hand does not hear of it. Raise the limit for one route with its
+`turns_per_hour_override` (`--turns-per-hour-override`), or for the deployment with
+[`CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR`](/reference/settings#conversationssettings).
+
+#### When something fails
+
+An event that cannot be fired is logged. A message, an event or an answer still stands on its
+thread; a refused reply is kept nowhere else, so its words are lost.
+
+A crash between accepting a message and firing its event loses the event; the message's
+turn then fires [`conversations_turn_failed`](#the-failed-turn-platform-event). A crash between
+taking an answer and firing its event loses the event, not the answer.
+
+A hook's run that fails before the hook acts is
+[retried](/concepts/hooks#kept-and-retried) where the fault can pass, then held as failed. One that
+fails once its tool has started, as when the person's channel refuses the send, is held as failed at
+once. A held run keeps what the participant sent until you retry or discard it, even after the route
+or the share has ended.
+
+A failed run is reported as every failed run is. Its error text can quote what the hook was given, the
+participant's words included. That text goes to the operator notification, the log, the
+`hooks_run_failed` event and the run's `last_error`, which people who do not read the route may
+see.
+
+#### A hook that forwards to a channel
+
+This hook sends what arrives on the route `chat-line` to the person who answers by hand, on a
+channel of their own:
+
+```bash
+tai hooks register --runs-as <key> --params '{
+  "name": "hand-answered",
+  "topic": "conversations_inbound_manual",
+  "target_kind": "tool",
+  "target_name": "notify_user",
+  "condition": {"content": ".route_name == \"chat-line\""},
+  "tool_kwargs": {"channel": "<channel>", "recipient": "<address>", "audience": "<principal>"},
+  "start_expr": {"content": "{message: (.client_address + \": \" + (if .inbound_kind == \"answer\" then .question + \" → \" + (if .sensitive then \"answered (sensitive, not shown)\" else (.answer | tostring) end) elif .inbound_kind == \"refused_reply\" then .question + \" → \" + (if .sensitive then \"reply refused (sensitive, not shown)\" else (.reply | tostring) + \" (refused)\" end) elif .inbound_kind == \"event\" then .event.kind + \" \" + (.event.payload | tojson) else .message end)), media: .attachments, location: .location}"}
+}'
+```
+
+- `--runs-as` is a key of the hook's owner, who must read the route.
+- `channel` and `recipient` are the person's own, and the channel's allowlist must admit the address.
+- `audience` is the person's own principal. `notify_user` also writes the message to an
+  [in-app feed](/concepts/notifications#audience-versus-recipient), and without an `audience` an
+  administrator's key writes it to the feed every administrator reads. A key that is not an
+  administrator's can name only a principal of its own person.
+- Files and a location go along as `media` and `location`, which the channel must support. A
+  reply to a sensitive question says only that it came.
+
+Where access control is off, leave out `--runs-as` and `audience`. The person replies with an
+[operator send](#operator-send).
 
 ## The delivery lifecycle
 
