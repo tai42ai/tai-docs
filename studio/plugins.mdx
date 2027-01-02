@@ -1,12 +1,12 @@
 ---
 title: "Author a Studio plugin"
-description: "Extend the Studio shell with pages, panels, tabs, nav entries, and route panels."
+description: "Extend the Studio shell with pages, panels, tabs, nav entries, and route panels, and build the bundle with the Studio SDK."
 icon: "puzzle-piece"
 ---
 
 A Studio plugin extends the browser shell itself — it contributes pages, panels and links to a running Studio. It is distinct from a server code plugin, which runs in the Python process and adds HTTP surface, while a Studio plugin is a browser ESM bundle that the shell loads at runtime.
 
-A deployment turns a Studio plugin on by naming its **package** in the server [manifest](/concepts/manifest)'s `studio_plugins` list. Each named package ships its plugin dist alongside a `studio-manifest.json`; the skeleton serves the assets under `/api/plugins/{name}/studio/` and injects them into the shell.
+A deployment turns a Studio plugin on by naming its **package** in the server [manifest](/concepts/manifest)'s `studio_plugins` list. Each named package ships its bundle alongside a `studio-manifest.json`, both written by [the Studio SDK's build](#building-the-bundle); the skeleton serves the assets under `/api/plugins/{name}/studio/` and injects them into the shell.
 
 ## The registration contract
 
@@ -119,9 +119,9 @@ A plugin field that holds a jq expression renders the
 import { JqField } from '@tai42/jq-studio';
 ```
 
-The plugin's build also leaves `@tai42/jq-studio` unbundled, beside the
-[shared modules](#building-the-bundle): a bundled copy carries its own editor context,
-worker, and wasm, and the host's injection never reaches it.
+[The SDK's build](#building-the-bundle) leaves `@tai42/jq-studio` unbundled, as it does
+every module the Studio shares: a bundled copy carries its own editor context, worker, and
+wasm, and the host's injection never reaches it.
 
 See [the field](/studio/jq-editor#the-field) for the component and its props, and
 [jq-studio's repository](https://github.com/tai42ai/jq-studio) for its full API.
@@ -133,23 +133,186 @@ for every property carrying the
 
 ## Building the bundle
 
-A plugin's build leaves the modules the Studio shares unbundled, React and
-`@tai42/studio-sdk` among them: the Studio's import map serves the one shared copy of each,
-so the plugin binds the host's React and design system. A bundled copy of React breaks the
-React singleton. `SHARED_EXTERNALS` in tai-studio's `apps/studio/vite.config.ts` names the
-modules the shell itself leaves to that map.
+`buildStudioPlugin`, from `@tai42/studio-sdk/plugin-build`, bundles a plugin's front end the
+way the Studio loads it and writes its manifest. The steps below make a whole plugin, a
+Python package named `acme_status` that adds one page.
 
-Vite's `rollupOptions.external` keeps an `import` of these modules external. When a
-bundled CommonJS dependency calls `require('react')`, that call is left to Rolldown's
-`require` shim, which throws in the browser; such a build passes the list to
-`esmExternalRequirePlugin({ external })` instead, which turns each call into an import
-the map resolves.
+<Steps>
+  <Step title="Lay out the package">
+    The build reads and writes these places in the plugin's directory:
+
+    ```text
+    acme-status/
+    ├── package.json
+    ├── pyproject.toml
+    ├── scripts/
+    │   └── build-studio.mjs
+    ├── src/
+    │   └── acme_status/
+    │       ├── __init__.py
+    │       └── studio/          written by the build
+    └── studio-src/
+        └── index.tsx
+    ```
+
+    `src/acme_status/__init__.py` may be empty. `package.json` names the build script:
+
+    ```json package.json
+    {
+      "name": "acme-status",
+      "private": true,
+      "type": "module",
+      "scripts": {
+        "build": "node scripts/build-studio.mjs"
+      }
+    }
+    ```
+
+    `pyproject.toml` holds the plugin's version, and its wheel takes in the whole package
+    directory, the built bundle with it:
+
+    ```toml pyproject.toml
+    [project]
+    name = "acme-status"
+    version = "0.1.0"
+    requires-python = ">=3.13"
+
+    [build-system]
+    requires = ["hatchling"]
+    build-backend = "hatchling.build"
+
+    [tool.hatch.build.targets.wheel]
+    packages = ["src/acme_status"]
+    ```
+  </Step>
+
+  <Step title="Install the SDK and the build tools">
+    The build runs on Node 22.12 or newer and needs Vite 8 and `@vitejs/plugin-react` 5 or 6.
+    The SDK does not install them itself.
+
+    ```bash
+    pnpm add @tai42/studio-sdk
+    pnpm add -D vite@8 @vitejs/plugin-react@6
+    ```
+  </Step>
+
+  <Step title="Write the entry">
+    `studio-src/index.tsx` exports [`register`](#the-registration-contract):
+
+    ```tsx studio-src/index.tsx
+    import { Card, type PluginEntry } from '@tai42/studio-sdk';
+
+    function StatusPage() {
+      return <Card>All systems are running.</Card>;
+    }
+
+    export const register: PluginEntry = (context) => {
+      context.registerPage({ path: 'status', title: 'Status', component: StatusPage });
+      context.registerNavEntry({ path: 'status', title: 'Status' });
+    };
+    ```
+  </Step>
+
+  <Step title="Write the build script">
+    `contributions` names what `register` registers, by the same paths, ids, tool names and
+    channels:
+
+    ```js scripts/build-studio.mjs
+    import { resolve } from 'node:path';
+
+    import { buildStudioPlugin } from '@tai42/studio-sdk/plugin-build';
+
+    await buildStudioPlugin({
+      root: resolve(import.meta.dirname, '..'),
+      package: 'acme_status',
+      contributions: { pages: ['status'], nav_entries: ['status'] },
+    });
+    ```
+  </Step>
+
+  <Step title="Build, install, and turn it on">
+    ```bash
+    pnpm build
+    pip install .
+    ```
+
+    The build empties `src/acme_status/studio/`, then writes the bundle and its manifest
+    there. Build before you package: the wheel holds the files as they are on disk, and
+    hatchling leaves out a file that git ignores.
+
+    Run `pip install` in the server's environment, name the package in the server manifest,
+    and restart the server:
+
+    ```yaml
+    studio_plugins:
+      - acme_status
+    ```
+  </Step>
+</Steps>
+
+Two more options are the plugin's own:
+
+- **`vite`** — the plugin's Vite settings, such as `css`, `resolve`, `worker` or `base`. A
+  setting the build fixes wins over them. A worker needs none: the build puts it beside the
+  entry and lists it in the manifest.
+- **`check`** — a function that receives the names of the emitted files and throws on what
+  the plugin does not allow. It runs before the manifest is written, so a build it
+  refuses leaves no manifest. This one refuses a stylesheet:
+
+```js
+await buildStudioPlugin({
+  root: resolve(import.meta.dirname, '..'),
+  package: 'acme_status',
+  contributions: { pages: ['status'], nav_entries: ['status'] },
+  check: ({ assets }) => {
+    const stylesheets = assets.filter((name) => name.endsWith('.css'));
+    if (stylesheets.length > 0) {
+      throw new Error(`unexpected stylesheet: ${stylesheets.join(', ')}`);
+    }
+  },
+});
+```
+
+### The shared modules
+
+The build leaves the modules the Studio shares unbundled, React and `@tai42/studio-sdk`
+among them: the Studio's import map serves the one shared copy of each, so the plugin runs
+on the host's own React and design system. A bundled copy of React breaks the React
+singleton. [`SHARED_MODULES`](/reference/studio-sdk/plugin-api#shared_modules) is the list.
+
+### A build script of your own
+
+A plugin that bundles itself with a script of its own goes on working: the Studio loads any
+bundle whose files and manifest are right, whatever built them. Such a script does what
+`buildStudioPlugin` does:
+
+- It writes an ES module that exports `register`, built with `NODE_ENV` set to `production`,
+  into the Python package's `studio/` directory.
+- It leaves every module in `SHARED_MODULES` external. With Vite 8, pass the list to
+  `esmExternalRequirePlugin({ external })`: a plain `external` leaves a bundled CommonJS
+  dependency's `require('react')` to a shim that throws in the browser.
+- It writes [the manifest](#the-plugin-manifest), with the digest of each file.
+
+`@tai42/studio-sdk/plugin-contract` exports `SHARED_MODULES` and
+`STUDIO_PLUGIN_API_VERSION` for such a script, and loads in plain Node.
 
 ## The plugin manifest
 
-Every plugin ships a `studio-manifest.json` next to its dist. It is parsed strictly — an unknown field is a loud rejection — against the `StudioPluginManifest` model in the skeleton's `plugins/registry.py`, which holds its fields.
+Every plugin ships a `studio-manifest.json` next to its bundle, and `buildStudioPlugin`
+writes it. The server parses it strictly — an unknown field is a loud rejection:
 
-The `integrity` map covers every emitted asset, lazy chunks and any stylesheet included: the host serves only integrity-listed files and injects each with its subresource-integrity hash.
+- **`name`** — the Python package the bundle ships in. Another name is refused.
+- **`version`** — the plugin's version, which the build takes from the `[project]` table of
+  `pyproject.toml`.
+- **`api_version`** — the [plugin API version](#the-api_version-gate) of the SDK the plugin
+  is built with.
+- **`entry`** — the file the Studio imports.
+- **`integrity`** — the `sha384-<base64>` digest of every emitted file by its name, lazy
+  chunks and any stylesheet included. The host serves only the files listed here and
+  injects each with its subresource-integrity hash.
+- **`contributions`** — what `register` registers: `tool_panels`, which maps a tool's name to
+  the name of its panel component, and the lists `pages`, `settings_tabs`, `nav_entries` and
+  `route_panels`.
 
 ## The api_version gate
 
@@ -178,6 +341,7 @@ Stylesheet injection is a **host capability**. A plugin shipping a `.css` asset 
 
 - [The jq editor](/studio/jq-editor) — jq-studio, the built-in visual jq editor a plugin's jq fields render.
 - [Plugin API reference](/reference/studio-sdk/plugin-api) — the `PluginContext`, contribution types, the `PluginPageParamsSchema`, and the version gate, generated from the SDK.
+- [Plugin build reference](/reference/studio-sdk/plugin-build) — `buildStudioPlugin` and its options, generated from the SDK.
 - [Navigation reference](/reference/studio-sdk/navigation) — `usePluginNavigation`, `navigatePlugin`, and `resolvePluginPath`.
 - [The manifest](/concepts/manifest) — the `studio_plugins` field that turns a plugin on.
 - [The screens](/studio/screens) — the shell surfaces a plugin's pages and nav entries join.

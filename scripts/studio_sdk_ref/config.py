@@ -38,11 +38,10 @@ def studio_sdk_tsconfig(sdk_dir: Path) -> Path:
 
 STUDIO_SDK_DIR = studio_sdk_dir(WORKSPACE_ROOT)
 TSCONFIG = studio_sdk_tsconfig(STUDIO_SDK_DIR)
-# The three PUBLISHED entry points (package.json `exports`): `.`, `./host`,
-# `./testing`. Paths are relative to STUDIO_SDK_DIR (TypeDoc's cwd). The order
-# is the documenting order: a symbol several entry points export is documented
-# under the earliest one listed.
-ENTRY_POINTS = ["src/index.ts", "src/host.ts", "src/testing.ts"]
+# The PUBLISHED entry points (package.json `exports`) that export a symbol of their own.
+# Paths are relative to STUDIO_SDK_DIR (TypeDoc's cwd). The order is the documenting
+# order: a symbol several entry points export is documented under the earliest one listed.
+ENTRY_POINTS = ["src/index.ts", "src/host.ts", "src/testing.ts", "src/plugin-build/index.ts"]
 
 # Pinned TypeDoc toolchain owned by tai-docs (see studio_sdk_typedoc/package.json).
 TYPEDOC_DIR = SCRIPT_DIR / "studio_sdk_typedoc"
@@ -87,6 +86,14 @@ CATEGORIES: list[dict] = [
         ),
         "icon": "plug",
         "dirs": {"plugin"},
+        "modules": set(),
+    },
+    {
+        "slug": "plugin-build",
+        "title": "Plugin build",
+        "description": "The build of a Studio plugin — the bundle the host loads and its manifest. It runs in Node.",
+        "icon": "hammer",
+        "dirs": {"plugin-build"},
         "modules": set(),
     },
     {
@@ -170,5 +177,6 @@ REQUIRED_SYMBOLS = [
     "PluginEntry",
     "STUDIO_PLUGIN_API_VERSION",
     "checkPluginApiVersion",
+    "buildStudioPlugin",
     "__resetContributions",
 ]

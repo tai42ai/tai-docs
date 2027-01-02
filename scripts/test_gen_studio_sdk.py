@@ -189,6 +189,7 @@ def test_typedoc_runs_through_a_symlinked_studio_checkout(tmp_path: Path) -> Non
     )
     for entry_point in config.ENTRY_POINTS:
         stem = Path(entry_point).stem
+        (real_sdk / entry_point).parent.mkdir(exist_ok=True)
         (real_sdk / entry_point).write_text(f"export const {stem}Marker = 1;\n", encoding="utf-8")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
