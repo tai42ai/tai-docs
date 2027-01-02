@@ -14,9 +14,9 @@ PAGES: list[dict] = [
     {
         "slug": "contract-app",
         "title": "App facade (tai42_contract.app)",
-        "description": "The assembled TaiApp facade and its per-feature namespaces.",
+        "description": "The assembled TaiApp facade, its per-feature namespaces, and the response models routes share.",
         "icon": "layer-group",
-        "modules": ["tai42_contract.app", "tai42_contract.app.facets"],
+        "modules": ["tai42_contract.app", "tai42_contract.app.facets", "tai42_contract.responses"],
     },
     {
         "slug": "contract-agent-kinds",
@@ -115,9 +115,9 @@ PAGES: list[dict] = [
     {
         "slug": "contract-tools",
         "title": "Tools (tai42_contract.tools)",
-        "description": "Tool registration types and the app tools namespace.",
+        "description": "Tool types, a run's call context, and the retry choice.",
         "icon": "wrench",
-        "modules": ["tai42_contract.tools"],
+        "modules": ["tai42_contract.tools", "tai42_contract.retry"],
     },
     {
         "slug": "contract-manifest",
@@ -157,9 +157,9 @@ PAGES: list[dict] = [
     {
         "slug": "kit-clients",
         "title": "Pooled clients (tai42_kit.clients)",
-        "description": "Pooled Postgres/Redis clients and connection settings.",
+        "description": "Pooled Postgres/Redis clients, connection settings, and the client epoch.",
         "icon": "network-wired",
-        "modules": ["tai42_kit.clients"],
+        "modules": ["tai42_kit.clients", "tai42_kit.client_epoch"],
     },
     {
         "slug": "kit-postgres",
