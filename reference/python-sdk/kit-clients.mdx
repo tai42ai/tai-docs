@@ -1,6 +1,6 @@
 ---
 title: "Pooled clients (tai42_kit.clients)"
-description: "Pooled Postgres/Redis clients and connection settings."
+description: "Pooled Postgres/Redis clients, connection settings, and the client epoch."
 icon: "network-wired"
 ---
 
@@ -458,4 +458,123 @@ them: the caller decides what it means. `timeout` is in seconds.
 | `data` | `str \| None` | `None` | — |
 | `params` | `Mapping[str, str] \| None` | `None` | — |
 | `timeout` | `float` | — | — |
+
+
+The process-wide client epoch: the generation the pooled clients and the cached settings are kept under.
+
+One counter for both, never a second. A reload advances it; what was made under an earlier epoch is retired.
+
+## EpochWatcher
+
+`tai42_kit.client_epoch.EpochWatcher`
+
+```python
+class EpochWatcher(Protocol)
+```
+
+A keeper of event loops that hold clients no running loop closes, told of every advance of the client epoch.
+
+A retired epoch's clients close on the loop that made them. A loop kept between runs is run by nobody at the
+advance, so its keeper is told and closes it.
+
+### Members
+
+#### epoch_retired
+
+`tai42_kit.client_epoch.EpochWatcher.epoch_retired`
+
+```python
+epoch_retired(self) -> None
+```
+
+Take note that the client epoch has advanced.
+
+Runs on the thread that advanced it, where an event loop may be running: it must not wait.
+
+
+
+## advance_client_epoch
+
+`tai42_kit.client_epoch.advance_client_epoch`
+
+```python
+advance_client_epoch() -> int
+```
+
+Advance the process-wide client epoch and return the epoch just retired.
+
+New leases of a pooled client pool under the new epoch; the retired epoch's pools
+stay live until their last lease releases, or until their loop closes them:
+the idle ones (`close_retired_clients`), or all at a deadline (`drain_epoch`).
+The keepers of loops nobody runs now are told (`watch_client_epoch`).
+The same counter stamps cached settings instances.
+
+
+## client_epoch_in_hold
+
+`tai42_kit.client_epoch.client_epoch_in_hold`
+
+```python
+client_epoch_in_hold() -> int
+```
+
+The current client epoch, for a block that holds it (`held_client_epoch`).
+
+
+## current_client_epoch
+
+`tai42_kit.client_epoch.current_client_epoch`
+
+```python
+current_client_epoch() -> int
+```
+
+The current client epoch — the value new leases and settings stamps carry.
+
+
+## held_client_epoch
+
+`tai42_kit.client_epoch.held_client_epoch`
+
+```python
+held_client_epoch() -> threading.Lock
+```
+
+What a `with` takes to hold the client epoch still for its block: an advance waits until the block ends.
+
+The blocks of every thread run one at a time. Inside one, the epoch is read with `client_epoch_in_hold`
+alone, and nothing may await, advance the epoch or hold it again: the lock is not reentrant.
+
+It is the lock itself, never a context manager written in Python around it: an exception a signal raises in the
+enter or the exit of such a one leaves the lock held for as long as the exception's traceback lives.
+
+
+## tell_epoch_watchers
+
+`tai42_kit.client_epoch.tell_epoch_watchers`
+
+```python
+tell_epoch_watchers() -> None
+```
+
+Tell every watcher that the epoch has advanced.
+
+A watcher's failure is logged, not raised: the epoch has advanced all the same, and every other watcher is told.
+
+
+## watch_client_epoch
+
+`tai42_kit.client_epoch.watch_client_epoch`
+
+```python
+watch_client_epoch(watcher: EpochWatcher) -> None
+```
+
+Tell `watcher` of every later advance of the client epoch, for as long as the watcher lives.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `watcher` | `EpochWatcher` | — | — |
 

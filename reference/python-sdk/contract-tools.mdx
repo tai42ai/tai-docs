@@ -1,6 +1,6 @@
 ---
 title: "Tools (tai42_contract.tools)"
-description: "Tool registration types and the app tools namespace."
+description: "Tool types, a run's call context, and the retry choice."
 icon: "wrench"
 ---
 
@@ -929,4 +929,200 @@ ContextVar token discipline: every value set here is reset in the `finally`.
 | `name` | `str \| None` | `None` | — |
 | `extras` | `Mapping[str, Any] \| None` | `None` | — |
 | `continues_chain` | `Sequence[str] \| None` | `None` | — |
+
+
+The retry choice a record makes for the tool it names, what is known of a failed attempt, and the caller's stop.
+
+Every record that names a tool carries one `ToolRetry`. The host's dispatch seam makes a failed call once
+more where the record's `RetryLevel` admits the failed attempt's `FailureState`. The owner of the
+fact writes that state with `note_failure_state` before its failure leaves it, and with
+`note_retry_in_vain` that no second attempt could do better, after which none is made at any level.
+
+## FailureState
+
+`tai42_contract.retry.FailureState`
+
+```python
+class FailureState(StrEnum)
+```
+
+What is known of a failed attempt: whether the tool ran.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `NEVER_REACHED` | — |
+| `NOT_KNOWN` | — |
+| `RAN` | — |
+
+
+## RetryLevel
+
+`tai42_contract.retry.RetryLevel`
+
+```python
+class RetryLevel(StrEnum)
+```
+
+After which failures a tool call is made once more, each level admitting what the ones before it admit.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `NEVER` | — |
+| `NEVER_REACHED` | — |
+| `NOT_KNOWN` | — |
+| `RETURNED_FAILURE` | — |
+
+### Members
+
+#### admits
+
+`tai42_contract.retry.RetryLevel.admits`
+
+```python
+admits(self, state: FailureState) -> bool
+```
+
+Whether a call at this level is made once more after an attempt that failed in `state`.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `FailureState` | — | — |
+
+
+
+## ToolRetry
+
+`tai42_contract.retry.ToolRetry`
+
+```python
+ToolRetry = Annotated[RetryLevel, Field(description='Whether the call is made once more after a failure, by what is known of the failed call: `never`; `never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before it. A tool made again may act twice.')]
+```
+
+The one field every record that names a tool carries its choice in, defaulting to `RetryLevel.NEVER_REACHED`.
+
+
+## caller_stop
+
+`tai42_contract.retry.caller_stop`
+
+```python
+caller_stop(check: Callable[[], bool]) -> Generator[None]
+```
+
+Every tool call dispatched inside is not made again once `check` answers true.
+
+A stop set around this one stays in force beside it.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `check` | `Callable[[], bool]` | — | — |
+
+
+## caller_stopped
+
+`tai42_contract.retry.caller_stopped`
+
+```python
+caller_stopped() -> bool
+```
+
+Whether any caller this call is dispatched under was stopped.
+
+
+## failure_state
+
+`tai42_contract.retry.failure_state`
+
+```python
+failure_state() -> FailureState | None
+```
+
+The state noted of the attempt in flight, `None` where nobody wrote one.
+
+
+## failure_state_scope
+
+`tai42_contract.retry.failure_state_scope`
+
+```python
+failure_state_scope() -> Generator[None]
+```
+
+One attempt: nothing is noted of it as it begins, and what is noted inside it ends with it.
+
+
+## note_failure_state
+
+`tai42_contract.retry.note_failure_state`
+
+```python
+note_failure_state(state: FailureState) -> None
+```
+
+Write what the owner of the fact knows of the attempt in flight, whose failure it is about to give.
+
+`never_reached` is noted only by what stands before the tool on the attempt's path, or by a tool about itself
+before it acts: a note made inside a tool's body is the body's about itself, never the outer call's. A shared
+function a body may call never notes it, since it cannot know whether its caller has acted.
+
+It is read in the context it is written in: a task or a thread the attempt started writes only its own copy.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `state` | `FailureState` | — | — |
+
+
+## note_retry_in_vain
+
+`tai42_contract.retry.note_retry_in_vain`
+
+```python
+note_retry_in_vain() -> None
+```
+
+Write that a second attempt would gain nothing: what it needs was sought during this one and not obtained.
+
+The attempt's state stays what it is; the call is not made again at any level, and this attempt's failure is its
+outcome. It is read in the context it is written in, as the state is.
+
+
+## raised_state
+
+`tai42_contract.retry.raised_state`
+
+```python
+raised_state(exc: BaseException) -> FailureState
+```
+
+What is known of an attempt that raised `exc` where nobody noted a state.
+
+A transport failure, or an error whose own kind says that nobody answered, leaves it not known whether the tool
+ran; every other raise is a tool that ran. A kind only the error's cause has is not read.
+
+**Parameters**
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `exc` | `BaseException` | — | — |
+
+
+## retry_in_vain
+
+`tai42_contract.retry.retry_in_vain`
+
+```python
+retry_in_vain() -> bool
+```
+
+Whether a second attempt was noted to gain nothing over the attempt in flight.
 
