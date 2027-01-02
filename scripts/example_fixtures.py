@@ -18,14 +18,13 @@ as the rest of the docs gate.
 
 This module imports the skeleton's private ``tests`` package. That coupling is
 deliberate (reuse the real doubles, never re-fake them) and loud: if the skeleton
-moves those fakes, importing this module fails immediately instead of silently
+moves those fakes, the fixture that needs them fails to boot instead of silently
 drifting.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import socket
 import sys
 import threading
@@ -33,10 +32,11 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import pytest
     import uvicorn
     from starlette.applications import Starlette
     from tai42_contract.access_control.identity import IdentityProvider
@@ -56,33 +56,6 @@ def _free_port() -> int:
     port = sock.getsockname()[1]
     sock.close()
     return port
-
-
-# The access-control policy store resolves its Postgres through the central database
-# registry, which RAISES when the default database is unconfigured. These fixtures fake
-# the transport but model a CONFIGURED deployment (there is no store-less access-control
-# serving path), so each snapshots and sets a non-empty default-database password exactly
-# as the skeleton's own offline access-control tests do; the value never reaches a socket.
-_DEFAULT_DATABASE_PASSWORD_ENV = "TAI_DATABASE_DEFAULT_PG_PASSWORD"  # noqa: S105 - env-var name, not a secret
-_DEFAULT_DATABASE_PASSWORD = "docs-example"  # noqa: S105 - offline fixture placeholder, never reaches a socket
-
-
-def _restore_env(key: str, saved: str | None) -> None:
-    if saved is None:
-        os.environ.pop(key, None)
-    else:
-        os.environ[key] = saved
-
-
-# A module attribute a fixture replaced: the module, the attribute's name, its original value.
-Seam = tuple[ModuleType, str, object]
-
-
-def _swap_seam(module: ModuleType, name: str, value: object) -> Seam:
-    """Replace ``module``'s attribute ``name`` and return the seam that restores it."""
-    seam = (module, name, getattr(module, name))
-    setattr(module, name, value)
-    return seam
 
 
 def _snapshot_identity_registry() -> dict[str, Callable[..., IdentityProvider]]:
@@ -152,25 +125,20 @@ def _served(app: Starlette, name: str) -> Iterator[str]:
 
 
 @contextmanager
-def _configured_deployment() -> Iterator[list[Seam]]:
-    """Model a configured deployment with the default identity provider registered.
+def _patched_deployment() -> Iterator[pytest.MonkeyPatch]:
+    """Yield the patch a fixture lays its fakes with, the default identity provider registered meanwhile.
 
-    Yields the list the caller adds each seam to as it swaps it. The identity registry and
-    the default database's password are snapshotted before either is changed. All of them
-    are restored on every way out.
+    The patches are undone and the identity registry is restored on every way out.
     """
+    import pytest
+
     saved_registry = _snapshot_identity_registry()
-    saved_db_password = os.environ.get(_DEFAULT_DATABASE_PASSWORD_ENV)
-    seams: list[Seam] = []
-    try:
-        os.environ[_DEFAULT_DATABASE_PASSWORD_ENV] = _DEFAULT_DATABASE_PASSWORD
-        _register_default_identity_provider()
-        yield seams
-    finally:
-        for module, name, original in seams:
-            setattr(module, name, original)
-        _restore_identity_registry(saved_registry)
-        _restore_env(_DEFAULT_DATABASE_PASSWORD_ENV, saved_db_password)
+    with pytest.MonkeyPatch.context() as patch:
+        try:
+            _register_default_identity_provider()
+            yield patch
+        finally:
+            _restore_identity_registry(saved_registry)
 
 
 # Fixed demo credentials + scope for the access-control app. The allowed key's
@@ -223,26 +191,6 @@ def _seed_ac_store() -> tuple[FakeRedis, FakeAccessControlPg]:
     return fake_redis, fake_pg
 
 
-def _swap_ac_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[Seam]:
-    """Point the access-control ``client_ctx`` seams at the fakes.
-
-    Returns the swapped seams.
-    """
-    from tai42_identity_redis import redis_api_key_provider as provider_module
-    from tai42_kit.clients.impl.postgres import PostgresClient
-    from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
-    from tai42_skeleton.access_control import policy as policy_module
-    from tai42_skeleton.access_control import store as store_module
-
-    redis_ctx = client_ctx_yielding(fake_redis)
-    pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
-    return [
-        _swap_seam(policy_module, "client_ctx", redis_ctx),
-        _swap_seam(provider_module, "client_ctx", redis_ctx),
-        _swap_seam(store_module, "client_ctx", pg_ctx),
-    ]
-
-
 @contextmanager
 def ac_app() -> Iterator[dict[str, str]]:
     """Boot the real access-control middleware chain over a fake store and serve it on a localhost socket.
@@ -256,9 +204,9 @@ def ac_app() -> Iterator[dict[str, str]]:
     from tai42_skeleton.access_control.adapter import AuthAdapter
     from tai42_skeleton.access_control.settings import AccessControlSettings
     from tai42_skeleton.app.build import build_app
-    from tests.access_control.conftest import fake_app_bound
+    from tests.access_control.conftest import fake_app_bound, install_access_control_stores
 
-    with _configured_deployment() as seams:
+    with _patched_deployment() as patch:
         build_app()
 
         # The auth backend renders the (empty) policy condition through the bound app, and the
@@ -266,7 +214,7 @@ def ac_app() -> Iterator[dict[str, str]]:
         with fake_app_bound():
             settings = AccessControlSettings()
             fake_redis, fake_pg = _seed_ac_store()
-            seams += _swap_ac_seams(fake_redis, fake_pg)
+            install_access_control_stores(patch, fake_pg, fake_redis)
 
             async def _guarded(_request):
                 return PlainTextResponse("ok")
@@ -357,50 +305,35 @@ def _seed_owned_keys_store() -> tuple[FakeRedis, FakeAccessControlPg]:
     return fake_redis, fake_pg
 
 
-def _swap_owned_keys_seams(fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> list[Seam]:
-    """Point the six ``client_ctx`` seams the owned-key routes reach at the fakes.
+def _fake_owned_keys_stores(patch: pytest.MonkeyPatch, fake_redis: FakeRedis, fake_pg: FakeAccessControlPg) -> None:
+    """Point every store the owned-key routes reach at the fakes.
 
     Redirects the key-policy history store to the in-memory generic store so the
-    mint write-through runs offline. Returns the swapped seams.
+    mint write-through runs offline.
     """
-    from tai42_identity_redis import redis_api_key_provider as provider_module
-    from tai42_kit.clients.impl.postgres import PostgresClient
-    from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
-    from tai42_skeleton.access_control import api_key_lifecycle as lifecycle_module
+    from tai42_kit.clients.testing import client_ctx_yielding
     from tai42_skeleton.access_control import claim_links as claim_links_module
-    from tai42_skeleton.access_control import policy as policy_module
-    from tai42_skeleton.access_control import policy_version as policy_version_module
-    from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.access_control.policy_store import AcPolicyStore
     from tai42_skeleton.operations.api_keys import ownership as key_ownership
     from tests._fakes.memory_versioned_store import MemoryVersionedStore
+    from tests.access_control.conftest import install_access_control_stores
 
-    redis_ctx = client_ctx_yielding(fake_redis)
-    pg_ctx = client_ctx_by_class({PostgresClient: fake_pg})
-    redis_modules = (
-        policy_module,
-        policy_version_module,
-        provider_module,
-        claim_links_module,
-        lifecycle_module,
-    )
-    seams = [_swap_seam(module, "client_ctx", redis_ctx) for module in redis_modules]
-    seams.append(_swap_seam(store_module, "client_ctx", pg_ctx))
+    install_access_control_stores(patch, fake_pg, fake_redis)
+    patch.setattr(claim_links_module, "client_ctx", client_ctx_yielding(fake_redis))
 
     # A mint writes the new key's policy to durable version history through the
     # generic versioned store, which would otherwise reach for a real Postgres pool.
     # Point that factory at the skeleton's own in-memory generic store (the pattern
     # its own key-create tests use), so the history write-through runs offline.
-    seams.append(_swap_seam(key_ownership, "ac_policy_store", lambda: AcPolicyStore(MemoryVersionedStore())))
-    return seams
+    patch.setattr(key_ownership, "ac_policy_store", lambda: AcPolicyStore(MemoryVersionedStore()))
 
 
-def _pin_projection_seams() -> list[Seam]:
+def _pin_projection_seams(patch: pytest.MonkeyPatch) -> None:
     """Pin the projection's live-registry seams to controlled values and reset its cache.
 
     Pins the three live-registry seams a full app would populate — its served
     ``/api/*`` routes, its sub-MCP registrations and its tool names; the
-    store-backed route derivation stays real. Returns the swapped seams.
+    store-backed route derivation stays real.
     """
     from tai42_skeleton.access_control import projection as projection_module
 
@@ -416,13 +349,10 @@ def _pin_projection_seams() -> list[Seam]:
             SimpleNamespace(path="/api/tools", methods=["GET"]),
         ]
 
-    seams = [
-        _swap_seam(projection_module, "_registry_routes", _projection_routes),
-        _swap_seam(projection_module, "_sub_mcp_routes", _empty_sub_mcp),
-        _swap_seam(projection_module, "_all_registry_tools", _empty_tools),
-    ]
+    patch.setattr(projection_module, "_registry_routes", _projection_routes)
+    patch.setattr(projection_module, "_sub_mcp_routes", _empty_sub_mcp)
+    patch.setattr(projection_module, "_all_registry_tools", _empty_tools)
     projection_module.reset_projection_cache()
-    return seams
 
 
 @contextmanager
@@ -457,7 +387,7 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
     from tai42_skeleton.app.route_registry.scan import load_api_routes
     from tests.access_control.conftest import fake_app_bound
 
-    with _configured_deployment() as seams:
+    with _patched_deployment() as patch:
         try:
             _register_owner_session_provider()
 
@@ -477,8 +407,8 @@ def owned_keys_app() -> Iterator[dict[str, str]]:
             with fake_app_bound():
                 settings = AccessControlSettings()
                 fake_redis, fake_pg = _seed_owned_keys_store()
-                seams += _swap_owned_keys_seams(fake_redis, fake_pg)
-                seams += _pin_projection_seams()
+                _fake_owned_keys_stores(patch, fake_redis, fake_pg)
+                _pin_projection_seams(patch)
                 owned_key = _mint_owned_key()
 
                 app = Starlette(
