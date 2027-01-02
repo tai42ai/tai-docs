@@ -8,9 +8,8 @@ model into one MDX reference page per category under ``reference/studio-sdk/``.
 Doc comments in the source are the source of truth; every rendered symbol traces
 to a real export of a real entry point.
 
-Scope pin: only the package's published entry points are documented —
-``.`` (``src/index.ts``), ``./host`` (``src/host.ts``), and ``./testing``
-(``src/testing.ts``). Internal/unexported symbols are OUT. The generator
+Scope pin: only the package's published entry points are documented, those
+``config.ENTRY_POINTS`` names. Internal/unexported symbols are OUT. The generator
 enumerates whatever those entry points export at build time; it never carries a
 hard-coded symbol list. Symbols are placed into pages by their source directory,
 so a newly exported symbol lands in the matching category automatically.
