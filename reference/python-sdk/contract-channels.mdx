@@ -505,7 +505,7 @@ refused send handles this one the same way.
 `tai42_contract.channels.delivery.ChannelDelivery`
 
 ```python
-class ChannelDelivery(BaseModel)
+class ChannelDelivery(DeliveredQuestion)
 ```
 
 One question handed to a channel for out-of-band delivery.
@@ -516,17 +516,10 @@ the human's reply by it, or sends it to the human to answer there.
 For `external` it is the page the human visits: the ask's own link,
 the callback URL itself for an ask with no link of its own, or the page
 of a session's question cards for a session's ask sent as a link.
-`recipient` is the OPTIONAL caller-requested address (chat id, phone
-number, ...): the channel plugin validates it against its operator-set
-allowlist and refuses to send to an unlisted address; when omitted the
-plugin sends to its operator-configured default recipient. It is an
-address only, never a secret or credential.
-
-`sender_identity` is the OPTIONAL address to send FROM when the channel fronts
-several operator identities, resolved with `recipient` exactly as a
-`ChannelNotification`'s is: the identity of the conversation the question is
-asked in, set by the platform, never caller-supplied, and an address only — never a
-secret. `None` -> the channel's own default identity.
+`recipient` and `sender_identity` are resolved exactly as a
+`ChannelNotification`'s are; the
+`sender_identity` is that of the conversation the question is asked in, set by
+the platform.
 
 `media` is OPTIONAL display media the channel renders alongside the
 question (reusing `MediaItem`, the same shape and list-level caps the
@@ -541,10 +534,6 @@ submits its own text as the free-text answer; every other format carries none.
 
 | Attribute | Type |
 |---|---|
-| `model_config` | — |
-| `interaction_id` | `str` |
-| `recipient` | `str \| None` |
-| `sender_identity` | `str \| None` |
 | `question` | `str` |
 | `answer_format` | `str` |
 | `schema` | `dict[str, Any] \| None` |
@@ -557,7 +546,7 @@ submits its own text as the free-text answer; every other format carries none.
 | `media` | `list[MediaItem] \| None` |
 | `on_mismatch` | `AnswerMismatchPolicy` |
 | `callback_url` | `str` |
-| `timeout_at` | `datetime` |
+| `timeout_at` | `QuestionDeadline` |
 | `sensitive` | `bool` |
 
 
@@ -616,7 +605,7 @@ operation door maps it to the client-error (400) class, never the retryable
 `tai42_contract.channels.notification.ChannelNotification`
 
 ```python
-class ChannelNotification(BaseModel)
+class ChannelNotification(MessageContent)
 ```
 
 One fire-and-forget message handed to a channel.
@@ -689,23 +678,8 @@ channel — never silently downgraded.
 
 | Attribute | Type |
 |---|---|
-| `model_config` | — |
-| `message` | `str` |
 | `recipient` | `str \| None` |
 | `sender_identity` | `str \| None` |
-| `media` | `list[MediaItem] \| None` |
-| `location` | `LocationElement \| None` |
-| `template` | `ChannelTemplate \| None` |
-| `options` | `list[Option] \| None` |
-| `sections` | `list[OptionSection] \| None` |
-| `header` | `MediaItem \| None` |
-| `footer` | `str \| None` |
-| `schema` | `dict[str, Any] \| None` |
-| `data` | `FormData \| None` |
-| `pages` | `list[FormPage] \| None` |
-| `form_tag` | `str \| None` |
-| `wording` | `Wording \| None` |
-| `time_zone` | `str \| None` |
 
 
 ## ChannelSettlement
@@ -713,7 +687,7 @@ channel — never silently downgraded.
 `tai42_contract.channels.settlement.ChannelSettlement`
 
 ```python
-class ChannelSettlement(BaseModel)
+class ChannelSettlement(DeliveredQuestion)
 ```
 
 One delivered question that ended: release what the channel kept for it and settle what its medium shows.
@@ -728,11 +702,7 @@ question ended: `answered` or `withdrawn`.
 
 | Attribute | Type |
 |---|---|
-| `model_config` | — |
-| `interaction_id` | `str` |
-| `recipient` | `str \| None` |
-| `sender_identity` | `str \| None` |
-| `timeout_at` | `datetime` |
+| `timeout_at` | `QuestionDeadline` |
 | `end` | `SettlementEnd` |
 
 
@@ -814,10 +784,9 @@ Storage primitives ONLY for the one-pending-per-address correlation record — n
 
 A channel that delivers `ask` questions whose replies arrive as fresh
 inbound messages keeps a `Correlation` per waiting address so the
-participant's next reply resolves the right parked ask. This port is the minimal
-set/get/release surface over that store; the LADDER that acts on
-how the reply's claim ended (release, retry-in-place, bridge) lives in core and
-reads this port — it is not the store's concern.
+participant's next reply resolves the right parked ask; the channel writes the record as it
+delivers the question. This port is the get/release surface over that store the LADDER
+reads, which acts on how the reply's claim ended (release, retry-in-place, bridge).
 
 `key` is an OPAQUE channel-computed correlation key: it absorbs the divergent
 per-channel shapes — a Twilio number pair, a Slack `thread_ts`, a Telegram
@@ -830,30 +799,6 @@ channel implements it separately (or not at all), and the core handler is
 handed one explicitly rather than reaching it off the channel instance.
 
 ### Members
-
-#### set_correlation
-
-`tai42_contract.channels.correlation.CorrelationStore.set_correlation`
-
-```python
-async set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool
-```
-
-Reserve `key` for `entry` with a `ttl_seconds` expiry, NX.
-
-Returns True when the key was free and is now held; False when the key is
-already held — the one-pending-per-address guarantee, so a second parked
-ask for the same address never silently overwrites the first. `ttl_seconds`
-bounds how long the reservation survives without a reply.
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `key` | `str` | — | — |
-| `entry` | `Correlation` | — | — |
-| `ttl_seconds` | `int` | — | — |
-
 
 #### get_correlation
 
@@ -1013,7 +958,7 @@ told by it, and a bridged turn enters with it.
 | `reply_to_medium_message_id` | `str \| None` |
 | `bridge_text` | `str` |
 | `owns_retry_notice` | `bool` |
-| `params` | `dict[str, str] \| None` |
+| `params` | `Annotated[dict[str, str], AfterValidator(validate_entry_params)] \| None` |
 | `locale` | `str \| None` |
 
 
@@ -1039,6 +984,41 @@ button text. The URL-button / call-to-action case. Frozen.
 | `kind` | `Literal['link']` |
 | `label` | `str` |
 | `url` | `str` |
+
+
+## MessageContent
+
+`tai42_contract.channels.notification.MessageContent`
+
+```python
+class MessageContent(BaseModel)
+```
+
+What one message to a person carries: its text and the richer forms sent with it. Frozen.
+
+`ChannelNotification` adds where the message goes;
+`AnswerPart` is one message of a turn's answer.
+`_noun` names the carrier in the refusals of `check_interactive_composition`.
+
+**Attributes**
+
+| Attribute | Type |
+|---|---|
+| `model_config` | — |
+| `message` | `str` |
+| `media` | `Annotated[list[MediaItem], AfterValidator(media_list_as_sent)] \| None` |
+| `location` | `LocationElement \| None` |
+| `template` | `ChannelTemplate \| None` |
+| `options` | `Annotated[list[Option] \| None, AfterValidator(check_options)]` |
+| `sections` | `Annotated[list[OptionSection] \| None, AfterValidator(check_sections)]` |
+| `header` | `Annotated[MediaItem \| None, AfterValidator(check_header)]` |
+| `footer` | `Annotated[str \| None, AfterValidator(check_footer)]` |
+| `schema` | `dict[str, Any] \| None` |
+| `data` | `FormData \| None` |
+| `pages` | `list[FormPage] \| None` |
+| `form_tag` | `Annotated[str, AfterValidator(check_form_tag)] \| None` |
+| `wording` | `Wording \| None` |
+| `time_zone` | `Annotated[str \| None, AfterValidator(normalize_optional_time_zone)]` |
 
 
 ## MessageReaction
